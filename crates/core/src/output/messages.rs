@@ -106,6 +106,9 @@ pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
         Refusal::NoCodexLogin => String::from("codex login left no auth.json"),
         Refusal::NoSuchSignIn => String::from("The sign-in ended before it finished. Start it again."),
         Refusal::Setting(error) => error.to_string(),
+        Refusal::DesktopSessions => {
+            String::from("claude-desktop has no sessions to hold; only claude-code and codex sessions are held")
+        }
         // A reset's refusals are headlines: `reset` prints what to do next under them (`output::reset`).
         Refusal::DesktopResets => String::from(
             "claude-desktop can't spend banked resets: they belong to the account, and Claude Code spends them",
@@ -667,6 +670,14 @@ mod tests {
     }
 
     #[test]
+    fn holding_a_desktop_session_is_refused_with_the_apps_that_have_sessions() {
+        assert_eq!(
+            refused(&Refusal::DesktopSessions),
+            "claude-desktop has no sessions to hold; only claude-code and codex sessions are held"
+        );
+    }
+
+    #[test]
     fn the_wake_names_the_current_account() {
         let message = wake(&name("work"));
         assert!(message.starts_with("[hotswap] A usage limit may have interrupted your last turn."));
@@ -850,7 +861,10 @@ mod tests {
 
     #[test]
     fn a_clients_name_reaches_the_log_without_control_characters_and_cut_short() {
-        assert_eq!(client_label("cockpit\n\u{1b}[31m", "0.4.0"), "cockpit[31m 0.4.0");
+        assert_eq!(
+            client_label("example-app\n\u{1b}[31m", "1.2.0"),
+            "example-app[31m 1.2.0"
+        );
         let long = "x".repeat(100);
         assert_eq!(client_label(&long, "1").len(), CLIENT_LABEL_CHARS + 2);
     }

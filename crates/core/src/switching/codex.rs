@@ -18,6 +18,9 @@ pub struct ContinueInput {
     pub last_reset: Option<Timestamp>,
     /// When hotswap last continued the thread.
     pub last_continued: Option<Timestamp>,
+    /// A client holds the thread: it runs the thread in its own Codex process. Only whether hotswap continues
+    /// the thread itself depends on it; the client's own turn ends get their verdicts as before.
+    pub held: bool,
 }
 
 impl ContinueInput {
@@ -35,6 +38,13 @@ pub fn continuation_due(input: &ContinueInput) -> bool {
         && input
             .last_room()
             .is_some_and(|room| input.last_continued.is_none_or(|continued| room > continued))
+}
+
+/// Whether hotswap continues the thread itself, through Codex's daemon: it is due a continuation, and no client
+/// holds it. A held thread runs in its client's own Codex process, which a second process continuing the same
+/// thread would race, so its client continues it, on the verdict for its own turn end.
+pub fn continues_itself(input: &ContinueInput) -> bool {
+    !input.held && continuation_due(input)
 }
 
 /// Whether a due continuation goes out: the active account has room. `active` is `None` when it can't be
@@ -68,6 +78,7 @@ mod tests {
             last_switch: last_switch.map(in_minutes),
             last_reset: None,
             last_continued: last_continued.map(in_minutes),
+            held: false,
         }
     }
 
@@ -106,6 +117,17 @@ mod tests {
             ..input(Some(-1), None)
         };
         assert!(!continuation_due(&off));
+    }
+
+    #[test]
+    fn hotswap_never_continues_a_held_thread_itself_though_it_is_due() {
+        let due = input(Some(-1), None);
+        assert!(continues_itself(&due));
+        let held = ContinueInput { held: true, ..due };
+        assert!(!continues_itself(&held));
+        assert!(continuation_due(&held), "its client still gets the continuation");
+        assert!(continues(&held, Some(&login("a", 20.0, 0.0)), now()));
+        assert!(!continues_itself(&input(Some(-5), Some(-4))));
     }
 
     #[test]

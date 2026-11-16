@@ -5,6 +5,7 @@
 
 mod errors;
 mod events;
+mod holds;
 mod remote;
 mod results;
 mod snapshot;
@@ -28,6 +29,7 @@ use tokio::sync::mpsc::error::TrySendError;
 
 pub(crate) use self::errors::Rejection;
 pub(crate) use self::events::Subscriptions;
+pub(crate) use self::holds::Holds;
 use crate::accounts::reset::reset_app;
 use crate::answer::RemoteAnswer;
 use crate::answer::{Answer, Progress, Used};
@@ -159,6 +161,11 @@ impl<P: Ports> Engine<P> {
             Request::SessionTurnEnded(turn) => match turn_end(turn) {
                 // The verdict may wait for hours, so the handler sends it itself.
                 Ok(turn) => return self.turn_ended(turn, responder).await,
+                Err(rejection) => Err(rejection),
+            },
+            Request::SessionHold { app, session } => match held_app(app) {
+                // The responder stays with the hold, which lasts until the client closes the connection.
+                Ok(app) => return self.hold(app, session.id.into(), responder),
                 Err(rejection) => Err(rejection),
             },
             Request::SignInBegin { app, environment } => self.sign_in_begin_request(app, environment.as_ref()).await,
@@ -479,6 +486,14 @@ fn which_reset(kind: Option<api::ResetKind>, reset_id: Option<String>) -> Result
 /// The app a request names, which this daemon must know.
 fn known_app(app: api::App) -> Result<App, Rejection> {
     App::try_from(app).map_err(|_| Rejection::bad_request("app", "an app this daemon doesn't know"))
+}
+
+/// The app of a session a client holds: one whose sessions hotswap follows.
+fn held_app(app: api::App) -> Result<App, Rejection> {
+    match known_app(app)? {
+        App::ClaudeDesktop => Err(Refusal::DesktopSessions.into()),
+        app => Ok(app),
+    }
 }
 
 /// The early-switch override a request sets: another percentage, off, or none for the default.

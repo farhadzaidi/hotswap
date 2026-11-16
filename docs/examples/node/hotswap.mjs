@@ -5,7 +5,7 @@
 //
 //   import { createClient } from "./hotswap.mjs";
 //
-//   const hotswap = createClient({ hotswap: "/path/to/hotswap", client: { name: "cockpit", version: "0.4.0" } });
+//   const hotswap = createClient({ hotswap: "/path/to/hotswap", client: { name: "example-app", version: "1.2.0" } });
 //   const accounts = await hotswap.listAccounts({ refresh: true });
 //   const unsubscribe = hotswap.subscribe({ onSnapshot: show, onEvent: update });
 //   const verdict = await hotswap.request("session.turn_ended", { app: "claude-code", session, outcome });

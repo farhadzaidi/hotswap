@@ -614,6 +614,25 @@ async fn a_spend_continues_codex_threads_that_stopped_with_no_account_to_continu
 }
 
 #[tokio::test]
+async fn a_spend_neither_continues_a_thread_a_client_holds_nor_counts_it() {
+    let mut s = codex_every_account_out().await;
+    let held = s.hold(App::Codex, "t1").await;
+    for thread in ["t1", "t2"] {
+        s.world.hit_codex_limit(thread);
+        s.hook(codex_stop(thread)).await;
+    }
+    s.advance(secs(60)).await;
+
+    let reply = s.request(reset(Some(App::Codex), "work", None)).await;
+
+    let (_, _, threads_continuing) = followed(&reply);
+    assert_eq!(threads_continuing, 1);
+    s.advance(secs(11)).await;
+    assert_eq!(continued(&s), ["t2"]);
+    drop(held);
+}
+
+#[tokio::test]
 async fn a_thread_continued_before_on_the_active_account_continues_again_after_a_spend_on_it() {
     let mut s = codex_every_account_out().await;
     s.world.set_used(Service::OpenAi, "work", 10.0, 20.0);

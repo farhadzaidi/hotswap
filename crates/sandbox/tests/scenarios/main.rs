@@ -9,6 +9,7 @@ mod doctor;
 mod early;
 mod events;
 mod headless;
+mod holds;
 mod limits;
 mod remote;
 mod resets;

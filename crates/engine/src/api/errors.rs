@@ -120,7 +120,9 @@ fn code(refusal: &Refusal) -> (ErrorCode, Option<ErrorDetails>) {
         Refusal::ApiKeyLogin => (ErrorCode::ApiKeyLogin, None),
         Refusal::NoCodexLogin => (ErrorCode::SignInFailed, None),
         Refusal::NoSuchSignIn => (ErrorCode::NoSuchSignIn, None),
-        Refusal::Setting(SettingsError::NoAutoSwap(_)) | Refusal::DesktopResets => (ErrorCode::NotSupported, None),
+        Refusal::Setting(SettingsError::NoAutoSwap(_)) | Refusal::DesktopResets | Refusal::DesktopSessions => {
+            (ErrorCode::NotSupported, None)
+        }
         Refusal::Setting(_) => (ErrorCode::InvalidSetting, None),
         Refusal::AmbiguousAccount { .. } => (
             ErrorCode::AmbiguousAccount,
@@ -281,6 +283,7 @@ mod tests {
                 ErrorCode::InvalidSetting,
             ),
             (Refusal::DesktopResets, ErrorCode::NotSupported),
+            (Refusal::DesktopSessions, ErrorCode::NotSupported),
             (
                 Refusal::NoMatchingAccount { account: "work".into() },
                 ErrorCode::NoSuchAccount,

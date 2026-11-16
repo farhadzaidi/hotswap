@@ -473,6 +473,45 @@ fn a_host_reports_a_turn_end_and_gets_progress_then_the_verdict() {
 }
 
 #[test]
+fn a_host_holds_a_session_on_a_connection_that_stays_open_until_the_daemon_stops() {
+    let machine = Machine::new();
+    assert!(machine.run("auto").succeeded());
+    let (mut stream, _) = machine.connect();
+    write_frame(&mut stream, &hello(API_VERSION)).unwrap();
+    write_frame(
+        &mut stream,
+        &json!({"type": "session.hold", "app": "codex", "session": {"id": "host-thread"}}),
+    )
+    .unwrap();
+
+    let held: DaemonMessage = read_frame(&mut stream).unwrap();
+    assert!(
+        matches!(
+            &held,
+            DaemonMessage::Result { result: Outcome::SessionHeld { app: App::Codex, session_id } }
+                if session_id == "host-thread"
+        ),
+        "{held:?}"
+    );
+    stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let error = stream.read(&mut [0; 1]).unwrap_err();
+    assert!(
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+        "the connection stays open with nothing more on it: {error:?}"
+    );
+
+    // Set before the daemon stops: macOS refuses a timeout on a socket its peer closed.
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert!(machine.shut_down_daemon());
+    let mut rest = Vec::new();
+    stream.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, b"", "the daemon closes it as it stops, sending nothing");
+}
+
+#[test]
 fn a_host_signs_in_by_running_the_step_the_daemon_names_itself() {
     let machine = Machine::new();
     assert!(machine.run("list").succeeded());
@@ -555,7 +594,7 @@ fn api_endpoint_says_where_the_daemon_listens_and_starts_it_when_asked() {
 
     assert_eq!(
         endpoint(),
-        json!({"endpoint": {"type": "unix", "path": socket}, "running": false, "owner_checked": true})
+        json!({"endpoint": {"type": "unix", "path": socket}, "running": false, "owner_checked": true, "service": "not_installed"})
     );
     assert_eq!(machine.daemon_starts(), 0);
 

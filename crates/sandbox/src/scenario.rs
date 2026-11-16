@@ -10,7 +10,7 @@ use hotswap_protocol::error::ApiError;
 use hotswap_protocol::event::EventEnvelope;
 use hotswap_protocol::reply::{DaemonMessage, Outcome, Progress};
 use hotswap_protocol::request::{AccountRef, Environment, Request};
-use hotswap_protocol::session::{Session, TurnEnded, TurnOutcome};
+use hotswap_protocol::session::{Session, SessionRef, TurnEnded, TurnOutcome};
 use hotswap_protocol::settings::SettingsView;
 use jiff::SignedDuration;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -193,6 +193,26 @@ impl Scenario {
                 messages,
             },
             other => panic!("expected a subscription, got {other:?}"),
+        }
+    }
+
+    /// Holds a session, as a host that runs it does, for as long as the hold lives.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the engine doesn't answer `session_held` at once.
+    pub async fn hold(&mut self, app: App, session: &str) -> Hold {
+        let request = Request::SessionHold {
+            app: app.into(),
+            session: SessionRef { id: session.to_owned() },
+        };
+        let (responder, mut messages) = Responder::new();
+        self.engine.handle(Event::Request { request, responder }).await;
+        match messages.try_recv() {
+            Ok(DaemonMessage::Result {
+                result: Outcome::SessionHeld { .. },
+            }) => Hold { messages },
+            other => panic!("expected the session held, got {other:?}"),
         }
     }
 
@@ -478,6 +498,23 @@ impl Subscription {
     }
 
     /// How many messages wait unread.
+    pub fn unread(&self) -> usize {
+        self.messages.len()
+    }
+}
+
+/// A client holding a session it runs. Dropping it closes its connection, which ends the hold.
+pub struct Hold {
+    messages: Responses,
+}
+
+impl Hold {
+    /// Whether the daemon closed the connection.
+    pub fn ended(&self) -> bool {
+        self.messages.is_closed()
+    }
+
+    /// How many messages came after `session_held`.
     pub fn unread(&self) -> usize {
         self.messages.len()
     }

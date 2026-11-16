@@ -36,7 +36,8 @@ and a block marked `json daemon` is one the daemon sends.
   started at login, and listens on a local endpoint that only the user can open.
 - **A connection carries one request.** The client sends a `hello` and one request. The daemon sends
   its `hello`, maybe some progress, then one result or one error. A subscription's result is followed
-  by events until the connection closes.
+  by events until the connection closes. A hold's result is followed by nothing, and its connection
+  stays open until the client closes it.
 - **Closing cancels.** A request the daemon is still holding, such as a session's verdict while every
   account is out, is cancelled when its client closes the connection.
 - **No secrets.** No message carries a token, cookie, or login. Sign-ins put the new login where the
@@ -49,7 +50,7 @@ and a block marked `json daemon` is one the daemon sends.
 Run `hotswap api endpoint`. It prints one line of JSON:
 
 ```json
-{"endpoint": {"type": "unix", "path": "/Users/me/Library/Application Support/hotswap/hotswap.sock"}, "running": true, "owner_checked": true}
+{"endpoint": {"type": "unix", "path": "/Users/me/Library/Application Support/hotswap/hotswap.sock"}, "running": true, "owner_checked": true, "service": "installed"}
 ```
 
 - `endpoint` is a Unix socket (`path`) on macOS and Linux, or a named pipe (`name`) on Windows.
@@ -57,6 +58,9 @@ Run `hotswap api endpoint`. It prints one line of JSON:
 - `owner_checked` says whether the endpoint is known to be the user's: always on macOS and Linux,
   where it sits in a private folder; on Windows, when the running daemon's pipe passed hotswap's owner
   check (see [Security](#security)).
+- `service` says whether hotswap's background service is installed, `installed` or `not_installed`.
+  When it is, the service owns the daemon and starts it again from the installed copy, so a host that
+  ships its own copy of hotswap never stops that daemon ([Versions](#versions-and-compatibility)).
 
 `hotswap api endpoint --start` first starts the daemon if none answers: through the background service
 when it is installed, else directly. It waits until the daemon answers, then prints the same line. It
@@ -101,7 +105,8 @@ client                                    daemon
 - A client may send its hello and request without waiting for the daemon's hello.
 - A client sends nothing after its request. When it has its answer, or no longer wants it, it closes
   the connection.
-- The daemon closes the connection after an error, and after any result but `subscribed`.
+- The daemon closes the connection after an error, and after any result but `subscribed` and
+  `session_held`.
 
 ## The handshake
 
@@ -116,7 +121,7 @@ The daemon's hello:
     "accounts.list", "accounts.use", "accounts.next", "accounts.set_reserve", "accounts.rename",
     "accounts.remove", "accounts.reset", "accounts.verify",
     "settings.get", "settings.set_auto_swap", "settings.set_debug",
-    "session.turn_ended",
+    "session.turn_ended", "session.hold",
     "sign_in.begin", "sign_in.finish", "sign_in.cancel",
     "events.subscribe",
     "remote.status", "remote.setup", "remote.on", "remote.off", "remote.new", "remote.remove",
@@ -141,7 +146,7 @@ The daemon's hello:
 The client's hello:
 
 ```json client
-{"type": "hello", "api_version": 1, "client": {"name": "cockpit", "version": "0.4.0"}}
+{"type": "hello", "api_version": 1, "client": {"name": "example-app", "version": "1.2.0"}}
 ```
 
 `client` goes only into hotswap's log. When the daemon speaks another API version, it answers
@@ -181,6 +186,7 @@ The client's hello:
 | `settings.set_auto_swap` | Turn auto-swap on or off | `settings` |
 | `settings.set_debug` | Detailed logging and the early-switch override | `settings` |
 | `session.turn_ended` | Report a session's turn end; get a verdict | `continue` or `done` |
+| `session.hold` | Hold a session you run, so the daemon leaves it to you | `session_held`, then nothing until you close |
 | `sign_in.begin` | Start signing in to another account | `sign_in_started` |
 | `sign_in.finish` | Save the account just signed in to | `signed_in` or `sign_in_unconfirmed` |
 | `sign_in.cancel` | End a sign-in | `sign_in_cancelled` |
@@ -638,7 +644,7 @@ set.
 An app that runs its own Claude Code or Codex sessions, such as through the Claude Agent SDK, reports
 each turn end with `session.turn_ended`. The daemon applies exactly the rules it applies to Claude
 Code's and Codex's own hooks, and answers with a verdict: continue, with a message for the session, or
-done.
+done. While a session runs, the app holds it with `session.hold`, so the daemon leaves it to the app.
 
 ### `session.turn_ended`
 
@@ -724,8 +730,39 @@ Then the verdict:
   | `setup_problem` | The session's environment bypasses the saved login. |
   | `handed_off` | `waits` was off; the daemon follows up itself. |
 
+### Holding a session
+
+```json client
+{"type": "session.hold", "app": "codex", "session": {"id": "0199a213-81c0-7800-8aa1-bbab2a035a53"}}
+```
+
+```json daemon
+{"type": "result", "result": {"type": "session_held", "app": "codex", "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"}}
+```
+
+`session.hold` holds a session you run yourself for as long as you keep its connection open. Send it
+when the session starts, on a connection of its own, and close the connection when the session ends.
+The daemon sends nothing more on it. Check the capability `session.hold` first.
+
+- **While any connection holds a Codex thread**, the daemon never continues it itself through Codex's
+  own daemon: not when it finds the thread's limit in the rollouts, not after a banked reset is spent,
+  and not when a continuation it planned before the hold falls due. It still handles the limit, and
+  still switches when the limit calls for it. Your own `session.turn_ended` gets its verdict as before:
+  `continue` with `restart` on when the thread is due a continuation, which you carry out in a new
+  Codex process.
+- **A Claude Code session** is woken only through its own client's verdict, so a hold changes nothing
+  for it. Hold it anyway, as every session you run.
+- **When the hold ends**, the daemon treats the session as it treats any other. Ending a hold
+  continues nothing by itself.
+- **Holds aren't kept.** When the daemon stops, it closes every hold's connection, with no message
+  first. Hold your sessions again once you reconnect.
+- `app` is `claude-code` or `codex`; `claude-desktop` gets `not_supported`. Several connections may
+  hold one session; it stays held until the last one closes.
+
 ### What a host does
 
+- **Hold each session you run** with `session.hold` for as long as it runs, so the daemon leaves it
+  to you ([Holding a session](#holding-a-session)).
 - **Report every turn end** of every session, as `completed`, with the transcript path when you have
   one. That runs the early switch, which moves off an account before it hits its limit, and it finds
   usage-limit notes that Claude Code adds without failing the turn. It also delivers wakes hotswap
@@ -762,10 +799,14 @@ ended. A thread continues at most once per switch (`done` with `nothing_to_do` o
 while every account is out (`no_account_with_room`).
 
 The daemon also watches Codex's rollouts in `$CODEX_HOME/sessions`, because Codex runs no hook for a
-turn that fails at a usage limit. It may find your thread's limit there before your report arrives. A
-report of `usage_limit` still gets its verdict. A report of `completed` then finds the limit handled, and
-gets `done`, while the daemon has Codex's own daemon continue the thread. So report `usage_limit`
-whenever your Codex client tells you of one.
+turn that fails at a usage limit. It may find your thread's limit there before your report arrives:
+after a switch, your Codex process keeps the old login until you restart it, so its thread can fail on
+the old account well after the switch. Hold the thread while your process runs it
+([Holding a session](#holding-a-session)): without a hold, the daemon has Codex's own daemon continue
+the thread, a second process driving the same thread as yours. A report of `usage_limit` still gets its
+verdict. A report of `completed` then finds the limit handled, and gets `done`, and only an unheld
+thread is continued by Codex's own daemon. So report `usage_limit` whenever your Codex client tells you
+of one.
 
 ### How the hook client uses it
 
@@ -1258,7 +1299,7 @@ is no `switched`: the app's entry shows its new `active` account.
 | `bad_request` | A message or field is malformed or missing. | `{field}` |
 | `unknown_request` | The daemon doesn't know the request kind; it may be older than you. | |
 | `unsupported_version` | You speak another API version. | `{api_version}`, the daemon's |
-| `not_supported` | The app or option can't do this: `claude-desktop` auto-swap or resets. An app this OS lacks has the setup problem `not_available` instead. | |
+| `not_supported` | The app or option can't do this: `claude-desktop` auto-swap, resets, or sessions. An app this OS lacks has the setup problem `not_available` instead. | |
 | `setup_problem` | The app's setup bypasses the saved login. | `{app, problem: {code, message}}` |
 | `no_such_account` | No saved login of the app has that key or name; for `accounts.reset` without an app, no app has. | |
 | `ambiguous_account` | `accounts.reset` without an app: the name is saved for both apps that spend resets. | `{apps}` |
@@ -1314,6 +1355,12 @@ is no `switched`: the app's entry shows its new `active` account.
 - **hotswap's own CLI and hook client** follow the same rules. After an update, a running daemon from
   the older build keeps serving them as long as it has what they need; otherwise the CLI asks for
   `hotswap install`, which restarts the daemon.
+- **A host that ships its own copy of hotswap** shares the home's one daemon, whichever binary started
+  it. It never stops a daemon that the background service owns (`api endpoint` says `"service":
+  "installed"`), since the service would start the installed copy again; when that daemon lacks what the
+  host needs, tell the person to update the installed hotswap. With no service installed, a host may
+  stop a daemon older than its own copy (`daemon.version`) with `daemon.shutdown`, then start its own
+  with `api endpoint --start`.
 
 ## Security
 
@@ -1357,7 +1404,7 @@ Using it:
 ```js
 import { createClient, environment } from "./hotswap.mjs";
 
-const hotswap = createClient({ hotswap: hotswapPath, client: { name: "cockpit", version: "0.4.0" } });
+const hotswap = createClient({ hotswap: hotswapPath, client: { name: "example-app", version: "1.2.0" } });
 
 // Accounts, refreshed because the person opened the panel.
 const accounts = await hotswap.listAccounts({ refresh: true });

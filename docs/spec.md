@@ -399,7 +399,7 @@ hotswap shows them in the list and spends one on request. It never spends one on
     spend switched.
   - Every Codex thread that stopped at a limit and wasn't continued since continues (`CODEX-05`): the
     spend counts as the switch that thread was waiting for. That includes a thread continued before on
-    the same account.
+    the same account. A thread a client holds is left to its client (`API-80`), and doesn't count.
 
   It says how many sessions wake and how many threads continue, and leaves out a line for none.
 - **RESET-16** `reset` and `reset list` show a refusal or a failure as a report, not as one `hotswap:`
@@ -727,6 +727,10 @@ session until you answer it. So hotswap switches before the active account reach
   reset, the threads that stopped at a limit and weren't continued since continue too (`RESET-15`),
   though no turn end of theirs is new. It continues nothing while every account is out or auto-swap is off. It remembers
   continued threads for a day. The message is the one in `WAKE-04`.
+
+  hotswap never continues a thread a client holds (`API-79`, `API-80`): that client runs the thread in a
+  Codex process of its own, which a second process continuing the thread would race. The client gets
+  the continuation as its own turn end's verdict (`API-54`) instead.
 - **CODEX-06** hotswap runs Codex commands with the first `codex` that works:
   1. the configured binary (`SET-06`);
   2. `codex` on `PATH`;
@@ -752,6 +756,8 @@ session until you answer it. So hotswap switches before the active account reach
     read (`CODEX-01`, `CODEX-02`), then each thread's continuation (`CODEX-05`). The guards are the
     same: nothing switches or continues while auto-swap is off or every account is out, and a thread
     continues at most once per switch.
+  - A thread a client holds (`API-80`) is left to its client: its marker is handled and the check runs,
+    but it isn't continued.
   - It logs `codex: thread <id> stopped at a usage limit without a turn end`.
 - **CODEX-09** A limit marker counts only in the thread's latest turn. Codex records the start of each
   turn as an `event_msg` entry whose `payload.type` is `task_started`. A marker with such an entry after
@@ -1413,10 +1419,12 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 - **API-01** Every client uses the same messages. The CLI and the hook client use no request, field,
   or file that a host can't.
 - **API-02** `hotswap api endpoint` prints one line of JSON: the endpoint (a Unix socket's path or a
-  named pipe's name), whether a daemon answers there, and whether the endpoint is known to be the
-  user's: always for a socket in its private folder, and for a pipe once the running daemon's pipe
-  passed the owner check. With `--start`, it first starts the daemon as other commands do (`CLI-04`),
-  and waits until it answers. It honours `HOTSWAP_HOME`. `help` doesn't list it.
+  named pipe's name), whether a daemon answers there, whether the endpoint is known to be the
+  user's (always for a socket in its private folder, and for a pipe once the running daemon's pipe
+  passed the owner check), and whether the background service (`DMN-08`) is installed: `installed` or
+  `not_installed`. A host that ships its own copy of hotswap reads the last to know whether a service
+  owns the daemon. With `--start`, it first starts the daemon as other commands do (`CLI-04`), and waits
+  until it answers. It honours `HOTSWAP_HOME`. `help` doesn't list it.
 - **API-03** Each message is a 4-byte little-endian length, then that many bytes of UTF-8 JSON holding
   one object. Either side closes the connection on a message over 8 MB, or one that isn't a JSON
   object.
@@ -1426,7 +1434,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   the daemon's hello.
 - **API-05** A connection carries one request. The daemon answers it with one result or one error, and
   may send progress messages before that. A subscription's result is followed by events until either
-  side closes the connection.
+  side closes the connection. A hold's result (`API-79`) is followed by nothing, and its connection stays
+  open until either side closes it.
 - **API-06** A client sends nothing after its request. Closing the connection cancels whatever the
   daemon still holds for the request (`DMN-05`).
 - **API-07** A client that sends no request within 10 seconds of connecting is disconnected.
@@ -1600,7 +1609,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   | `bad_request` | A message or field is malformed or missing. | the field |
   | `unknown_request` | The daemon doesn't know the request kind. | |
   | `unsupported_version` | The client speaks another API version. | the daemon's version |
-  | `not_supported` | The app or option doesn't do this: `claude-desktop` auto-swap or resets. An app this OS lacks is a setup problem (`API-31`). | |
+  | `not_supported` | The app or option doesn't do this: `claude-desktop` auto-swap, resets, or sessions (`API-79`). An app this OS lacks is a setup problem (`API-31`). | |
   | `setup_problem` | `API-31`. | the app and its problem |
   | `no_such_account` | No saved login of the app has that key or name; for `accounts.reset` without an app, no app has. | |
   | `ambiguous_account` | `RESET-14`: the name is saved for both apps that spend resets. | the apps |
@@ -1713,6 +1722,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   before it continues. `restart` is off for Claude Code, whose sessions pick up the login within the
   settle time.
 - **API-55** A host that runs sessions:
+  - holds each session it runs for as long as it runs, so the daemon leaves it to the host (`API-79`);
   - reports every turn end of every session it runs, so the early switch runs and left wakes go out
     (`EARLY`, `WAKE-05`);
   - reports a turn that failed at a usage limit as `usage_limit`;
@@ -1740,6 +1750,25 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 
   It turns `continue` into exit code 2 with the message, and anything else into exit code 0
   (`DMN-04`).
+- **API-79** `session.hold` holds a session that a client runs itself: it names the app (`claude-code`
+  or `codex`) and the session's ID, as `session.turn_ended` does. The daemon answers `session_held`, with
+  the app and the session's ID, sends nothing more on that connection, and keeps the hold until the
+  client closes the connection or the daemon stops, which closes it without a message. `claude-desktop`
+  gets `not_supported`. Holds live in memory only; a client holds its sessions again after a daemon
+  restart. The log notes, in detail, when a hold starts and when it ends.
+- **API-80** While any open connection holds a session, the daemon never continues it itself. For a
+  held Codex thread:
+  - the rollout watch still handles its limit marker, so a later turn end over the same marker is an
+    ordinary one, and still runs the check that may switch (`CODEX-08`), but plans no continuation;
+  - a spent reset doesn't continue it, and doesn't count it among the threads that continue
+    (`RESET-15`);
+  - a continuation planned before the hold is dropped when it falls due.
+
+  Nothing else changes: the client's own `session.turn_ended` gets its verdict as for any session
+  (`API-54`). A Claude Code session is woken only through its own client's verdict, so a hold changes
+  nothing for it.
+- **API-81** When a hold ends, the daemon treats the session as any other again. Ending a hold continues
+  nothing by itself.
 
 ### Signing in
 
@@ -2229,15 +2258,20 @@ These get answered during the build. Each answer lands in this spec.
    to the folder store, and `doctor` warns.
 8. **Keychain prompts:** with a stable signature, the first read of `Claude Code-credentials` and
    `Claude Safe Storage` should ask once. Confirm on a real install.
-9. **How a host bundles hotswap** (out of scope for the API): whether a host ships the binary inside
-   its own app or needs hotswap installed, and where a bundled binary lives, since the hooks need an
-   install path that never changes (`INST-02`).
-10. **Which install owns the daemon and the hooks** (out of scope): when a host's bundled hotswap and a
-    separate install both exist, which one runs the per-user service (`DMN-08`) and writes the hooks.
-    Two builds of the same API version can share one daemon (`API-15`); two homes can't share logins
-    (`SEC-01`).
-11. **Updates between a host and the daemon** (out of scope): who restarts the daemon after either one
-    updates, and how a host tells the person when the daemon speaks another API version (`API-09`).
+9. **How a host bundles hotswap:** answered. A host may ship the binary inside its own app. It never
+   runs `install` or `uninstall`, writes no hooks, and installs no service, so no hook depends on where
+   its copy lives (`INST-02`). It starts the daemon with its own copy's `api endpoint --start`, which uses
+   the installed background service when there is one (`API-02`). It sets `HOTSWAP_HOOKS=off` in the
+   sessions it runs and reports them itself (`API-55`, `API-57`).
+10. **Which install owns the daemon:** answered. One daemon runs per home, whichever binary started it:
+    the installed service's when a service is installed (`DMN-08`), else the first client that needs
+    one. Builds of one API version share it (`API-15`). A host uses the default home, never one of its
+    own, since two homes would write the same apps' logins (`SEC-01`).
+11. **Updates between a host and the daemon:** answered. A host never stops a daemon that a service
+    owns, since the service would start the installed copy again; when that daemon lacks what the host
+    needs, the host tells the person to update the installed copy. A host may stop and replace a daemon
+    when no service is installed (`api endpoint` says which, `API-02`) and the daemon is older than its
+    own copy.
 12. **Claude SDK sessions:** whether a running SDK session re-reads the login within the settle time as
     an interactive one does (`LIMIT-04`), and which SDK result marks a turn that failed at a usage
     limit. Until confirmed, hosts follow `API-55` and the settle time applies to them unchanged.

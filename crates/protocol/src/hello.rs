@@ -74,13 +74,13 @@ mod tests {
         let hello = ClientHello {
             api_version: API_VERSION,
             client: ClientInfo {
-                name: "cockpit".into(),
-                version: "0.4.0".into(),
+                name: "example-app".into(),
+                version: "1.2.0".into(),
             },
         };
         assert_eq!(
             serde_json::to_value(&hello).unwrap(),
-            json!({"type": "hello", "api_version": 1, "client": {"name": "cockpit", "version": "0.4.0"}})
+            json!({"type": "hello", "api_version": 1, "client": {"name": "example-app", "version": "1.2.0"}})
         );
     }
 
@@ -88,7 +88,10 @@ mod tests {
     fn the_capabilities_name_requests_then_events_then_added_fields() {
         let capabilities = capabilities();
         assert_eq!(capabilities.first().map(String::as_str), Some("accounts.list"));
-        assert!(capabilities.iter().any(|capability| capability == "session.turn_ended"));
+        let requests = &capabilities[..Request::KINDS.len()];
+        for kind in ["session.turn_ended", "session.hold"] {
+            assert!(requests.iter().any(|capability| capability == kind), "{kind}");
+        }
         let events_end = Request::KINDS.len() + Event::KINDS.len();
         assert_eq!(capabilities[events_end - 1], "event.daemon_stopping");
         assert_eq!(capabilities[events_end], "session.turn_ended.remote");

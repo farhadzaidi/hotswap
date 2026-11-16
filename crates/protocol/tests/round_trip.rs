@@ -26,7 +26,7 @@ use hotswap_protocol::remote::{
 use hotswap_protocol::reply::{DaemonMessage, Outcome, Progress};
 use hotswap_protocol::request::{AccountRef, Environment, Request};
 use hotswap_protocol::schema::api_schema;
-use hotswap_protocol::session::{DoneReason, Session, TurnEnded, TurnOutcome};
+use hotswap_protocol::session::{DoneReason, Session, SessionRef, TurnEnded, TurnOutcome};
 use hotswap_protocol::settings::{
     AppAutoSwap, AutoSwapSetting, AutoSwapSettings, DebugSettings, EarlySwitch, SettingsView,
 };
@@ -314,6 +314,12 @@ fn requests() -> Vec<Request> {
             environment: Some(environment()),
             remote: true,
         }),
+        Request::SessionHold {
+            app: App::Codex,
+            session: SessionRef {
+                id: "0199a213-81c0-7800-8aa1-bbab2a035a53".into(),
+            },
+        },
         Request::SignInBegin {
             app: App::Codex,
             environment: Some(environment()),
@@ -378,6 +384,10 @@ fn outcomes() -> Vec<Outcome> {
         },
         Outcome::Done {
             reason: DoneReason::HandedOff,
+        },
+        Outcome::SessionHeld {
+            app: App::Codex,
+            session_id: "0199a213-81c0-7800-8aa1-bbab2a035a53".into(),
         },
         Outcome::SignedIn {
             app: App::Codex,
@@ -918,8 +928,8 @@ fn client_hello() -> ClientHello {
     ClientHello {
         api_version: API_VERSION,
         client: ClientInfo {
-            name: "cockpit".into(),
-            version: "0.4.0".into(),
+            name: "example-app".into(),
+            version: "1.2.0".into(),
         },
     }
 }

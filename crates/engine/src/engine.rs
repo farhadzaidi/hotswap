@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 use crate::accounts::listing::Look;
 use crate::accounts::signin::SignIns;
-use crate::api::{Responder, Subscriptions};
+use crate::api::{Holds, Responder, Subscriptions};
 use crate::login::LoginError;
 use crate::ports::{Clock, LoginSlot, PortError, Ports, SignInHomes, Store, StoreFile, Transcripts, Watcher};
 use crate::remote::Attaches;
@@ -128,6 +128,9 @@ pub struct Engine<P: Ports> {
     pub(crate) looks: BTreeMap<App, Look>,
     /// The clients that follow events.
     pub(crate) subscriptions: Subscriptions,
+    /// The sessions clients hold, which the engine leaves to them. Not saved: a hold lasts as long as its
+    /// connection.
+    pub(crate) holds: Holds,
     /// Names this run of the engine, so a client can tell when the daemon restarted.
     pub(crate) run_id: String,
     /// Set by a shutdown request; the loop ends once that request is answered.
@@ -178,6 +181,7 @@ impl<P: Ports> Engine<P> {
             sign_ins: SignIns::default(),
             looks: BTreeMap::new(),
             subscriptions: Subscriptions::default(),
+            holds: Holds::default(),
             run_id,
             stopping: false,
             remote: RemoteRun::default(),
@@ -314,11 +318,13 @@ impl<P: Ports> Engine<P> {
     }
 
     /// Ends the loop once the request at hand is answered. No sign-in outlives the daemon, so each ends now,
-    /// and its folder goes now rather than at the next start. Each subscriber hears that the daemon stops.
+    /// and its folder goes now rather than at the next start. Each subscriber hears that the daemon stops, and
+    /// each hold's connection closes.
     pub(crate) fn stop(&mut self) {
         self.stopping = true;
         self.end_sign_ins();
         self.end_subscriptions();
+        self.end_holds();
     }
 
     /// Saves what the step changed, then sends the subscribers its events.

@@ -80,6 +80,8 @@ pub enum Refusal {
     Setting(SettingsError),
     /// The desktop app can't spend banked resets; they belong to the account, which Claude Code can spend.
     DesktopResets,
+    /// The desktop app has no sessions for a client to hold.
+    DesktopSessions,
     /// No app that spends resets has a saved account by that name or key.
     NoMatchingAccount {
         account: String,

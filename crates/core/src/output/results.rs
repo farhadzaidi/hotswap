@@ -91,6 +91,7 @@ pub fn text(outcome: &Outcome) -> Text {
         | Outcome::Settings { .. }
         | Outcome::Continue { .. }
         | Outcome::Done { .. }
+        | Outcome::SessionHeld { .. }
         | Outcome::SignInStarted { .. }
         | Outcome::SignInCancelled
         | Outcome::Subscribed { .. }

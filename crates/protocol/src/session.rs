@@ -1,4 +1,5 @@
 //! A session's turn end, and the verdict's reasons. The verdict itself is a result: `continue` or `done`.
+//! Also the session a client holds while it runs it.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,13 @@ pub struct Session {
     pub cwd: Option<String>,
 }
 
+/// A session named by its ID alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionRef {
+    /// The session's ID; for Codex, the thread's.
+    pub id: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnOutcome {
@@ -92,6 +100,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::request::Request;
 
     #[test]
     fn a_turn_end_waits_unless_told_otherwise() {
@@ -104,6 +113,23 @@ mod tests {
         assert!(turn.waits);
         assert_eq!(turn.session.transcript_path, None);
         assert_eq!(turn.environment, None);
+    }
+
+    #[test]
+    fn a_hold_names_its_session_as_a_turn_end_does() {
+        let hold: Request = serde_json::from_value(json!({
+            "type": "session.hold",
+            "app": "codex",
+            "session": {"id": "t1"},
+        }))
+        .unwrap();
+        assert_eq!(
+            hold,
+            Request::SessionHold {
+                app: App::Codex,
+                session: SessionRef { id: "t1".into() },
+            }
+        );
     }
 
     #[test]

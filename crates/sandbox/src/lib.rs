@@ -18,7 +18,7 @@ pub use fakes::{
     FakeWatcher, REMOTE_CONFIG,
 };
 pub use scenario::{
-    PendingHook, PendingRequest, Reply, Reported, Scenario, Subscription, Verdict, by_name, codex_stop, entry,
+    Hold, PendingHook, PendingRequest, Reply, Reported, Scenario, Subscription, Verdict, by_name, codex_stop, entry,
     environment, headless, name, stop, stop_failure, use_request,
 };
 pub use world::{

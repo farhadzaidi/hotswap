@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounts::{App, ResetKind};
 use crate::remote::{HostSession, SessionSelector};
-use crate::session::TurnEnded;
+use crate::session::{SessionRef, TurnEnded};
 use crate::settings::{AutoSwapSetting, EarlySwitch};
 
 /// One request. A field that is optional may be left out, which means the same as `null`.
@@ -109,6 +109,14 @@ pub enum Request {
     },
     #[serde(rename = "session.turn_ended")]
     SessionTurnEnded(TurnEnded),
+    /// Holds a session the client runs itself, until the client closes the connection. The daemon never
+    /// continues a held session on its own; the client's own turn ends still get their verdicts.
+    #[serde(rename = "session.hold")]
+    SessionHold {
+        /// `claude-code` or `codex`.
+        app: App,
+        session: SessionRef,
+    },
     /// Starts signing in to another account, after saving the app's current login.
     #[serde(rename = "sign_in.begin")]
     SignInBegin {
@@ -209,7 +217,7 @@ pub enum Request {
 
 impl Request {
     /// Every request kind, in the order the API reference lists them.
-    pub const KINDS: [&'static str; 24] = [
+    pub const KINDS: [&'static str; 25] = [
         "accounts.list",
         "accounts.use",
         "accounts.next",
@@ -222,6 +230,7 @@ impl Request {
         "settings.set_auto_swap",
         "settings.set_debug",
         "session.turn_ended",
+        "session.hold",
         "sign_in.begin",
         "sign_in.finish",
         "sign_in.cancel",
@@ -266,6 +275,7 @@ impl Request {
             Request::SettingsSetAutoSwap { .. } => "settings.set_auto_swap",
             Request::SettingsSetDebug { .. } => "settings.set_debug",
             Request::SessionTurnEnded(_) => "session.turn_ended",
+            Request::SessionHold { .. } => "session.hold",
             Request::SignInBegin { .. } => "sign_in.begin",
             Request::SignInFinish { .. } => "sign_in.finish",
             Request::SignInCancel { .. } => "sign_in.cancel",

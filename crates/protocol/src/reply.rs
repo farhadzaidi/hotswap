@@ -126,6 +126,11 @@ pub enum Outcome {
     Done {
         reason: DoneReason,
     },
+    /// The client holds the session until it closes the connection. Nothing more comes on it.
+    SessionHeld {
+        app: App,
+        session_id: String,
+    },
     SignInStarted {
         sign_in: String,
         app: App,

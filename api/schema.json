@@ -2661,6 +2661,27 @@
           "type": "object"
         },
         {
+          "description": "The client holds the session until it closes the connection. Nothing more comes on it.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session_held",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "app": {
               "$ref": "#/$defs/App"
@@ -3692,6 +3713,28 @@
           "type": "object"
         },
         {
+          "description": "Holds a session the client runs itself, until the client closes the connection. The daemon never\ncontinues a held session on its own; the client's own turn ends still get their verdicts.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App",
+              "description": "`claude-code` or `codex`."
+            },
+            "session": {
+              "$ref": "#/$defs/SessionRef"
+            },
+            "type": {
+              "const": "session.hold",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Starts signing in to another account, after saving the app's current login.",
           "properties": {
             "app": {
@@ -4313,6 +4356,19 @@
             "string",
             "null"
           ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "SessionRef": {
+      "description": "A session named by its ID alone.",
+      "properties": {
+        "id": {
+          "description": "The session's ID; for Codex, the thread's.",
+          "type": "string"
         }
       },
       "required": [

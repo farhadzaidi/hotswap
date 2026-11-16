@@ -102,7 +102,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | `switching` | `pick` | The next account (`PICK-01`–`PICK-03`), the early pick (`EARLY-02`), the turn-end check for both apps, and the first account back (`PICK-04`). |
 | | `limit` | `LimitInput` → `LimitDecision`: the `LIMIT-03` table, including when to wake and when to wait. |
 | | `wait` | Whether to wait, until when, and what to do when the wait ends (`WAIT`). |
-| | `codex` | When a Codex thread is due a continuation, which threads stopped and weren't continued since, and when a continuation fires (`CODEX-05`). |
+| | `codex` | When a Codex thread is due a continuation, whether hotswap continues it itself or leaves it to the client that holds it, which threads stopped and weren't continued since, and when a continuation fires (`CODEX-05`, `API-80`). |
 | | `reset` | What a spent reset does to the app's active account: nothing, a switch, or a stay with the reset banked (`RESET-15`). |
 | | `retention` | How long each short-lived record is kept. |
 | `session` | `hook` | `HookEvent`: the turn ends the hooks report, each hook command's argument, and whether its hook waits for the verdict. Facts about the session a hook ran in: whether it bypasses the saved login, whether it is headless, and which session started it. |
@@ -247,7 +247,7 @@ section says how it is built.
 | `reply` | `DaemonMessage`: `hello`, `progress`, `result`, `error`, and `event`; `Progress`; `Outcome` (every result kind, including a session's verdict, `continue` or `done`). |
 | `accounts` | `App`, `Service`, and the snapshot: `Accounts`, `AppEntry`, `AccountEntry`, `AccountId` (`{key, name}`), `Usage`, `Window`, `Resets` (with `ResetGroup`, `Reset`, `ResetKind`, `UnusableReason`), `SignedOut`, `SetupProblem`, `ActiveAccount`; the parts of results: `Warning`, `Misfiled`, `SpentReset`. |
 | `settings` | `SettingsView` and the values the settings requests take: `AutoSwapSetting`, `EarlySwitch`. |
-| `session` | `TurnEnded`, `Session`, `TurnOutcome`, and `DoneReason`, the reason codes of `done`. |
+| `session` | `TurnEnded`, `Session`, `TurnOutcome`, and `DoneReason`, the reason codes of `done`; `SessionRef`, the session `session.hold` names. |
 | `sign_in` | `SignInStep` (`run` or `in_app`), `RunCommand`. |
 | `remote` | `RemoteStatus` with its `Orchestrator` and `RunningSession`s, `RemoteSettingsView`, `RemoteAccount`, the setup result's parts, `MovedSession` with its `MoveOutcome` and a host's `HostAction`, `Removed`, and `ClaudeCommand`, a `claude` command with its folder and variables. |
 | `event` | `EventEnvelope` (`seq`, `at`), `Event`, and `Event::KINDS`. |
@@ -312,8 +312,9 @@ The daemon's side, per connection:
 4. Make a responder and send `Event::Request { request, responder }` to the engine.
 5. Forward the responder's messages to the socket: progress, then the result or error, after which the
    task closes; after a `subscribed` result, events until the engine drops the responder, which ends the
-   subscription and closes the connection. A responder the engine drops without an answer, which only
-   its stopping does, gets `shutting_down`.
+   subscription and closes the connection; after a `session_held` result, nothing, until the client
+   closes the connection or the engine drops the responder. A responder the engine drops without an
+   answer, which only its stopping does, gets `shutting_down`.
 6. Meanwhile, read the socket. A client sends nothing after its request, so a read that ends, or one
    that returns bytes, means the client is done; the task closes and drops its receiver, which the
    engine sees as a closed responder (`DMN-05`).
@@ -330,8 +331,9 @@ then reads the daemon's hello, checks the version and the capabilities its reque
 then reads messages until the result or error, skipping progress. Since it sends before it reads, the
 handshake adds no round trip, and `PERF-01` holds.
 
-On shutdown, the engine sends `daemon_stopping` to each subscriber and drops every responder. The
-connection tasks get their usual second to drain (`DRAIN_WAIT`).
+On shutdown, the engine sends `daemon_stopping` to each subscriber and drops every responder, a hold's
+included, which closes its connection with no message. The connection tasks get their usual second to
+drain (`DRAIN_WAIT`).
 
 ### Requests and handlers
 
@@ -344,6 +346,7 @@ connection tasks get their usual second to drain (`DRAIN_WAIT`).
 | `accounts.verify` | `verify` (`accounts::verify`): each saved `claude-code` login whose unexpired token names another account | `INST-05` |
 | `settings.get`, `settings.set_auto_swap`, `settings.set_debug` | the settings commands (`engine::settings`) | `SET` |
 | `session.turn_ended` | `turn_ended` (`autoswap::hook`), by outcome and `waits` | `API-49`–`API-58` |
+| `session.hold` | `hold` (`api::holds`): answers `session_held` and keeps the responder; `autoswap::codex` asks `is_held` before it continues a thread itself | `API-79`–`API-81` |
 | `sign_in.begin`, `sign_in.finish`, `sign_in.cancel` | `sign_in_begin`, `sign_in_finish` (with `confirm_sign_in` for the Claude apps), `sign_in_cancel` (`accounts::signin`) | `API-59`–`API-65` |
 | `events.subscribe` | `subscribe` (`api::events`) | `API-41`–`API-48` |
 | `remote.status` | `remote_status` (`engine::remote`) | `REMOTE-10`, `API-68` |
@@ -449,6 +452,12 @@ simpler and safer than tracking each change where it is made: no handler can for
   and answers `continue` with `restart` on, at once. The 10-second pause before `codex queue` is for
   Codex's own daemon, which a host's Codex process isn't. Otherwise it answers `done`. A Codex turn
   reported as `usage_limit` counts as a limit without a marker.
+- **Holds.** `session.hold` answers `session_held` and keeps its responder in `api::holds`, beside the
+  subscriptions and in memory only, since a hold lasts as long as its connection. The engine learns that a
+  hold ended through `Responder::is_closed`, and drops ended holds whenever it looks at them. Before the
+  engine continues a Codex thread itself (`plan_continuation`, and the `ContinueThread` timer when it
+  fires), `continue_input` asks `is_held`, and `core::switching::codex::continues_itself` leaves a held
+  thread to its client. A client's own turn end is judged by `continuation_due`, which ignores the hold.
 - **`environment`.** `api` applies `LIMIT-05` with `core::session::hook` on the names it got, and the
   handler answers `done` (`setup_problem`) before it reads or records anything. The hook client still
   checks its own environment first, so a bypassed session costs no connection.
@@ -536,8 +545,9 @@ carries that result (`api::Resets`), so the list and hosts word the same numbers
    - the app's time of the last spent reset is recorded beside its last switch;
    - every wait of the app's sessions has its `WaitEnd` timer moved to now, so `end_wait` runs as it
      would at the first account's reset time: it reads usage, then wakes or switches and wakes;
-   - every Codex thread whose handled limit marker is newer than its last continuation is planned for a
-     continuation, through the same `plan_continuation` and `ContinueThread` timer a switch uses.
+   - every Codex thread whose handled limit marker is newer than its last continuation, and which no client
+     holds, is planned for a continuation, through the same `plan_continuation` and `ContinueThread` timer
+     a switch uses.
      `ContinueInput` takes the spent reset as a moment the active account got room, beside the last
      switch, so `continuation_due` lets each such thread continue once more, and `continue_at` waits for
      a restarted daemon only after a switch.
@@ -578,8 +588,9 @@ signed-out reason as a code; loading a version 1 file turns its three reason str
 
 `hotswap api endpoint` uses the binary's `endpoint` module, which knows each OS's address and,
 on Windows, checks the pipe's owner. With `--start`, it runs `connect_or_start` first. It prints the
-address, whether a daemon answered, and whether the owner was checked. Hosts don't compute the address
-themselves; `api.md` lists the defaults only as a reference.
+address, whether a daemon answered, whether the owner was checked, and whether the background service is
+installed, from the same `BackgroundService::is_installed` that decides how a command starts the daemon.
+Hosts don't compute the address themselves; `api.md` lists the defaults only as a reference.
 
 ### Choices and alternatives
 
@@ -599,6 +610,7 @@ themselves; `api.md` lists the defaults only as a reference.
 | Slow subscribers | End the subscription; the client starts again from a snapshot. | Waiting for it: one stuck GUI would stop auto-swap. An unbounded queue: memory without limit. Coalescing entries: more code for a case that a fresh snapshot covers. Closing the connection at once, without writing what was queued: a second signal beside the channel, for a client that will resubscribe either way. |
 | Missed events | No replay. | A resume token and a replay buffer: state comes from the snapshot, and missed events are notices, so replay would be complexity for little. |
 | Event filters | By app. | By event kind too: a host filters kinds itself for free, and the daemon would gain a second filter to keep right. |
+| Leaving a host's sessions to it | A hold: a connection that stays open while the host runs the session. | A field on `session.turn_ended`: the rollout watch can find a limit before the host's report arrives, so the daemon must know beforehand. A hold kept in `state.json`: a host that crashed would leave its sessions held, while a connection ends with its process. |
 | Session verdicts | The request stays open; progress, then the verdict. | An immediate answer and a later callback or event: the daemon would track sessions by ID, a host that crashed would leave waits behind, and the hook client would need a second path. |
 | Who runs a sign-in | The client, from a step the daemon gives. | The daemon: it has no terminal or window, and a GUI wants the sign-in in its own pane. The CLI alone: hosts would copy its logic. |
 | How the new Codex login arrives | The daemon reads it from a folder it made. | Sent over the API: a secret on the wire. |
@@ -886,7 +898,8 @@ and only the client at the other end differs (`API-50`).
 2. For each rollout, the engine reads the tail through `Transcripts`; `core::session::rollout` names the
    thread from the file name, finds the latest marker, and says whether it is recent.
 3. A new marker is recorded in the same handled-marker records a turn end uses, so whichever comes first
-   handles it. Then the flow above runs from step 1's check, once for every thread in the event.
+   handles it. Then the flow above runs from step 1's check, once for every thread in the event; a thread
+   a client holds gets no continuation.
 
 **A login file changes:**
 1. `Watcher` reports the change.
@@ -929,7 +942,7 @@ Codex runs no `Stop` hook for a turn that fails at a usage limit, so the daemon 
   the limit check and plans each thread's continuation through `codex queue`, with the guards of
   `CODEX-05`. A host that reports its Codex turns may find a limit already handled by the watch: if it
   reports `usage_limit`, it still gets its verdict; if it reports `completed`, the daemon has the thread
-  continued by Codex's own daemon instead.
+  continued by Codex's own daemon instead, unless the host holds the thread.
 - **A marker is Codex's structured record.** A marker is a whole JSON line whose
   `payload.rate_limits.rate_limit_reached_type` isn't `null`, with a timestamp. Any limit type counts:
   Codex names new ones, such as `workspace_member_credits_depleted` when a workspace is out of credits.

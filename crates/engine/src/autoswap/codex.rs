@@ -1,6 +1,7 @@
 //! Codex turn ends, and limits found in Codex's rollouts without one: the check that may switch, and
 //! continuing a thread that stopped at a usage limit once there is an account with room. A client that
-//! waits gets the continuation as its verdict; otherwise Codex's own daemon continues the thread.
+//! waits gets the continuation as its verdict; otherwise Codex's own daemon continues the thread, unless a
+//! client holds it and so continues it itself.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -175,11 +176,16 @@ impl<P: Ports> Engine<P> {
     }
 
     /// Sets a timer to continue the thread, when a switch or a spent reset since it was last continued makes
-    /// it due, and says whether one is set. The timer leaves Codex's restarted daemon time to start.
+    /// it due, and says whether one is set. The timer leaves Codex's restarted daemon time to start. A thread a
+    /// client holds is left to the client.
     fn plan_continuation(&mut self, thread: &ThreadId) -> bool {
         let input = self.continue_input(thread);
         if !codex::continuation_due(&input) {
             self.debug(|| format!("{APP}: thread {thread} isn't due a continuation"));
+            return false;
+        }
+        if !codex::continues_itself(&input) {
+            self.debug(|| format!("{APP}: thread {thread} is held by a client, so the client continues it"));
             return false;
         }
         let pending = |timer: &Timer| matches!(timer, Timer::ContinueThread { thread: pending } if pending == thread);
@@ -219,12 +225,16 @@ impl<P: Ports> Engine<P> {
         planned
     }
 
-    /// A continuation is due: checks again, since a switch or a setting may have changed meanwhile, and
-    /// has Codex's daemon continue the thread on the active account.
+    /// A continuation is due: checks again, since a switch, a setting, or a client's hold may have changed
+    /// meanwhile, and has Codex's daemon continue the thread on the active account.
     pub(crate) async fn continue_thread(&mut self, thread: ThreadId) {
         let input = self.continue_input(&thread);
         if !codex::continuation_due(&input) {
             return self.debug(|| format!("{APP}: thread {thread} no longer needs a continuation"));
+        }
+        if !codex::continues_itself(&input) {
+            return self
+                .debug(|| format!("{APP}: thread {thread} is held by a client now, so its continuation is dropped"));
         }
         let at = codex::continue_at(&input, self.now());
         if at > self.now() {
@@ -285,12 +295,13 @@ impl<P: Ports> Engine<P> {
         }
     }
 
-    fn continue_input(&self, thread: &ThreadId) -> ContinueInput {
+    fn continue_input(&mut self, thread: &ThreadId) -> ContinueInput {
         ContinueInput {
             auto_swap: self.settings.auto_swap(APP),
             last_switch: self.last_switch(APP),
             last_reset: self.state.app(APP).last_reset,
             last_continued: self.state.continued_threads.get(thread).copied(),
+            held: self.is_held(APP, &thread.clone().into()),
         }
     }
 }

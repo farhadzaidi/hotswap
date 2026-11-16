@@ -1,7 +1,7 @@
 //! One client's connection: the daemon's hello, the client's hello and request within 10 seconds, the
 //! request to the engine, and its messages back until the result or error, or for a subscription until
-//! its events end. This is the only code that awaits a socket, so the async framing lives here, on the
-//! contract's `encode`, `body_length`, and `decode`.
+//! its events end, or for a hold until either side closes it. This is the only code that awaits a socket,
+//! so the async framing lives here, on the contract's `encode`, `body_length`, and `decode`.
 
 use std::io;
 use std::sync::Arc;
@@ -74,10 +74,10 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         let _ = send(&mut writer, &shutting_down()).await;
         return;
     }
-    // A verdict can wait for hours, and a subscription lasts until either side ends it. If the client goes
-    // away meanwhile, such as a hook whose session ended, dropping the receiver tells the engine to cancel
+    // A verdict can wait for hours, and a subscription or a hold lasts until either side ends it. If the client
+    // goes away meanwhile, such as a hook whose session ended, dropping the receiver tells the engine to cancel
     // what it holds for it.
-    let mut subscribed = false;
+    let mut stays_open = false;
     loop {
         let message = tokio::select! {
             message = messages.recv() => message,
@@ -85,16 +85,17 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         };
         let message = match message {
             Some(message) => message,
-            // A subscription's events end when the engine ends it: it fell behind, or the daemon stops.
-            None if subscribed => return,
+            // A subscription's events, or a hold, end when the engine ends them: a subscriber fell behind, or
+            // the daemon stops.
+            None if stays_open => return,
             // The engine drops a request unanswered only when it stops.
             None => shutting_down(),
         };
         let last = match &message {
             DaemonMessage::Result {
-                result: Outcome::Subscribed { .. },
+                result: Outcome::Subscribed { .. } | Outcome::SessionHeld { .. },
             } => {
-                subscribed = true;
+                stays_open = true;
                 false
             }
             DaemonMessage::Result { .. } | DaemonMessage::Error { .. } => true,
