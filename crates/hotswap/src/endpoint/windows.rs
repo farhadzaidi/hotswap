@@ -20,6 +20,15 @@ impl Address {
     pub fn endpoint(&self) -> Endpoint {
         Endpoint::Pipe { name: self.0.clone() }
     }
+
+    /// No file: a named pipe goes with the last handle to it, however the daemon exits.
+    #[expect(
+        clippy::unused_self,
+        reason = "the other systems' address has a file, and callers ask either one the same way"
+    )]
+    pub fn file(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// The user's pipe. A moved `HOTSWAP_HOME` adds a hash of its path, so a second home never reaches

@@ -21,6 +21,7 @@ use crate::login::LoginError;
 use crate::ports::{Clock, LoginSlot, PortError, Ports, SignInHomes, Store, StoreFile, Transcripts, Watcher};
 use crate::remote::Attaches;
 use crate::state::{self, LoadError, State};
+use crate::stop::{self, Stops, step_within};
 use crate::tasks::{TaskDone, Tasks};
 use crate::timers::{Timer, Timers};
 
@@ -235,21 +236,74 @@ impl<P: Ports> Engine<P> {
         }
     }
 
-    /// Handles events, timers, and the ends of tasks until a shutdown request or until every sender is
-    /// gone. Its steps are public too (`handle`, `next_timer`, `fire_due_timers`, `has_tasks`, and
-    /// `finish_task`), so a caller with a clock of its own can drive the loop one step at a time.
-    pub async fn run(mut self, mut events: EventReceiver) {
+    /// Handles events, timers, and the ends of tasks until a stop, or until every sender is gone. Its steps
+    /// are public too (`handle`, `next_timer`, `fire_due_timers`, `has_tasks`, and `finish_task`), so a
+    /// caller with a clock of its own can drive the loop one step at a time.
+    ///
+    /// A stop from `stops` doesn't wait its turn behind queued events. The step under way, and the events
+    /// queued before the stop, get [`hotswap_core::stop::STEP_GRACE`] between them; a step still waiting
+    /// then, such as on a password-store read that never returns, is left unfinished and logged, and the
+    /// daemon stops without saving what it had half done.
+    pub async fn run(mut self, mut events: EventReceiver, mut stops: Stops) {
+        let ports = Rc::clone(&self.ports);
+        let clock = ports.clock();
+        let mut stopping: Option<Timestamp> = None;
         while !self.stopping {
-            let next_timer = self.next_timer();
-            tokio::select! {
-                biased;
-                event = events.recv() => match event {
-                    Some(event) => self.handle(event).await,
-                    None => break,
-                },
-                done = self.tasks.next() => self.task_done(done).await,
-                () = sleep_until(self.ports.clock(), next_timer) => self.fire_due_timers().await,
+            let step = if let Some(by) = stopping {
+                // Only what is queued is handled, while the stop's time lasts.
+                if clock.now() >= by {
+                    break;
+                }
+                match events.try_recv() {
+                    Ok(event) => Step::Event(event),
+                    Err(_) => break,
+                }
+            } else {
+                let next_timer = self.next_timer();
+                tokio::select! {
+                    biased;
+                    Some(asker) = stops.next() => {
+                        if let Some(asker) = asker {
+                            asker.shutting_down();
+                        }
+                        stopping = Some(stop::deadline(clock.now()));
+                        self.log("stopping");
+                        continue;
+                    }
+                    event = events.recv() => match event {
+                        Some(event) => Step::Event(event),
+                        None => break,
+                    },
+                    done = self.tasks.next() => Step::Task(done),
+                    () = sleep_until(clock, next_timer) => Step::Timers,
+                }
+            };
+            let what = step.name();
+            let asked_during = stopping.is_none();
+            if !step_within(self.step(step), &mut stops, clock, &mut stopping).await {
+                self.log(&format!(
+                    "stopping without finishing {what}, which didn't end within {} seconds of the stop",
+                    hotswap_core::stop::STEP_GRACE.as_secs()
+                ));
+                // The step was dropped part way, so what it changed isn't saved.
+                self.stop();
+                return stops.answer_queued();
             }
+            if asked_during && stopping.is_some() {
+                self.log(&format!("stopping once {what} finished"));
+            }
+        }
+        self.stop();
+        self.end_step();
+        stops.answer_queued();
+    }
+
+    /// Runs one step of the loop.
+    async fn step(&mut self, step: Step) {
+        match step {
+            Step::Event(event) => self.handle(event).await,
+            Step::Task(done) => self.task_done(done).await,
+            Step::Timers => self.fire_due_timers().await,
         }
     }
 
@@ -423,7 +477,27 @@ pub fn log_line(clock: &impl Clock, message: &str) -> String {
     format!("{stamp} {message}")
 }
 
-async fn sleep_until(clock: &impl Clock, at: Option<Timestamp>) {
+/// One step of the loop: an event, the end of a task, or the timers that are due.
+enum Step {
+    Event(Event),
+    Task(TaskDone),
+    Timers,
+}
+
+impl Step {
+    /// What the step is, for the log.
+    fn name(&self) -> String {
+        match self {
+            Step::Event(Event::Request { request, .. }) => request.kind().to_owned(),
+            Step::Event(Event::LoginChanged(app)) => format!("reading {app}'s changed login"),
+            Step::Event(Event::RolloutsWritten(_)) => String::from("reading Codex's rollouts"),
+            Step::Task(_) => String::from("a background task's result"),
+            Step::Timers => String::from("the timers due"),
+        }
+    }
+}
+
+pub(crate) async fn sleep_until(clock: &impl Clock, at: Option<Timestamp>) {
     match at {
         Some(at) => clock.sleep_until(at).await,
         None => std::future::pending().await,

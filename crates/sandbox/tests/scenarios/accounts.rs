@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use hotswap_core::model::{App, Service};
 use hotswap_engine::ports::StoreFile;
-use hotswap_engine::{Engine, Event, Responder};
+use hotswap_engine::{Engine, Event, Inbox, Responder};
 use hotswap_protocol::accounts::{self as api, ActiveAccount, Usage};
 use hotswap_protocol::error::ErrorCode;
 use hotswap_protocol::reply::{DaemonMessage, Outcome};
@@ -332,6 +332,8 @@ async fn the_daemon_loop_answers_requests_and_replies_that_wait_on_a_timer() {
     world.set_used(Service::Anthropic, "personal", 100.0, 10.0);
     let engine = Engine::load(FakePorts::new(&world)).unwrap();
     let (events, receiver) = hotswap_engine::channel();
+    // No stop comes; dropping every sender ends the loop.
+    let (_, stops) = Inbox::new(events.clone());
 
     let client = async move {
         // The answer, after any progress.
@@ -361,7 +363,7 @@ async fn the_daemon_loop_answers_requests_and_replies_that_wait_on_a_timer() {
         drop(events);
         (first, second)
     };
-    let ((first, second), ()) = tokio::join!(client, engine.run(receiver));
+    let ((first, second), ()) = tokio::join!(client, engine.run(receiver, stops));
 
     assert!(
         matches!(
@@ -393,8 +395,10 @@ async fn a_shutdown_request_is_answered_and_then_stops_the_loop() {
         })
         .unwrap();
 
+    let (_, stops) = Inbox::new(events.clone());
+
     // The sender stays open, so only the request can end the loop.
-    engine.run(receiver).await;
+    engine.run(receiver, stops).await;
 
     assert!(matches!(
         answer.recv().await.unwrap(),

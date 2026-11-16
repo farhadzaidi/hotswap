@@ -88,6 +88,13 @@ impl Responder {
         let _ = self.offer(message);
     }
 
+    /// Answers a `daemon.shutdown`, which reaches the loop apart from other requests.
+    pub(crate) fn shutting_down(self) {
+        self.finish(DaemonMessage::Result {
+            result: Outcome::ShuttingDown,
+        });
+    }
+
     /// Queues a message for the client, or says why it can't.
     fn offer(&self, message: DaemonMessage) -> Result<(), Unsent> {
         self.0.try_send(message).map_err(|error| match error {

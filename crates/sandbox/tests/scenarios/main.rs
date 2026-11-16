@@ -18,6 +18,7 @@ mod sessions;
 mod setup;
 mod sign_in;
 mod state_file;
+mod stopping;
 mod switching;
 mod usage;
 mod waits;

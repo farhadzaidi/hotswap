@@ -93,6 +93,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | `naming` | Names for new accounts (`ACCT-03`). |
 | `time` | Time formatting (`LIST-10`), and overflow-safe time arithmetic. |
 | `secret` | `Secret<T>`: no `Debug` or `Display` output, wiped on drop (`SEC-03`). |
+| `stop` | How the daemon stops: what each signal asks of it (`on_signal`), and how long each part of a stop may take, within `LIMIT` ([Stopping](#stopping)). |
 | `usage` | `Window`, `Usage`, `FableAllowance` (Fable's own weekly allowance, apart from the windows), `UsageReport` (the windows, Fable's allowance, the plan, and the banked resets one read gave), `UsageRead` (limits, rate-limited until, rejected, unknown), `Status` (`USAGE-10`), and a plan's readable name; `usage::cache`: when a reading is reused, and what stands in for one, each with the time the service gave it and its resets; `usage::resets`: the grants a service listed, what they hold as of a moment (kinds, usability, next expiry), and which reset a spend takes, by kind or id (`RESET`). |
 | `refusal` | `Refusal`: each request hotswap won't carry out, with its facts ([Errors](#errors)). |
 | `contract` | Conversions between core's types and their twins in the API's contract, both ways. A value from a newer daemon or client fails as `Unknown`. |
@@ -148,7 +149,8 @@ result.
 `Engine` owns `State`: accounts, settings, usage readings, failures, handled notes, wakes, waits,
 continued threads, the identity cache, and the times of the last switch and the last early check.
 
-Everything that happens reaches the engine as an `Event` on one channel:
+Everything that happens reaches the engine as an `Event` on one channel, except a stop, which has a
+lane of its own ([Stopping](#stopping)):
 
 - a request from a client, together with the responder its progress, answer, or events go back on;
 - a watched login file that changed;
@@ -201,8 +203,9 @@ login, and the engine decides whether it is new, known, or changed (`LOGIN-02`).
 ### The API boundary
 
 The engine speaks the API through one module, `engine::api` ([API](#api)). The handlers below it take
-and return the engine's own types; none of them sees a message. SIGTERM and SIGINT feed the same
-`daemon.shutdown` request a client sends.
+and return the engine's own types; none of them sees a message. Clients' requests reach the loop
+through an `Inbox`, which hands a `daemon.shutdown` to the stop lane; SIGTERM and SIGINT take that same
+lane ([Stopping](#stopping)).
 
 ### Saving state
 
@@ -227,7 +230,7 @@ section says how it is built.
    daemon ─────────────────┼─────────────────────────────────────────────────────────────────
                            ▼
    connection task (one per client): handshake, parse, then forward its responder's messages
-                           │ Event::Request { request, responder }
+                           │ Inbox::request(request, responder): an event, or a stop
                            ▼
    engine::api: resolve account refs, judge setup, dispatch ──► handlers (accounts, autoswap, ...)
                 │                                                  │ core rules, ports
@@ -309,12 +312,14 @@ The daemon's side, per connection:
    gets `unsupported_version`; a request that doesn't parse gets `unknown_request` or `bad_request`.
    Either way the task sends the error and closes. A message that isn't a JSON object closes the
    connection with no answer (`API-03`).
-4. Make a responder and send `Event::Request { request, responder }` to the engine.
+4. Make a responder and hand the request to the engine's `Inbox`: an `Event::Request`, or for
+   `daemon.shutdown` a stop.
 5. Forward the responder's messages to the socket: progress, then the result or error, after which the
    task closes; after a `subscribed` result, events until the engine drops the responder, which ends the
    subscription and closes the connection; after a `session_held` result, nothing, until the client
    closes the connection or the engine drops the responder. A responder the engine drops without an
-   answer, which only its stopping does, gets `shutting_down`.
+   answer, which only its stopping does, gets `shutting_down`: a request still waiting on a timer, or
+   one whose step the stop left unfinished.
 6. Meanwhile, read the socket. A client sends nothing after its request, so a read that ends, or one
    that returns bytes, means the client is done; the task closes and drops its receiver, which the
    engine sees as a closed responder (`DMN-05`).
@@ -332,8 +337,8 @@ then reads messages until the result or error, skipping progress. Since it sends
 handshake adds no round trip, and `PERF-01` holds.
 
 On shutdown, the engine sends `daemon_stopping` to each subscriber and drops every responder, a hold's
-included, which closes its connection with no message. The connection tasks get their usual second to
-drain (`DRAIN_WAIT`).
+included, which closes its connection with no message. The connection tasks get a second to drain
+(`core::stop::DRAIN`).
 
 ### Requests and handlers
 
@@ -354,7 +359,7 @@ drain (`DRAIN_WAIT`).
 | `remote.on`, `remote.off`, `remote.new` | `remote::moves`, as tasks | `REMOTE-12`–`REMOTE-14`, `REMOTE-29`, `API-69`–`API-71` |
 | `remote.remove` | `remote_remove` (`remote::remove`), as a task | `REMOTE-33`, `API-73` |
 | `remote.attach` | `attach_named`, or `claim_attach` for a queued one (`remote::attach`) | `REMOTE-30`, `REMOTE-31`, `API-74` |
-| `daemon.shutdown` | stops the loop | `API-37` |
+| `daemon.shutdown` | stops the loop, ahead of what is queued ([Stopping](#stopping)) | `API-37` |
 
 `engine::api` resolves an `AccountRef` to an account key before a handler runs: a key must be one of
 the app's saved logins, and a name must name an account saved for the app. Handlers then work by key
@@ -565,7 +570,7 @@ carries that result (`api::Resets`), so the list and hosts word the same numbers
 | A grant without an id | The inventory is malformed. | Listing it: Claude Code needs the id to spend it, so it couldn't be spent either. |
 | Naming a reset | By its kind or its id; the request carries `kind` or `reset_id`. | By the service's type or the label too: the snapshot names kinds, never the service's types, so a person sees only kinds and ids, and a label isn't unique. |
 | What a spend takes by default | A full reset, decided where the request is read: no request spends another kind without naming it. | Any usable reset, as before: a Fable reset clears less and is often the one expiring first, so a bare `reset` would spend the wrong one. The default in the CLI only: a host's request would still spend a Fable reset. |
-| Following up a spend | One engine step, `room_back`, that moves the waits' timers to now and plans the stalled threads' continuations. | A wake path of its own, as the tool hotswap replaces had (a marker file the waiting hooks poll): the wake would skip the checks `end_wait` makes. A record of stalled Codex threads: the handled markers and continued threads already say which stopped and weren't continued. |
+| Following up a spend | One engine step, `room_back`, that moves the waits' timers to now and plans the stalled threads' continuations. | A wake path of its own, such as a marker file the waiting hooks poll: the wake would skip the checks `end_wait` makes. A record of stalled Codex threads: the handled markers and continued threads already say which stopped and weren't continued. |
 | Which Codex threads are stalled | A handled limit marker newer than the thread's last continuation. | Re-reading each rollout's tail to confirm the thread is still stopped: it needs the rollout's path, which no record keeps, for a check `continue_thread`'s wake message already covers ("if nothing was interrupted, end your turn"). |
 | `reset list` | A view of `accounts.list`'s snapshot, with `refresh`. | A request of its own: the snapshot carries every count, reason, and item. |
 | Refusal reports | The CLI builds them from the error's code and details, through `output::checklist`, which `doctor` shares. | A multi-line message from the daemon: a host shows the message as one line, and colors belong to the terminal. |
@@ -705,7 +710,8 @@ hotswap/src/
   client.rs            the blocking API client: connecting or starting the daemon, the handshake, the capability check
   endpoint/            the socket or named pipe: an address, a client's connection, the daemon's listener
   hook.rs              the hook client (API-58)
-  daemon/              the engine on its runtime, and one task per connection (connection.rs)
+  daemon/              the engine on its runtime, one task per connection (connection.rs), and the
+                       stop watch, a thread that catches signals and bounds every stop (signals.rs)
   commands/            the commands that do more than send one request and print its result:
                        install.rs (install, uninstall), doctor.rs, sign_in.rs, remote.rs (and init), api_endpoint.rs
 ```
@@ -780,25 +786,25 @@ daemon's own commands.
 `settings.json` for the hooks and its own environment for the shell hook, and the daemon, through
 `remote.status`, reports the sign-in and the orchestrator.
 
-### Where hotswap differs from the tool it replaces
+### Remote's choices and alternatives
 
-| Choice | hotswap | The other tool, and why not |
+| Choice | Chosen | Considered, and why not |
 | --- | --- | --- |
-| Where a moved session runs | A Claude Code background session on the target config, resumed by the daemon. | Typed into the session's own terminal tab with a shell line (`cd`, `env -u`, quoting), through Terminal automation. It needed a terminal adapter per terminal, macOS's Automation permission, and a tab to type into; a background session needs none of them. |
-| Bringing a session back on screen | An opt-in shell prompt hook, printed by `hotswap init <shell>`, that runs `hotswap remote attach --queued` when the daemon queued an attach for its terminal. | The typed command ran in the tab. hotswap never types into a terminal or edits a shell's startup files; the hook is the direnv and zoxide pattern. |
-| Who keeps the orchestrator | The daemon: a background session it starts, finds by job ID, and restarts with engine timers. | A launchd agent running a supervisor that held an interactive session in Python's `pty`, checked it every 10 seconds, and typed a message after a limit reset. A background session needs no pty, the daemon already runs at login, and engine timers cost nothing between checks. |
-| Identifying the orchestrator | Its job ID and its process's start time. | Its pid from a state file, and its name. A name can repeat, and a generic `claude bg-spare` command line says nothing. |
-| Its system prompt | Fixed per conversation, with a hash; a changed job starts a new conversation. | Passed on every start. Claude Code ignores it on a resume, so a change would never reach a running conversation. |
-| Restarting it | `--bg --resume <id> <message>`, no flags, so Claude Code keeps its saved flags. | `--resume <id>` with every flag again; with a job record, that starts a copy. |
-| A changed mode or title | Stop, `claude rm` its job record, resume with the new flags: the same conversation. | A restart with new flags. |
-| Claude Code's background process | Watched every 15 seconds while the orchestrator runs, and started again with a clean environment. | Not needed: the supervisor's pty held the session. |
-| The hub | None. | `claude remote-control` under a second background service, with health checks: a server mode whose own session couldn't be found reliably, and a service file per OS. |
-| Polling | Engine timers sized to Claude Code's behavior: a minute for the orchestrator, 15 seconds for the background process, 500 ms while a move waits. | A 10-second loop in a separate process. |
-| Inside the orchestrator | The client sends its pid; the daemon walks its parents to the orchestrator's process. | The same walk, done by each command in its own process with `ps`. |
-| Telling setup's outcomes apart | Error codes with details (`remote_account_needed`, `remote_account_not_reserve`, `wrong_remote_account`, …); the CLI asks `[y/N]` and retries with `confirm_unreserved`. | One process asked and acted in place. The daemon never reads a terminal, so the question is the client's. |
-| Undoing a first setup that didn't sign in | The client sends `remote.setup` again with `after_sign_in`, whatever the sign-in did, and the daemon removes the folder. | The command removed it in place. |
-| Moving the limit back | The 2-minute slot is claimed only when sessions move. | The same fix. |
-| Windows | Supported: junctions and hard links for the mirror, the shell's pid as the terminal key (past the `hotswap` that runs `claude attach` for the hook), no service. A file an editor replaces instead of rewriting loses its hard link, and the remote config then keeps the old copy as its own; setup names it. | macOS only. |
+| Where a moved session runs | A Claude Code background session on the target config, resumed by the daemon. | Typing a shell line (`cd`, `env -u`, quoting) into the session's own terminal tab through Terminal automation: it needs a terminal adapter per terminal, macOS's Automation permission, and a tab to type into; a background session needs none of them. |
+| Bringing a session back on screen | An opt-in shell prompt hook, printed by `hotswap init <shell>`, that runs `hotswap remote attach --queued` when the daemon queued an attach for its terminal. | Typing the command into the tab: hotswap never types into a terminal or edits a shell's startup files; the hook is the direnv and zoxide pattern. |
+| Who keeps the orchestrator | The daemon: a background session it starts, finds by job ID, and restarts with engine timers. | A launchd agent running a supervisor that holds an interactive session in a pty, checks it every 10 seconds, and types a message after a limit reset: a background session needs no pty, the daemon already runs at login, and engine timers cost nothing between checks. |
+| Identifying the orchestrator | Its job ID and its process's start time. | Its pid from a state file, and its name: a name can repeat, and a generic `claude bg-spare` command line says nothing. |
+| Its system prompt | Fixed per conversation, with a hash; a changed job starts a new conversation. | Passing it on every start: Claude Code ignores it on a resume, so a change would never reach a running conversation. |
+| Restarting it | `--bg --resume <id> <message>`, no flags, so Claude Code keeps its saved flags. | `--resume <id>` with every flag again: with a job record, that starts a copy. |
+| A changed mode or title | Stop, `claude rm` its job record, resume with the new flags: the same conversation. | A restart with the new flags, which starts a copy for the same reason. |
+| Claude Code's background process | Watched every 15 seconds while the orchestrator runs, and started again with a clean environment. | Holding the session in a pty instead, which needs the supervisor above. |
+| A hub | None. | `claude remote-control` under a second background service, with health checks: its server mode's own session can't be found reliably, and it needs a service file per OS. |
+| Polling | Engine timers sized to Claude Code's behavior: a minute for the orchestrator, 15 seconds for the background process, 500 ms while a move waits. | A 10-second loop in a separate process, which runs whether or not anything is due. |
+| Inside the orchestrator | The client sends its pid; the daemon walks its parents to the orchestrator's process. | Each command walking its own parents with `ps`: a rule outside the daemon, run in every command. |
+| Telling setup's outcomes apart | Error codes with details (`remote_account_needed`, `remote_account_not_reserve`, `wrong_remote_account`, …); the CLI asks `[y/N]` and retries with `confirm_unreserved`. | One process asking and acting in place: the daemon never reads a terminal, so the question is the client's. |
+| Undoing a first setup that didn't sign in | The client sends `remote.setup` again with `after_sign_in`, whatever the sign-in did, and the daemon removes the folder. | The command removing the folder itself: only the daemon writes hotswap's files. |
+| Moving the limit back | The 2-minute slot is claimed only when sessions move. | Claiming it on every limit: a limit with nothing to move would hold back the next one that has sessions. |
+| Windows | Supported: junctions and hard links for the mirror, the shell's pid as the terminal key (past the `hotswap` that runs `claude attach` for the hook), no service. A file an editor replaces instead of rewriting loses its hard link, and the remote config then keeps the old copy as its own; setup names it. | macOS only: the mirror and the terminal keys are the only parts that differ. |
 
 | Choice | Chosen | Considered, and why not |
 | --- | --- | --- |
@@ -840,6 +846,69 @@ The live sandbox runs on macOS and Linux only: its stand-ins are symbolic links 
 its Codex daemon is on a Unix socket. On Windows, `crates/hotswap/tests/windows.rs` runs the real binary
 and daemon in a throwaway profile instead.
 
+## Stopping
+
+A stop is asked by a client's `daemon.shutdown`, by SIGTERM or SIGINT, or on Windows by Ctrl-C, Ctrl-Break,
+or the console closing. Whatever the daemon is doing, and however it was started, it ends within
+`core::stop::LIMIT` (5 seconds), tells its subscribers, and leaves the next start clean.
+
+**Why a stop has a lane of its own.** The loop handles one event at a time, and a handler can await a
+port. A port can wait forever: on macOS, a password-store read from a binary the Keychain doesn't trust
+yet shows a prompt and waits for an answer, and a daemon started by an application rather than a terminal
+may have nobody who sees that prompt. A stop queued behind such a step would never be read, so the daemon
+would ignore SIGTERM and SIGINT and log nothing. So the `Inbox` sends a stop on a channel apart from the
+events, and the loop reads it even while a step runs.
+
+**The engine's part** (`engine::stop`, `Engine::run`):
+1. The stop arrives, between steps or during one. A client's `daemon.shutdown` is answered `shutting_down`
+   at once, and the engine logs `stopping`.
+2. The step under way, then the events queued before the stop, get `STEP_GRACE` (2 seconds) between
+   them. Nothing new starts: no timers fire, no tasks are followed up.
+3. A step still running then is dropped where it waits, and the log says which: `stopping without
+   finishing accounts.list, …`. What it changed isn't saved, since it stopped part way; every earlier step
+   was saved when it ended. Its client gets `shutting_down`. Work it handed to the blocking pool runs on
+   unwatched.
+4. Then, as for any stop, every sign-in ends and its folder goes, each subscriber gets `daemon_stopping`,
+   and every responder is dropped, a hold's included.
+
+**The binary's part** (`daemon`):
+- **The stop watch** (`signals.rs`) is a thread with its own small runtime. It installs the signal handlers
+  before the engine loads, so a signal is never missed and never meets the default action, and it works
+  whatever the daemon's own thread is doing, even when that thread is blocked. On a signal it logs
+  `daemon: received SIGTERM; stopping` and asks the engine to stop. Whether by a signal or by a client, a
+  stop starts its `LIMIT`.
+- After the loop ends, the connections get `DRAIN` (1 second) to write what is queued; then the daemon
+  logs `daemon: stopped` and removes the socket. The runtime then gives work on its blocking pool
+  `BACKGROUND` (1 second) and leaves the rest behind, since a read held by a prompt would otherwise keep
+  the process alive after everything else has stopped.
+- **If the limit passes anyway**, which only a stuck daemon thread can cause, the watch logs what it was
+  waiting for (`daemon: didn't stop within 5 seconds, as its loop hadn't stopped; exiting anyway`),
+  removes the socket's file, and exits. The OS releases the lock with the process. Its log line gets half a
+  second, so a log on a disk that hangs can't hold the exit.
+- **The same signal again** while a stop runs exits at once, after a log line.
+- **The exit status** is 0 for every stop that was asked, the forced one included, so a service manager
+  that restarts the daemon only when it fails (`KeepAlive` with `SuccessfulExit` false, `Restart=on-failure`)
+  leaves it stopped.
+
+**SIGHUP** is caught and logged (`daemon: received SIGHUP; it keeps running`), and the daemon carries on.
+The daemon serves every client of the home, and SIGHUP only says that the terminal or session it was
+started from went away; the default action would end it with no log line and leave its socket behind.
+
+**Windows.** A daemon started in the background has no console (`DETACHED_PROCESS`), so no console event
+reaches it, and `daemon.shutdown` is how it stops; the watch still bounds that stop. A named pipe goes with
+the process, so there is no file to remove.
+
+**After an unclean death** (SIGKILL, a crash, power loss), the next daemon takes the lock, which the OS
+released, and replaces the socket the dead one left, so it starts as usual.
+
+| Choice | Chosen | Considered, and why not |
+| --- | --- | --- |
+| Where signals are caught | A thread of their own. | The daemon's own runtime, beside the listener: a thread blocked in a handler would then never see the signal. |
+| A step that doesn't end | Left after the grace, unsaved. | Waiting for it: a prompt can wait for hours. Cancelling the port's work: blocking work can't be cancelled, and the process's end takes it anyway. |
+| Requests queued before a stop | Handled while the grace lasts. | Dropping them at once: a turn end or a login change reported just before a stop would be lost for no reason. |
+| SIGHUP | Ignored, with a log line. | Stopping: an application that quits, or a terminal that closes, would end the one daemon every client of the home shares. |
+| The lock file | Kept, unlocked. | Removed on the way out: a daemon that opened it just before could hold a lock on a file no longer in the folder, beside a second daemon on a new one. |
+
 ## Files
 
 | File | Holds |
@@ -849,9 +918,9 @@ and daemon in a throwaway profile instead.
 | `vault/<app>/<id>.<part>` | One encrypted file per part of a saved login. `<id>` is a hash of the account key, so file names reveal no identity. |
 | `password-store/` | The folder store: password-store items kept as `0600` files, where no OS password store is used (`SET-04`). |
 | `hotswap.log`, `hotswap.log.1` | The log (`LOG`). |
-| `hotswap.sock` | The daemon's socket, on macOS and Linux. Windows uses a named pipe instead (`PLAT-01`). |
+| `hotswap.sock` | The daemon's socket, on macOS and Linux. Windows uses a named pipe instead (`PLAT-01`). Removed when the daemon stops, even when it runs out of time; one left by a daemon that was killed is replaced at the next start, by the daemon that holds the lock. |
 | `sign-in/<random>/` | A Codex sign-in's private `CODEX_HOME` while it is open: `config.toml`, then the new `auth.json`. Removed when the sign-in ends, including when the daemon stops, and at daemon start (`API-64`). |
-| `hotswap.lock` | A lock the running daemon holds, so only one daemon runs per home. |
+| `hotswap.lock` | A lock the running daemon holds, so only one daemon runs per home. The file stays when the daemon stops: what counts is the OS's lock on it, which ends with the process however it ends, so a file left by a killed daemon never blocks the next start. Removing the file would let a daemon that opened it just before lock a file no longer in the folder, beside one that locks a new file. |
 | `claude-remote/` | The remote config: a Claude Code config folder of its own, with its sign-in, its links to `~/.claude`, and its mirrored `settings.json` and `.claude.json` (`REMOTE-01`). Claude Code writes in it too. |
 
 **Vault format:**
@@ -951,8 +1020,8 @@ Codex runs no `Stop` hook for a turn that fails at a usage limit, so the daemon 
 - **Only the latest turn's marker counts (`CODEX-09`).** `rollout::latest_marker` reads the tail from its
   end and stops at whichever comes first: a marker, or the `task_started` entry that opens a turn. So a
   limit the thread has run past is never a limit, for the `Stop` hook and the watch alike, and neither
-  path needs a rule of its own. The tool hotswap replaces cleared its list of markers at each turn start
-  while reading forward; reading backward stops at the first entry that decides.
+  path needs a rule of its own. Reading forward would need a list of markers cleared at each turn start;
+  reading backward stops at the first entry that decides.
 
 ## Claude Code's usage-limit tags
 

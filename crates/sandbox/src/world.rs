@@ -90,6 +90,8 @@ pub struct World {
     pub(crate) continue_fails: Cell<bool>,
     /// The apps whose login can't be written.
     pub(crate) unwritable_logins: RefCell<BTreeSet<App>>,
+    /// The apps whose login reads never return.
+    pub(crate) stalled_logins: RefCell<BTreeSet<App>>,
     /// Each app's setup as its files tell it, or why they can't be read, where a test changed it.
     setups: RefCell<BTreeMap<App, Result<Setup, String>>>,
     /// The sign-in folders, with the login a sign-in left in each.
@@ -238,6 +240,7 @@ impl World {
             chat_session: Cell::new(None),
             continue_fails: Cell::new(false),
             unwritable_logins: RefCell::default(),
+            stalled_logins: RefCell::default(),
             setups: RefCell::default(),
             sign_in_homes: RefCell::default(),
             sign_in_homes_made: Cell::new(0),
@@ -565,6 +568,12 @@ impl World {
     /// Writing the app's login fails from now on, so every switch of the app fails.
     pub fn fail_login_writes(&self, app: App) {
         self.unwritable_logins.borrow_mut().insert(app);
+    }
+
+    /// Reading the app's login never returns from now on, as a password-store read does while a prompt
+    /// nobody sees waits for an answer.
+    pub fn stall_login_reads(&self, app: App) {
+        self.stalled_logins.borrow_mut().insert(app);
     }
 
     /// Whether the desktop app's cookies hold a claude.ai session.

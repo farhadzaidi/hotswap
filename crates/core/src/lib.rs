@@ -17,6 +17,7 @@ pub mod service;
 pub mod session;
 pub mod settings;
 pub mod setup;
+pub mod stop;
 pub mod switching;
 #[cfg(test)]
 mod testing;

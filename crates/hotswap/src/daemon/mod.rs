@@ -1,7 +1,10 @@
 //! The daemon: the engine on a single-threaded runtime, serving the API on the local socket or named pipe
-//! until a shutdown request or a signal stops it.
+//! until a shutdown request or a signal stops it. A stop ends within `core::stop::LIMIT` whatever the
+//! daemon is doing: the engine leaves a step that doesn't finish, the connections and work off the loop
+//! get a bounded time, and the signal watch exits the process if all that still runs over.
 
 mod connection;
+mod signals;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -10,24 +13,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hotswap_adapters::{Env, FileStore, LOCK_FILE, RealPorts, SystemClock, create_private_dir};
+use hotswap_core::stop::{BACKGROUND, DRAIN};
 use hotswap_engine::ports::Store;
 use hotswap_engine::state::LoadError;
-use hotswap_engine::{Engine, Event, EventSender, Responder, log_line};
+use hotswap_engine::{Engine, EventReceiver, Inbox, Stops, log_line};
 use hotswap_protocol::frame::{FrameError, encode};
 use hotswap_protocol::hello::{API_VERSION, DaemonHello, DaemonInfo, capabilities};
 use hotswap_protocol::reply::DaemonMessage;
-use hotswap_protocol::request::Request;
 use thiserror::Error;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use self::signals::{Phase, Progress};
 use crate::endpoint::{self, Listener};
 use crate::local;
 
 /// The pause after accepting a connection failed.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
-/// How long answers already sent get to reach their clients when the daemon stops.
-const DRAIN_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Error)]
 pub enum DaemonError {
@@ -70,22 +72,35 @@ fn start(env: &Env, log: &Log) -> Result<(), DaemonError> {
         eprintln!("hotswap: a daemon is already running");
         return Ok(());
     };
+    let address = endpoint::address(env);
+    let (events, receiver) = hotswap_engine::channel();
+    let (inbox, stops) = Inbox::new(events.clone());
+    // Signals are caught first, on a thread of their own, so a stop works from here on.
+    let progress = Progress::default();
+    signals::start(inbox.clone(), log.clone(), address.file(), progress.clone())?;
     // The ports are built from the settings; the engine then loads its own copy.
     let ports = RealPorts::new(env, &local::settings(env)?);
-    let engine = Engine::load(ports)?;
-    let address = endpoint::address(env);
+    let mut engine = Engine::load(ports)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(io_error("start the runtime"))?;
-    runtime.block_on(async {
+    let result = runtime.block_on(async {
         let mut listener = Listener::bind(&address).map_err(io_error("open the socket"))?;
-        let result = serve(engine, &mut listener, log).await;
+        engine.start(&events);
+        drop(events);
+        let loop_ends = Loop { receiver, stops };
+        let result = serve(engine, loop_ends, &mut listener, &inbox, log, &progress).await;
         log.write("daemon: stopped");
         // Closed last, so a socket's absence means the daemon is done.
         listener.close();
         result
-    })
+    });
+    // Work off the loop that never ends, such as a read held by a prompt nobody answers, mustn't keep the
+    // process alive.
+    progress.set(Phase::Ending);
+    runtime.shutdown_timeout(BACKGROUND.unsigned_abs());
+    result
 }
 
 /// Takes the lock that makes this the folders' only daemon, or `None` when another daemon holds it. The
@@ -106,7 +121,20 @@ fn lock(data: &Path) -> Result<Option<File>, DaemonError> {
     }
 }
 
-async fn serve(mut engine: Engine<RealPorts>, listener: &mut Listener, log: &Log) -> Result<(), DaemonError> {
+/// The engine's ends of its channels.
+struct Loop {
+    receiver: EventReceiver,
+    stops: Stops,
+}
+
+async fn serve(
+    engine: Engine<RealPorts>,
+    loop_ends: Loop,
+    listener: &mut Listener,
+    inbox: &Inbox,
+    log: &Log,
+    progress: &Progress,
+) -> Result<(), DaemonError> {
     let hello: Arc<[u8]> = encode(&DaemonMessage::Hello(DaemonHello {
         api_version: API_VERSION,
         daemon: DaemonInfo {
@@ -117,18 +145,16 @@ async fn serve(mut engine: Engine<RealPorts>, listener: &mut Listener, log: &Log
     }))
     .map_err(DaemonError::Hello)?
     .into();
-    let (events, receiver) = hotswap_engine::channel();
-    engine.start(&events);
-    let mut signals = StopSignals::listen().map_err(io_error("listen for signals"))?;
     // Logged once the login files are watched, so a login written after this line is never missed.
     log.write(&format!("daemon: started (pid {})", std::process::id()));
+    progress.set(Phase::Running);
     let mut connections = JoinSet::new();
     let accept = async {
         loop {
             tokio::select! {
                 accepted = listener.accept() => match accepted {
                     Ok(stream) => {
-                        connections.spawn(connection::serve(stream, events.clone(), Arc::clone(&hello), log.clone()));
+                        connections.spawn(connection::serve(stream, inbox.clone(), Arc::clone(&hello), log.clone()));
                     }
                     Err(error) => {
                         log.write(&format!("daemon: couldn't accept a connection: {error}"));
@@ -137,79 +163,19 @@ async fn serve(mut engine: Engine<RealPorts>, listener: &mut Listener, log: &Log
                     }
                 },
                 Some(_) = connections.join_next() => {}
-                // A signal stops the daemon the same way a request does: after the events before it.
-                () = signals.recv() => shut_down(&events),
             }
         }
     };
     tokio::select! {
-        () = engine.run(receiver) => {}
+        () = engine.run(loop_ends.receiver, loop_ends.stops) => {}
         () = accept => {}
     }
-    let _ = timeout(DRAIN_WAIT, async { while connections.join_next().await.is_some() {} }).await;
+    progress.set(Phase::Draining);
+    let _ = timeout(DRAIN.unsigned_abs(), async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
     Ok(())
-}
-
-/// What stops the daemon from outside: SIGTERM and SIGINT.
-#[cfg(unix)]
-struct StopSignals {
-    terminate: tokio::signal::unix::Signal,
-    interrupt: tokio::signal::unix::Signal,
-}
-
-#[cfg(unix)]
-impl StopSignals {
-    fn listen() -> io::Result<Self> {
-        use tokio::signal::unix::{SignalKind, signal};
-        Ok(Self {
-            terminate: signal(SignalKind::terminate())?,
-            interrupt: signal(SignalKind::interrupt())?,
-        })
-    }
-
-    async fn recv(&mut self) {
-        tokio::select! {
-            _ = self.terminate.recv() => {}
-            _ = self.interrupt.recv() => {}
-        }
-    }
-}
-
-/// What stops the daemon from outside: Ctrl-C, Ctrl-Break, and closing the console it runs in.
-#[cfg(windows)]
-struct StopSignals {
-    interrupt: tokio::signal::windows::CtrlC,
-    interrupt_break: tokio::signal::windows::CtrlBreak,
-    close: tokio::signal::windows::CtrlClose,
-}
-
-#[cfg(windows)]
-impl StopSignals {
-    fn listen() -> io::Result<Self> {
-        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
-        Ok(Self {
-            interrupt: ctrl_c()?,
-            interrupt_break: ctrl_break()?,
-            close: ctrl_close()?,
-        })
-    }
-
-    async fn recv(&mut self) {
-        tokio::select! {
-            _ = self.interrupt.recv() => {}
-            _ = self.interrupt_break.recv() => {}
-            _ = self.close.recv() => {}
-        }
-    }
-}
-
-fn shut_down(events: &EventSender) {
-    let (responder, _) = Responder::new();
-    // Sending fails only when the loop has stopped already, which is what was asked.
-    let _ = events.send(Event::Request {
-        request: Request::DaemonShutdown,
-        responder,
-    });
 }
 
 /// The daemon's own lines in `hotswap.log`, beside the engine's.

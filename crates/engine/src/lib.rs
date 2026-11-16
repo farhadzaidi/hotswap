@@ -18,8 +18,10 @@ pub mod ports;
 mod remote;
 mod settings;
 pub mod state;
+mod stop;
 mod tasks;
 mod timers;
 
 pub use api::{Responder, Responses};
 pub use engine::{Engine, Event, EventReceiver, EventSender, channel, log_line};
+pub use stop::{Inbox, Stopped, Stops};

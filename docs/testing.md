@@ -34,8 +34,8 @@ No test, sandbox, or VM run touches the real machine:
 | API contract tests | `crates/protocol` | Every message kind through the framing and back, tolerance of unknown fields and values, times in UTC, oversize and cut-short frames, the checked-in `api/schema.json`, and every example in [api.md](api.md). |
 | Core unit tests | `crates/core` | Every rule as a pure function: account choice (with property tests), the limit decision, waits, notes, messages, banked resets, the list's layout and the guard that it draws every snapshot field (`LIST-15`), settings. |
 | Engine and adapter unit tests | `crates/engine`, `crates/adapters` | State saving and migration, the API boundary's error codes and snapshot values, the vault, the apps' files, the service files and commands, and the HTTP adapters against local `tiny_http` servers. |
-| Scenario tests | `crates/sandbox/tests/scenarios/` | The real engine with a fake of every port and a fake clock, driven through the API's requests as any client sends them. One scenario per rule; a six-hour wait runs instantly. |
-| Binary end-to-end tests | `crates/hotswap/tests/` | The real `hotswap` binary and daemon in a throwaway machine (`tests/support`): commands, hooks, install and uninstall, the desktop app, and the API on the daemon's socket (the handshake, unknown and malformed requests, `list --json`, `api endpoint`, a host's turn end with its progress and verdict, and a host's hold, whose connection stays open until the daemon stops). On Windows, `windows.rs` does the same on a named pipe. |
+| Scenario tests | `crates/sandbox/tests/scenarios/` | The real engine with a fake of every port and a fake clock, driven through the API's requests as any client sends them. One scenario per rule; a six-hour wait runs instantly. `stopping.rs` runs the loop itself and stops it from outside while a login read never returns (`World::stall_login_reads`). |
+| Binary end-to-end tests | `crates/hotswap/tests/` | The real `hotswap` binary and daemon in a throwaway machine (`tests/support`): commands, hooks, install and uninstall, the desktop app, and the API on the daemon's socket (the handshake, unknown and malformed requests, `list --json`, `api endpoint`, a host's turn end with its progress and verdict, and a host's hold, whose connection stays open until the daemon stops). `stopping.rs` starts the daemon as an application would (below). On Windows, `windows.rs` does the same on a named pipe, and stops a daemon with a subscriber and a hold by `daemon.shutdown`. |
 | Live sandbox | `crates/sandbox/src/live` | The real binary and daemon in a throwaway home, with fake servers and stand-ins for `claude`, `codex`, and the apps. `crates/sandbox/tests/live/remote.rs` runs `hotswap remote` end to end in one. |
 | Scenario scripts | `crates/sandbox/scenarios/` | Short scripts the sandbox runs end to end. `crates/sandbox/tests/live/scenario_files.rs` runs every one, so none rots. |
 | Node client | `crates/sandbox/tests/live/node_client.rs` | The example host client, `docs/examples/node/hotswap.mjs`, run by Node in a live sandbox: it lists accounts, follows a switch as events, gets a session's verdict, and reports a refusal's code. It passes with a note when `node` isn't on `PATH`. |
@@ -49,6 +49,18 @@ servers (`services.rs`) keep accounts of their own: in memory for the binary's e
 file for the live sandbox. Either way, an account's tokens, IDs, and email all derive from its handle. The
 settings that keep a throwaway home off the real machine are written in one place (`guards.rs`), for the
 live sandbox and the end-to-end tests alike.
+
+**Stopping a daemon an application started** (`crates/hotswap/tests/stopping.rs`). The daemon runs
+detached, as an application starts one: its own process group, no terminal, output going nowhere, either
+as the test's child or re-parented after the process that started it exits. Clients connect over the
+socket, and the test sends SIGTERM or SIGINT, then checks that the process exits within
+`core::stop::LIMIT`, that a subscriber's last message is `daemon_stopping`, the log lines, that the socket
+is gone and the lock is free, and that the next start is clean. One case makes Claude Code's login a FIFO
+with no writer, so the request reading it never returns, as a password-store read does while a prompt
+nobody sees waits; another holds a session, opens a sign-in, and leaves a subscriber that never reads.
+SIGHUP must leave the daemon serving. Windows has no signals for a detached daemon, so its test covers
+`daemon.shutdown`; the forced exit past the limit is covered by unit tests of the stop watch
+(`daemon/signals.rs`) with recorded signals and a recorded exit.
 
 The OS integrations that need a real login session are not run by any test: the Keychain, launchd,
 and quitting and opening the macOS apps. Their command lines, scripts,

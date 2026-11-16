@@ -236,6 +236,9 @@ pub struct FakeLoginSlot {
 
 impl LoginSlot for FakeLoginSlot {
     async fn read_active(&self) -> Result<Option<LoginParts>, PortError> {
+        if self.world.stalled_logins.borrow().contains(&self.app) {
+            std::future::pending::<()>().await;
+        }
         Ok(self.world.active.borrow().get(&self.app).cloned())
     }
 

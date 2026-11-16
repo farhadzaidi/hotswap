@@ -11,9 +11,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hotswap_adapters::Folders;
 use hotswap_adapters::pipe;
+use hotswap_core::stop::LIMIT;
+use hotswap_protocol::event::Event;
+use hotswap_protocol::frame::{read_frame, write_frame};
+use hotswap_protocol::hello::API_VERSION;
+use hotswap_protocol::reply::{DaemonMessage, Outcome};
 use hotswap_sandbox::guards::guarded_settings;
 use hotswap_sandbox::logins::AppHomes;
 use hotswap_sandbox::services::{AccountSource, FakeAccounts, FakeServices};
@@ -246,4 +252,73 @@ fn install_writes_hooks_that_run_the_installed_program_without_shell_quoting_tro
         codex["hooks"]["Stop"][0]["hooks"][0]["command"],
         format!("& '{}' hook codex stop", program.display())
     );
+}
+
+/// Sends a hello and a request on a new connection to the daemon, and reads the daemon's hello.
+fn send(machine: &Machine, request: &Value) -> fs::File {
+    let mut pipe = pipe::connect(&machine.pipe()).unwrap().unwrap();
+    let hello = json!({"type": "hello", "api_version": API_VERSION, "client": {"name": "test", "version": "1"}});
+    write_frame(&mut pipe, &hello).unwrap();
+    write_frame(&mut pipe, request).unwrap();
+    let _: DaemonMessage = read_frame(&mut pipe).unwrap();
+    pipe
+}
+
+// A daemon started in the background has no console, so no console event reaches it: a client's
+// `daemon.shutdown` is how it stops, and gets the same limit a signal gets on the other systems.
+#[test]
+fn a_shutdown_request_stops_a_daemon_with_a_subscriber_and_a_hold_within_the_limit() {
+    let machine = Machine::new();
+    assert!(machine.run("list").status.success());
+    let mut subscriber = send(
+        &machine,
+        &json!({"type": "events.subscribe", "apps": null, "environment": null}),
+    );
+    let answer: DaemonMessage = read_frame(&mut subscriber).unwrap();
+    assert!(
+        matches!(
+            answer,
+            DaemonMessage::Result {
+                result: Outcome::Subscribed { .. }
+            }
+        ),
+        "{answer:?}"
+    );
+    let mut hold = send(
+        &machine,
+        &json!({"type": "session.hold", "app": "codex", "session": {"id": "host-thread"}}),
+    );
+    let answer: DaemonMessage = read_frame(&mut hold).unwrap();
+    assert!(matches!(answer, DaemonMessage::Result { .. }), "{answer:?}");
+
+    let since = Instant::now();
+    let mut stop = send(&machine, &json!({"type": "daemon.shutdown"}));
+    let answer: DaemonMessage = read_frame(&mut stop).unwrap();
+    assert!(
+        matches!(
+            answer,
+            DaemonMessage::Result {
+                result: Outcome::ShuttingDown
+            }
+        ),
+        "{answer:?}"
+    );
+    // Events from before the stop may come first; the connection closes after the last one.
+    let mut last = None;
+    while let Ok(message) = read_frame::<_, DaemonMessage>(&mut subscriber) {
+        last = Some(message);
+    }
+    assert!(
+        matches!(&last, Some(DaemonMessage::Event(envelope)) if envelope.event == Event::DaemonStopping),
+        "{last:?}"
+    );
+    while pipe::connect(&machine.pipe()).unwrap().is_some() {
+        assert!(since.elapsed() < LIMIT.unsigned_abs(), "the daemon didn't stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    assert!(machine.log().contains("daemon: stopped"), "{}", machine.log());
+    // The next start is clean.
+    assert!(machine.run("list").status.success());
+    assert_eq!(machine.log().matches("daemon: started").count(), 2);
 }

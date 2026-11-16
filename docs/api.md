@@ -80,6 +80,21 @@ The defaults, for reference only; they can change, so ask `hotswap api endpoint`
 When the daemon stops, connections close. A host that loses its connection asks
 `hotswap api endpoint --start` again before it reconnects.
 
+### When the daemon stops
+
+The daemon stops on `daemon.shutdown`, on SIGTERM or SIGINT, and on Windows on a console's Ctrl-C,
+Ctrl-Break, or closing, which a daemon started in the background never gets. SIGHUP doesn't stop it: the
+terminal or application it was started from going away leaves it serving every other client. A stop ends
+within 5 seconds, whatever clients are doing:
+
+- `daemon.shutdown` is answered `shutting_down` at once, even while another request is in progress.
+- A request already in progress, and those that arrived before the stop, get 2 seconds between them to be
+  answered. One that isn't, such as one waiting on a password-store prompt nobody answers, gets the
+  `shutting_down` error, and nothing it was doing is saved.
+- Each subscriber gets `daemon_stopping`, then its connection closes. A hold's connection closes with no
+  message, and an open sign-in ends.
+- The socket is removed, and the next daemon starts as usual, even after one that was killed.
+
 ## Messages on the wire
 
 Each message is:
@@ -198,7 +213,7 @@ The client's hello:
 | `remote.new` | Start a new remote session in a folder | `remote_moved` |
 | `remote.attach` | The command that shows a background session in a terminal | `remote_attach` or `nothing_queued` |
 | `remote.remove` | Undo setup | `remote_removed` |
-| `daemon.shutdown` | Stop the daemon | `shutting_down` |
+| `daemon.shutdown` | Stop the daemon, ahead of requests in progress ([When the daemon stops](#when-the-daemon-stops)) | `shutting_down` |
 
 Every result arrives as `{"type": "result", "result": {...}}`, and every error as
 `{"type": "error", "error": {...}}` ([Errors](#errors)).
@@ -1334,7 +1349,7 @@ is no `switched`: the app's entry shows its new `active` account.
 | `wrong_remote_account` | The sign-in ended on another account, which hotswap signed out. | `{expected, got}` |
 | `remote_sign_in_incomplete` | The sign-in ended without a login. | |
 | `remote_did_not_stop` | A process of remote didn't stop, so `remote.remove` removed nothing else. | |
-| `shutting_down` | The daemon stopped before it answered. | |
+| `shutting_down` | The daemon stopped before it answered: the request was waiting, or it didn't finish within the stop's 2 seconds. | |
 | `internal` | Something failed inside hotswap; `hotswap.log` says what. | |
 
 ## Versions and compatibility

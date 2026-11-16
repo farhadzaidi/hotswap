@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn the_keychain_account_is_the_login_name_when_it_is_plain() {
-        assert_eq!(keychain_account(Some("syed.a_b-1")), "syed.a_b-1");
+        assert_eq!(keychain_account(Some("sam.a_b-1")), "sam.a_b-1");
         assert_eq!(keychain_account(Some("first last")), FALLBACK_ACCOUNT);
         assert_eq!(keychain_account(Some("")), FALLBACK_ACCOUNT);
         assert_eq!(keychain_account(None), FALLBACK_ACCOUNT);

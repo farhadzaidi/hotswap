@@ -18,7 +18,8 @@ test layers, the sandbox, and the contract check.
 - Never type into the owner's terminals.
 - Never change the owner's service manager: launchd, systemd, or scheduled tasks.
 - Never call the real Anthropic or OpenAI endpoints from tests or the sandbox.
-- No remote repository exists. Never add one and never push.
+- The remote is `origin`. Don't add or change remotes. Push only when the owner asks, and never
+  force-push or rewrite history.
 - Commit only when the owner asks.
 
 ## Architecture

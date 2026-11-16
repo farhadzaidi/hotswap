@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hotswap_core::output::messages;
-use hotswap_engine::{Event, EventSender, Responder};
+use hotswap_engine::{Inbox, Responder};
 use hotswap_protocol::error::{ApiError, ErrorCode, ErrorDetails};
 use hotswap_protocol::frame::{FrameError, body_length, decode, encode};
 use hotswap_protocol::hello::{API_VERSION, ClientHello};
@@ -47,12 +47,7 @@ impl From<FrameError> for Opening {
 
 /// Serves one client: says hello, reads its hello and request, hands the request to the engine, and
 /// forwards the request's messages until its result or error.
-pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: S,
-    events: EventSender,
-    hello: Arc<[u8]>,
-    log: Log,
-) {
+pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(stream: S, inbox: Inbox, hello: Arc<[u8]>, log: Log) {
     let (mut reader, mut writer) = tokio::io::split(stream);
     if write(&mut writer, &hello).await.is_err() {
         return;
@@ -70,7 +65,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         Err(_) => return log.write("daemon: a client sent no request"),
     };
     let (responder, mut messages) = Responder::new();
-    if events.send(Event::Request { request, responder }).is_err() {
+    if inbox.request(request, responder).is_err() {
         let _ = send(&mut writer, &shutting_down()).await;
         return;
     }

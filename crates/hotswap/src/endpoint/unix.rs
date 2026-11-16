@@ -27,6 +27,15 @@ impl Address {
             path: self.path.display().to_string(),
         }
     }
+
+    /// The socket's file, which a daemon that exits without closing its listener removes itself.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a named pipe has no file, so the other systems' address returns `None`"
+    )]
+    pub fn file(&self) -> Option<PathBuf> {
+        Some(self.path.clone())
+    }
 }
 
 /// The socket: in the state folder, or on Linux in `$XDG_RUNTIME_DIR` when it is set. A moved
