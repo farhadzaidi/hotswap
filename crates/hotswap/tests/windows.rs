@@ -168,11 +168,11 @@ fn api_endpoint_names_the_pipe_and_checks_its_owner_once_a_daemon_answers() {
 
     assert_eq!(
         endpoint("api endpoint"),
-        json!({"endpoint": pipe, "running": false, "owner_checked": false})
+        json!({"endpoint": pipe, "running": false, "owner_checked": false, "service": "not_installed"})
     );
     assert_eq!(
         endpoint("api endpoint --start"),
-        json!({"endpoint": pipe, "running": true, "owner_checked": true})
+        json!({"endpoint": pipe, "running": true, "owner_checked": true, "service": "not_installed"})
     );
 }
 

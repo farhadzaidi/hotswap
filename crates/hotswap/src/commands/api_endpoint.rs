@@ -14,6 +14,16 @@ struct Report {
     /// The endpoint is known to be the user's: always for a socket in its private folder, and for a pipe
     /// once a connection passed the owner check.
     owner_checked: bool,
+    /// Whether a background service runs the daemon. A host that bundles its own copy of hotswap mustn't stop
+    /// a daemon the service owns, which the service would start again from the installed copy.
+    service: Service,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Service {
+    Installed,
+    NotInstalled,
 }
 
 /// The report as one line of JSON. With `start`, a daemon is started first when none answers.
@@ -32,6 +42,11 @@ pub fn run(client: &Client, start: bool) -> Result<String, ClientError> {
         endpoint: client.address().endpoint(),
         running,
         owner_checked: OWNER_KNOWN || running,
+        service: if client.service_installed() {
+            Service::Installed
+        } else {
+            Service::NotInstalled
+        },
     };
     Ok(line(&report))
 }
@@ -56,10 +71,11 @@ mod tests {
             },
             running: true,
             owner_checked: true,
+            service: Service::Installed,
         };
         assert_eq!(
             line(&report),
-            "{\"endpoint\":{\"type\":\"unix\",\"path\":\"/tmp/hs/hotswap.sock\"},\"running\":true,\"owner_checked\":true}\n"
+            "{\"endpoint\":{\"type\":\"unix\",\"path\":\"/tmp/hs/hotswap.sock\"},\"running\":true,\"owner_checked\":true,\"service\":\"installed\"}\n"
         );
     }
 
@@ -72,10 +88,11 @@ mod tests {
             },
             running: false,
             owner_checked: false,
+            service: Service::NotInstalled,
         };
         assert_eq!(
             line(&report),
-            "{\"endpoint\":{\"type\":\"pipe\",\"name\":\"\\\\\\\\.\\\\pipe\\\\hotswap-jo\"},\"running\":false,\"owner_checked\":false}\n"
+            "{\"endpoint\":{\"type\":\"pipe\",\"name\":\"\\\\\\\\.\\\\pipe\\\\hotswap-jo\"},\"running\":false,\"owner_checked\":false,\"service\":\"not_installed\"}\n"
         );
     }
 }

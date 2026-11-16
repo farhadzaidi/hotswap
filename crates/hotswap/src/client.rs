@@ -103,6 +103,11 @@ impl Client {
         &self.address
     }
 
+    /// Whether the background service is installed, which then starts the daemon and keeps it running.
+    pub fn service_installed(&self) -> bool {
+        self.service.is_installed()
+    }
+
     /// Sends one request and waits for its result, skipping progress. When no daemon answers, starts one
     /// and tries again.
     ///
