@@ -1,0 +1,4778 @@
+{
+  "$defs": {
+    "AccountChoice": {
+      "description": "An account setup can sign in to, or one it found signed in.",
+      "properties": {
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The name hotswap saved it under, or `null` for an account it hasn't saved.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reserve": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "email",
+        "reserve"
+      ],
+      "type": "object"
+    },
+    "AccountEntry": {
+      "description": "One saved account of an app.",
+      "properties": {
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "description": "When the login stops working unless it is used.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "in_use": {
+          "description": "The app uses this account now.",
+          "type": "boolean"
+        },
+        "key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reserve": {
+          "description": "Chosen only when every other account is out.",
+          "type": "boolean"
+        },
+        "signed_out": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedOut"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the login no longer works; signing in to the account again repairs it."
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "key",
+        "name",
+        "email",
+        "in_use",
+        "reserve",
+        "expires_at",
+        "signed_out",
+        "usage"
+      ],
+      "type": "object"
+    },
+    "AccountId": {
+      "description": "An account, by its key and its name now.",
+      "properties": {
+        "key": {
+          "description": "Opaque, and unique among one service's accounts. Keep it: a rename changes the name.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "name"
+      ],
+      "type": "object"
+    },
+    "Accounts": {
+      "description": "Accounts and usage as of `as_of`, the daemon's time.",
+      "properties": {
+        "apps": {
+          "description": "One entry per app, in hotswap's order of apps.",
+          "items": {
+            "$ref": "#/$defs/AppEntry"
+          },
+          "type": "array"
+        },
+        "as_of": {
+          "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "as_of",
+        "apps"
+      ],
+      "type": "object"
+    },
+    "ActiveAccount": {
+      "description": "The login an app uses now.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/AccountId",
+          "properties": {
+            "type": {
+              "const": "saved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A login hotswap couldn't confirm, so it isn't saved.",
+          "properties": {
+            "type": {
+              "const": "unsaved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The app is signed out.",
+          "properties": {
+            "type": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AfterReset": {
+      "description": "What the app's active account did after a spend, as when an account comes back.",
+      "oneOf": [
+        {
+          "description": "The app uses the account already.",
+          "properties": {
+            "type": {
+              "const": "already_on",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The active account was out, so the app switched to the account.",
+          "properties": {
+            "from": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The account the app used; `null` when hotswap couldn't name it."
+            },
+            "type": {
+              "const": "switched",
+              "type": "string"
+            },
+            "warnings": {
+              "description": "What the switch stopped and couldn't bring back.",
+              "items": {
+                "$ref": "#/$defs/Warning"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "from",
+            "warnings"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The active account has room, or its usage is unknown, so the app stays on it and the reset waits\nuntil it is needed.",
+          "properties": {
+            "on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The active account; `null` when the app has no saved login active."
+            },
+            "type": {
+              "const": "banked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The active account was out, and the switch to the account failed.",
+          "properties": {
+            "message": {
+              "description": "Why, for people.",
+              "type": "string"
+            },
+            "on": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The active account, which the app still uses; `null` when hotswap couldn't name it."
+            },
+            "type": {
+              "const": "switch_failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "on",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ApiError": {
+      "description": "A request the daemon didn't carry out.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetails"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The facts behind the codes that have them; its `type` is the code."
+        },
+        "message": {
+          "description": "What the CLI prints. It can name a `hotswap` command.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "details"
+      ],
+      "type": "object"
+    },
+    "App": {
+      "description": "A program whose login hotswap manages, named as in hotswap's commands.",
+      "oneOf": [
+        {
+          "enum": [
+            "claude-code",
+            "claude-desktop",
+            "codex"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "AppAutoSwap": {
+      "description": "One app's auto-swap, as it is in effect.",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/App"
+        },
+        "follows_default": {
+          "description": "The app has no setting of its own and follows the default.",
+          "type": "boolean"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "app",
+        "on",
+        "follows_default"
+      ],
+      "type": "object"
+    },
+    "AppEntry": {
+      "description": "One app: its setup, its active account, and its saved accounts.",
+      "properties": {
+        "accounts": {
+          "description": "The app's saved accounts, in the order hotswap first saved them.",
+          "items": {
+            "$ref": "#/$defs/AccountEntry"
+          },
+          "type": "array"
+        },
+        "active": {
+          "$ref": "#/$defs/ActiveAccount"
+        },
+        "app": {
+          "$ref": "#/$defs/App"
+        },
+        "auto_swap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutoSwap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`null` for an app that can't auto-swap."
+        },
+        "chat_signed_out": {
+          "description": "The app has a login, but its chat is signed out (`claude-desktop` only).",
+          "type": "boolean"
+        },
+        "last_switch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LastSwitch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last switch, by any client or by auto-swap."
+        },
+        "service": {
+          "$ref": "#/$defs/Service"
+        },
+        "settling_until": {
+          "description": "Until when running sessions may still use the previous login (`claude-code` only).",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "setup_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetupProblem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "While set, hotswap doesn't manage the app."
+        }
+      },
+      "required": [
+        "app",
+        "service",
+        "setup_problem",
+        "auto_swap",
+        "active",
+        "last_switch",
+        "settling_until",
+        "chat_signed_out",
+        "accounts"
+      ],
+      "type": "object"
+    },
+    "AutoSwap": {
+      "description": "An app's auto-swap setting.",
+      "properties": {
+        "follows_default": {
+          "description": "The app has no setting of its own and follows the default.",
+          "type": "boolean"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "on",
+        "follows_default"
+      ],
+      "type": "object"
+    },
+    "AutoSwapSetting": {
+      "description": "A value for one app's auto-swap, or for the default.",
+      "oneOf": [
+        {
+          "enum": [
+            "on",
+            "off"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "default",
+          "description": "Follow the default; for an app only.",
+          "type": "string"
+        }
+      ]
+    },
+    "AutoSwapSettings": {
+      "properties": {
+        "apps": {
+          "description": "Each app that can auto-swap.",
+          "items": {
+            "$ref": "#/$defs/AppAutoSwap"
+          },
+          "type": "array"
+        },
+        "default": {
+          "description": "For every app that can auto-swap and has no setting of its own.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "default",
+        "apps"
+      ],
+      "type": "object"
+    },
+    "ClaudeCommand": {
+      "description": "A `claude` command for a client to run, in place of the daemon.",
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cwd": {
+          "description": "The folder to run it in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "program": {
+          "description": "`claude`, to find on the client's own `PATH`.",
+          "type": "string"
+        },
+        "set_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables to set.",
+          "type": "object"
+        },
+        "unset_env": {
+          "description": "Variables to remove from the client's environment first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "program",
+        "args",
+        "cwd",
+        "set_env",
+        "unset_env"
+      ],
+      "type": "object"
+    },
+    "ClientHello": {
+      "description": "The client's first message.",
+      "properties": {
+        "api_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "client": {
+          "$ref": "#/$defs/ClientInfo"
+        },
+        "type": {
+          "const": "hello",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "api_version",
+        "client"
+      ],
+      "type": "object"
+    },
+    "ClientInfo": {
+      "description": "Who the client is. It goes only into the daemon's log.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ClientMessage": {
+      "description": "A message a client sends: its hello, then one request.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ClientHello"
+        },
+        {
+          "$ref": "#/$defs/Request"
+        }
+      ]
+    },
+    "DaemonHello": {
+      "description": "The daemon's first message, sent as soon as a client connects.",
+      "properties": {
+        "api_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capabilities": {
+          "description": "Each request kind the daemon handles, each event kind it sends (`event.<kind>`), and each optional\nrequest field added after the version began (`<request kind>.<field>`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "daemon": {
+          "$ref": "#/$defs/DaemonInfo"
+        }
+      },
+      "required": [
+        "api_version",
+        "daemon",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "DaemonInfo": {
+      "description": "Which daemon is answering.",
+      "properties": {
+        "run_id": {
+          "description": "Changes each time the daemon starts.",
+          "type": "string"
+        },
+        "version": {
+          "description": "hotswap's own version, for display and bug reports.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    "DaemonMessage": {
+      "description": "Every message the daemon sends.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/DaemonHello",
+          "properties": {
+            "type": {
+              "const": "hello",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Zero or more, before the result.",
+          "properties": {
+            "progress": {
+              "$ref": "#/$defs/Progress"
+            },
+            "type": {
+              "const": "progress",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "progress"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/Outcome"
+            },
+            "type": {
+              "const": "result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/ApiError"
+            },
+            "type": {
+              "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/EventEnvelope",
+          "description": "After a subscription's result, until the connection closes.",
+          "properties": {
+            "type": {
+              "const": "event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DebugSettings": {
+      "properties": {
+        "early_switch": {
+          "$ref": "#/$defs/EarlySwitch"
+        },
+        "log": {
+          "description": "Detailed logging.",
+          "type": "boolean"
+        },
+        "overrides": {
+          "description": "Whether any debug setting other than `log` is set.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "log",
+        "early_switch",
+        "overrides"
+      ],
+      "type": "object"
+    },
+    "DoneReason": {
+      "description": "Why a session has nothing to do.",
+      "oneOf": [
+        {
+          "enum": [
+            "auto_swap_off",
+            "account_unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "nothing_to_do",
+          "description": "The turn ended normally, or a Codex thread isn't due a continuation.",
+          "type": "string"
+        },
+        {
+          "const": "too_few_accounts",
+          "description": "Fewer than two saved logins.",
+          "type": "string"
+        },
+        {
+          "const": "no_account_with_room",
+          "description": "No other account has room, and none comes back soon enough to wait for.",
+          "type": "string"
+        },
+        {
+          "const": "no_account_back",
+          "description": "A wait ended and no account is back.",
+          "type": "string"
+        },
+        {
+          "const": "cannot_switch_safely",
+          "description": "hotswap can't identify the active login, so switching would lose it.",
+          "type": "string"
+        },
+        {
+          "const": "switch_failed",
+          "description": "The switch failed; the log says why.",
+          "type": "string"
+        },
+        {
+          "const": "woken_recently",
+          "description": "The session was woken in the last 30 seconds.",
+          "type": "string"
+        },
+        {
+          "const": "setup_problem",
+          "description": "The session's environment bypasses the saved login.",
+          "type": "string"
+        },
+        {
+          "const": "handed_off",
+          "description": "`waits` was off; the daemon follows up itself.",
+          "type": "string"
+        },
+        {
+          "const": "remote_limit",
+          "description": "The remote account reached its usage limit: move the session back to the rotation.",
+          "type": "string"
+        }
+      ]
+    },
+    "EarlySwitch": {
+      "description": "When an account counts as nearly out, so a session's turn end moves off it early.",
+      "oneOf": [
+        {
+          "description": "hotswap's own percentage, 90%.",
+          "properties": {
+            "type": {
+              "const": "default",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "percent": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "percent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "percent"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Environment": {
+      "description": "The names of the variables that are set, and not empty, where the client runs the apps. Claude Code\nbypasses the saved login when some of them are set; the daemon can't see the client's environment, so\nit judges by these names. Values are never sent: some are secrets.",
+      "properties": {
+        "set_variables": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "set_variables"
+      ],
+      "type": "object"
+    },
+    "ErrorCode": {
+      "oneOf": [
+        {
+          "const": "bad_request",
+          "description": "A message or field is malformed or missing.",
+          "type": "string"
+        },
+        {
+          "const": "unknown_request",
+          "description": "The daemon doesn't know the request kind; it may be older than the client.",
+          "type": "string"
+        },
+        {
+          "const": "unsupported_version",
+          "description": "The client speaks another API version.",
+          "type": "string"
+        },
+        {
+          "const": "not_supported",
+          "description": "The app or option can't do this.",
+          "type": "string"
+        },
+        {
+          "const": "setup_problem",
+          "description": "The app's setup bypasses the saved login.",
+          "type": "string"
+        },
+        {
+          "const": "no_such_account",
+          "description": "No saved login of the app has that key or name.",
+          "type": "string"
+        },
+        {
+          "const": "name_taken",
+          "description": "Another account of the service has that name.",
+          "type": "string"
+        },
+        {
+          "const": "signed_out",
+          "description": "The account's login no longer works.",
+          "type": "string"
+        },
+        {
+          "const": "active_login",
+          "description": "The login to remove is the one the app uses now.",
+          "type": "string"
+        },
+        {
+          "const": "too_few_accounts",
+          "description": "Choosing needs at least two saved logins.",
+          "type": "string"
+        },
+        {
+          "const": "no_account_with_room",
+          "description": "Every other account is out or signed out.",
+          "type": "string"
+        },
+        {
+          "const": "app_did_not_quit",
+          "description": "The app didn't quit within 20 seconds.",
+          "type": "string"
+        },
+        {
+          "const": "cannot_save_login",
+          "description": "The current login can't be saved, so nothing changed.",
+          "type": "string"
+        },
+        {
+          "const": "account_unconfirmed",
+          "description": "A Codex sign-in's account couldn't be confirmed; nothing was installed.",
+          "type": "string"
+        },
+        {
+          "const": "api_key_login",
+          "description": "Codex signed in with an API key; hotswap manages ChatGPT logins only.",
+          "type": "string"
+        },
+        {
+          "const": "sign_in_failed",
+          "description": "The sign-in's command left no login.",
+          "type": "string"
+        },
+        {
+          "const": "no_such_sign_in",
+          "description": "The sign-in ID is unknown, or the sign-in ended.",
+          "type": "string"
+        },
+        {
+          "const": "invalid_setting",
+          "description": "A setting's value is out of range.",
+          "type": "string"
+        },
+        {
+          "const": "ambiguous_account",
+          "description": "The name is saved for both apps that spend banked resets; name the app.",
+          "type": "string"
+        },
+        {
+          "const": "resets_unknown",
+          "description": "The account's usage or banked resets can't be read now.",
+          "type": "string"
+        },
+        {
+          "const": "no_resets",
+          "description": "The account holds no banked resets.",
+          "type": "string"
+        },
+        {
+          "const": "no_such_reset",
+          "description": "No banked reset of the account has that id, or is of that kind.",
+          "type": "string"
+        },
+        {
+          "const": "reset_not_usable",
+          "description": "The reset, or every reset of the kind, can't be used now.",
+          "type": "string"
+        },
+        {
+          "const": "reset_refused",
+          "description": "The service answered the spend but spent nothing.",
+          "type": "string"
+        },
+        {
+          "const": "reset_failed",
+          "description": "The request to spend failed; the reset may have been spent.",
+          "type": "string"
+        },
+        {
+          "const": "remote_not_set_up",
+          "description": "Remote isn't set up, or its config isn't signed in yet.",
+          "type": "string"
+        },
+        {
+          "const": "no_such_session",
+          "description": "No running session has that name.",
+          "type": "string"
+        },
+        {
+          "const": "ambiguous_session",
+          "description": "The name matches several running sessions.",
+          "type": "string"
+        },
+        {
+          "const": "orchestrator_session",
+          "description": "The session is the orchestrator, which hotswap keeps running.",
+          "type": "string"
+        },
+        {
+          "const": "inside_orchestrator",
+          "description": "The request comes from inside the orchestrator, which it would stop.",
+          "type": "string"
+        },
+        {
+          "const": "folder_refused",
+          "description": "The folder can't hold the orchestrator or a new remote session.",
+          "type": "string"
+        },
+        {
+          "const": "remote_projects_folder",
+          "description": "The remote config has a `projects` folder of its own.",
+          "type": "string"
+        },
+        {
+          "const": "remote_account_needed",
+          "description": "Setup needs a saved account to sign the remote config in to.",
+          "type": "string"
+        },
+        {
+          "const": "remote_account_not_reserve",
+          "description": "The account isn't a reserve account, and the request didn't confirm it.",
+          "type": "string"
+        },
+        {
+          "const": "remote_other_account",
+          "description": "The remote config is signed in to another account.",
+          "type": "string"
+        },
+        {
+          "const": "wrong_remote_account",
+          "description": "The sign-in ended on another account, which hotswap signed out.",
+          "type": "string"
+        },
+        {
+          "const": "remote_sign_in_incomplete",
+          "description": "The sign-in ended without a login.",
+          "type": "string"
+        },
+        {
+          "const": "remote_did_not_stop",
+          "description": "A process of remote didn't stop, so nothing else was removed.",
+          "type": "string"
+        },
+        {
+          "const": "shutting_down",
+          "description": "The daemon stopped before it answered.",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "Something failed inside hotswap; its log says what.",
+          "type": "string"
+        }
+      ]
+    },
+    "ErrorDetails": {
+      "description": "The facts behind an error, by its code.",
+      "oneOf": [
+        {
+          "properties": {
+            "field": {
+              "description": "The field that is malformed or missing.",
+              "type": "string"
+            },
+            "type": {
+              "const": "bad_request",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "api_version": {
+              "description": "The version the daemon speaks.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "unsupported_version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "api_version"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "problem": {
+              "$ref": "#/$defs/SetupProblem"
+            },
+            "type": {
+              "const": "setup_problem",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "$ref": "#/$defs/SignedOutReason"
+            },
+            "type": {
+              "const": "signed_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason",
+            "email"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "any_signed_out": {
+              "type": "boolean"
+            },
+            "first_back_at": {
+              "description": "When the first account is back, when that is known.",
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "no_account_with_room",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "first_back_at",
+            "any_signed_out"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "apps": {
+              "description": "The apps the name is saved for.",
+              "items": {
+                "$ref": "#/$defs/App"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "ambiguous_account",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "apps"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResetKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The kind asked for, when the request named one."
+            },
+            "reset_id": {
+              "description": "The id asked for, when the request named one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resets": {
+              "$ref": "#/$defs/Resets",
+              "description": "The account's resets, to choose another from."
+            },
+            "type": {
+              "const": "no_such_reset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "kind",
+            "reset_id",
+            "resets"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reasons": {
+              "items": {
+                "$ref": "#/$defs/UnusableReason"
+              },
+              "type": "array"
+            },
+            "resets": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Resets"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The account's resets; `null` from a daemon older than this field."
+            },
+            "type": {
+              "const": "reset_not_usable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reasons",
+            "resets"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "answer": {
+              "description": "What the service answered, such as `cooldown` or `nothing_to_reset`.",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "reset_refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "answer",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "running": {
+              "description": "The running sessions, each as `<name> (<short id>)`, or its short ID alone without a name.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "no_such_session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "running"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "matches": {
+              "description": "The sessions the name matches, as above.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "ambiguous_session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "matches"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "folder": {
+              "type": "string"
+            },
+            "type": {
+              "const": "folder_refused",
+              "type": "string"
+            },
+            "why": {
+              "$ref": "#/$defs/FolderProblem"
+            }
+          },
+          "required": [
+            "type",
+            "folder",
+            "why"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "accounts": {
+              "description": "The saved `claude-code` accounts to choose from.",
+              "items": {
+                "$ref": "#/$defs/AccountChoice"
+              },
+              "type": "array"
+            },
+            "given": {
+              "description": "The name the request gave, which no saved account has; `null` when it gave none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "remote_account_needed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "given",
+            "accounts"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountChoice"
+            },
+            "type": {
+              "const": "remote_account_not_reserve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "account"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "asked": {
+              "$ref": "#/$defs/AccountChoice"
+            },
+            "signed_in": {
+              "$ref": "#/$defs/AccountChoice"
+            },
+            "type": {
+              "const": "remote_other_account",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "signed_in",
+            "asked"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "expected": {
+              "$ref": "#/$defs/AccountChoice"
+            },
+            "got": {
+              "$ref": "#/$defs/AccountChoice"
+            },
+            "type": {
+              "const": "wrong_remote_account",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "expected",
+            "got"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Event": {
+      "description": "Something that changed or happened. Sessions in events include every client's.",
+      "oneOf": [
+        {
+          "description": "Anything in an app's entry changed, including by time alone. It replaces the entry.",
+          "properties": {
+            "entry": {
+              "$ref": "#/$defs/AppEntry"
+            },
+            "type": {
+              "const": "app_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "entry"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "settings": {
+              "$ref": "#/$defs/SettingsView"
+            },
+            "type": {
+              "const": "settings_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "settings"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An app switched accounts.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "to": {
+              "$ref": "#/$defs/AccountId"
+            },
+            "trigger": {
+              "$ref": "#/$defs/SwitchTrigger"
+            },
+            "type": {
+              "const": "switched",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "from",
+            "to",
+            "trigger"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "hotswap saved an account it didn't know, from any sign-in.",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountId"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "type": {
+              "const": "account_saved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "account"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A saved login stopped working.",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountId"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "message": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/SignedOutReason"
+            },
+            "type": {
+              "const": "signed_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "account",
+            "reason",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An account that was out has room again.",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountId"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "type": {
+              "const": "account_back",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "account"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A session hit a usage limit.",
+          "properties": {
+            "account": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The account it hit the limit on, when hotswap knows it."
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "decision": {
+              "$ref": "#/$defs/LimitDecision"
+            },
+            "reason": {
+              "description": "The log's wording.",
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "limit_hit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "session_id",
+            "account",
+            "decision",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A session waits for the first account back.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "back_at": {
+              "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+              "format": "date-time",
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session_waiting",
+              "type": "string"
+            },
+            "until": {
+              "description": "When the daemon decides again.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "session_id",
+            "until",
+            "back_at"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "hotswap woke a session or continued a Codex thread.",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountId"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session_resumed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "session_id",
+            "account"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A client spent one of the account's banked resets.",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountId"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "reset": {
+              "$ref": "#/$defs/SpentReset"
+            },
+            "type": {
+              "const": "reset_spent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "account",
+            "reset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sessions were made remote; a client asked.",
+          "properties": {
+            "sessions": {
+              "items": {
+                "$ref": "#/$defs/MovedSession"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "remote_moved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sessions were made local.",
+          "properties": {
+            "sessions": {
+              "items": {
+                "$ref": "#/$defs/MovedSession"
+              },
+              "type": "array"
+            },
+            "trigger": {
+              "$ref": "#/$defs/MoveTrigger"
+            },
+            "type": {
+              "const": "remote_moved_back",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "trigger",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The orchestrator's state or link changed. `restart` says why the daemon restarted it, when it did.",
+          "properties": {
+            "orchestrator": {
+              "$ref": "#/$defs/Orchestrator"
+            },
+            "restart": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OrchestratorRestart"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "orchestrator_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "orchestrator",
+            "restart"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The daemon is stopping; the connection closes next.",
+          "properties": {
+            "type": {
+              "const": "daemon_stopping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EventEnvelope": {
+      "description": "One event, numbered within its subscription.",
+      "properties": {
+        "at": {
+          "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/Event"
+        },
+        "seq": {
+          "description": "Counts the subscription's events from 1.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "event"
+      ],
+      "type": "object"
+    },
+    "FableUsage": {
+      "description": "Fable's own weekly allowance. Once its reset time has passed, it shows 0% and no reset time.",
+      "properties": {
+        "out": {
+          "description": "The allowance is used up.",
+          "type": "boolean"
+        },
+        "resets_at": {
+          "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "share_of_weekly_percent": {
+          "description": "How much of the whole weekly limit the allowance is, in percent; `null` when the service doesn't say.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "used_percent": {
+          "description": "How much of Fable's own allowance is used, not of the whole weekly limit.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "used_percent",
+        "resets_at",
+        "out",
+        "share_of_weekly_percent"
+      ],
+      "type": "object"
+    },
+    "FolderProblem": {
+      "description": "Why a folder can't hold the orchestrator or a new remote session.",
+      "oneOf": [
+        {
+          "enum": [],
+          "type": "string"
+        },
+        {
+          "const": "home",
+          "description": "Claude Code never saves folder trust in the home folder.",
+          "type": "string"
+        },
+        {
+          "const": "untrusted",
+          "description": "Claude Code doesn't trust the folder or one above it.",
+          "type": "string"
+        },
+        {
+          "const": "not_given",
+          "description": "The request named no folder, and none was kept.",
+          "type": "string"
+        },
+        {
+          "const": "not_a_folder",
+          "description": "There is no folder at that path.",
+          "type": "string"
+        }
+      ]
+    },
+    "FolderRemoval": {
+      "oneOf": [
+        {
+          "enum": [
+            "deleted"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "kept",
+          "description": "It holds `~/.claude`, so it stays.",
+          "type": "string"
+        }
+      ]
+    },
+    "HostAction": {
+      "description": "What a host does itself for one of its sessions.",
+      "oneOf": [
+        {
+          "description": "Stop the session, then run `command`, which resumes it on the remote config with Remote Control and\nsends `message` as its next turn.",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/ClaudeCommand"
+            },
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "const": "remote",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "command",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The session is stopped, and Remote Control is cleared in its transcript: run `command` to resume it\non Claude Code's own config.",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/ClaudeCommand"
+            },
+            "type": {
+              "const": "local",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "command"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HostSession": {
+      "description": "A host's own session, which the daemon never stops or starts.",
+      "properties": {
+        "cwd": {
+          "default": null,
+          "description": "Its working folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "KnownUsage": {
+      "description": "A usage reading, with what follows from it as of the snapshot's time.",
+      "properties": {
+        "back_at": {
+          "description": "For an `out` account, when every full window has reset; `null` when that is unknown.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FableUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fable's own weekly allowance, which only some accounts have. It counts toward neither the status nor\nthe peak."
+        },
+        "peak_percent": {
+          "description": "The higher window's percentage.",
+          "format": "double",
+          "type": "number"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Plan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The plan the service reports; Codex reports one, Anthropic doesn't."
+        },
+        "rate_limited_until": {
+          "description": "Until when the service asked hotswap not to call, which keeps a `stand_in` reading standing in.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "read_at": {
+          "description": "When the service gave this reading.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "resets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Resets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The account's banked resets with this reading; `null` when they couldn't be read."
+        },
+        "source": {
+          "$ref": "#/$defs/UsageSource"
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        },
+        "windows": {
+          "description": "Only the windows the account's plan has.",
+          "items": {
+            "$ref": "#/$defs/Window"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "peak_percent",
+        "back_at",
+        "windows",
+        "fable",
+        "plan",
+        "read_at",
+        "source",
+        "rate_limited_until",
+        "resets"
+      ],
+      "type": "object"
+    },
+    "LastRestart": {
+      "properties": {
+        "at": {
+          "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/OrchestratorRestart"
+        }
+      },
+      "required": [
+        "at",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "LastSwitch": {
+      "properties": {
+        "at": {
+          "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/AccountId"
+        }
+      },
+      "required": [
+        "at",
+        "to"
+      ],
+      "type": "object"
+    },
+    "LimitDecision": {
+      "description": "What hotswap did about a usage limit.",
+      "oneOf": [
+        {
+          "enum": [
+            "stay",
+            "switch",
+            "wait"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "Mirror": {
+      "description": "The entries setup's mirror changed in the remote config, and those it kept as the folder's own.",
+      "properties": {
+        "changed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kept": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "changed",
+        "kept"
+      ],
+      "type": "object"
+    },
+    "Misfiled": {
+      "description": "A saved login whose token belongs to another account.",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/AccountId"
+        },
+        "app": {
+          "$ref": "#/$defs/App"
+        }
+      },
+      "required": [
+        "app",
+        "account"
+      ],
+      "type": "object"
+    },
+    "MoveOutcome": {
+      "oneOf": [
+        {
+          "enum": [
+            "skipped"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "remote",
+          "description": "It runs on the remote config with Remote Control.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "It runs on Claude Code's own config.",
+          "type": "string"
+        },
+        {
+          "const": "not_connected",
+          "description": "It runs on the remote config, but Remote Control didn't connect.",
+          "type": "string"
+        },
+        {
+          "const": "not_started",
+          "description": "It stopped, but didn't start again; `message` says how to continue it.",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "A host's session: `host_action` says what to do.",
+          "type": "string"
+        }
+      ]
+    },
+    "MoveTrigger": {
+      "description": "What made sessions local.",
+      "oneOf": [
+        {
+          "enum": [],
+          "type": "string"
+        },
+        {
+          "const": "command",
+          "description": "A client asked.",
+          "type": "string"
+        },
+        {
+          "const": "usage_limit",
+          "description": "The remote account reached its usage limit.",
+          "type": "string"
+        }
+      ]
+    },
+    "MovedSession": {
+      "description": "One session's result of a move.",
+      "properties": {
+        "attach": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClaudeCommand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What shows it in a terminal, once it runs in the background."
+        },
+        "attached": {
+          "description": "Whether a terminal claimed the attach queued for it.",
+          "type": "boolean"
+        },
+        "host_action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "link": {
+          "description": "Its link in the Claude app, once connected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "The result in words, with what to do when hotswap couldn't do it.",
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/MoveOutcome"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "name",
+        "outcome",
+        "message",
+        "link",
+        "attach",
+        "attached",
+        "host_action"
+      ],
+      "type": "object"
+    },
+    "Orchestrator": {
+      "description": "The orchestrator as it stands.",
+      "properties": {
+        "job_id": {
+          "description": "Its background job ID.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_restart": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LastRestart"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The daemon's last restart of it."
+        },
+        "link": {
+          "description": "`https://claude.ai/code/<session>`, while connected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/OrchestratorState"
+        }
+      },
+      "required": [
+        "state",
+        "link",
+        "job_id",
+        "last_restart"
+      ],
+      "type": "object"
+    },
+    "OrchestratorChange": {
+      "oneOf": [
+        {
+          "enum": [],
+          "type": "string"
+        },
+        {
+          "const": "started",
+          "description": "It wasn't running, and starts now.",
+          "type": "string"
+        },
+        {
+          "const": "restarted",
+          "description": "It ran, and restarts with new settings.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "It runs as it was.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "`remote.off` stopped it.",
+          "type": "string"
+        },
+        {
+          "const": "kept_running",
+          "description": "`remote.off` came from inside it, so it keeps running.",
+          "type": "string"
+        },
+        {
+          "const": "not_running",
+          "description": "It wasn't running.",
+          "type": "string"
+        }
+      ]
+    },
+    "OrchestratorRestart": {
+      "description": "Why the daemon restarted the orchestrator.",
+      "oneOf": [
+        {
+          "enum": [],
+          "type": "string"
+        },
+        {
+          "const": "gone",
+          "description": "Its process was gone.",
+          "type": "string"
+        },
+        {
+          "const": "offline",
+          "description": "No Remote Control connection for too long.",
+          "type": "string"
+        },
+        {
+          "const": "slept",
+          "description": "The machine slept.",
+          "type": "string"
+        },
+        {
+          "const": "limit_reset",
+          "description": "Its usage limit reset.",
+          "type": "string"
+        }
+      ]
+    },
+    "OrchestratorSetUp": {
+      "description": "What setup did with the orchestrator.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/OrchestratorChange"
+        },
+        "new_conversation": {
+          "description": "Whether it started a new conversation.",
+          "type": "boolean"
+        },
+        "orchestrator": {
+          "$ref": "#/$defs/Orchestrator"
+        }
+      },
+      "required": [
+        "change",
+        "new_conversation",
+        "orchestrator"
+      ],
+      "type": "object"
+    },
+    "OrchestratorState": {
+      "oneOf": [
+        {
+          "enum": [
+            "stopped",
+            "connected"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "connecting",
+          "description": "It should run, and isn't connected yet or has lost its connection.",
+          "type": "string"
+        }
+      ]
+    },
+    "Outcome": {
+      "description": "The result of a request, one kind per outcome.",
+      "oneOf": [
+        {
+          "properties": {
+            "accounts": {
+              "$ref": "#/$defs/Accounts"
+            },
+            "type": {
+              "const": "accounts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "accounts"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountEntry"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "switched",
+              "type": "string"
+            },
+            "warnings": {
+              "items": {
+                "$ref": "#/$defs/Warning"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "from",
+            "account",
+            "warnings"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The app already used the account; nothing changed.",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountEntry"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "type": {
+              "const": "already_on",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "account"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountEntry"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "type": {
+              "const": "reserve_set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "account"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountEntry"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "old_name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "renamed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "old_name",
+            "account"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountId"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "type": {
+              "const": "removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "account"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A banked reset was spent. `account` is the entry after the spend.",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountEntry"
+            },
+            "active": {
+              "$ref": "#/$defs/AfterReset",
+              "description": "What the app's active account did after the spend."
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "cleared": {
+              "description": "The service's names for the windows it cleared, when it says (Anthropic).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reset": {
+              "$ref": "#/$defs/SpentReset"
+            },
+            "threads_continuing": {
+              "description": "How many Codex threads that stopped at a limit continue through Codex's own daemon.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "reset_spent",
+              "type": "string"
+            },
+            "waits_ended": {
+              "description": "How many sessions' waits for an account the spend ended; each gets its verdict.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "windows_reset": {
+              "description": "How many windows it reset, when the service says (Codex).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "account",
+            "reset",
+            "cleared",
+            "windows_reset",
+            "active",
+            "waits_ended",
+            "threads_continuing"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "misfiled": {
+              "items": {
+                "$ref": "#/$defs/Misfiled"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "verified",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "misfiled"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "settings": {
+              "$ref": "#/$defs/SettingsView"
+            },
+            "type": {
+              "const": "settings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "settings"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A session's verdict: send `message`, or words of the host's own, as its next turn.",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountId",
+              "description": "The active account."
+            },
+            "message": {
+              "type": "string"
+            },
+            "restart": {
+              "description": "Start a new app process for the session first: a running Codex keeps the login it started with.",
+              "type": "boolean"
+            },
+            "switched": {
+              "description": "hotswap switched since the session failed.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "continue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message",
+            "account",
+            "switched",
+            "restart"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A session's verdict: nothing for it to do.",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/DoneReason"
+            },
+            "type": {
+              "const": "done",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "expires_at": {
+              "description": "The sign-in ends by itself then.",
+              "format": "date-time",
+              "type": "string"
+            },
+            "sign_in": {
+              "type": "string"
+            },
+            "step": {
+              "$ref": "#/$defs/SignInStep"
+            },
+            "type": {
+              "const": "sign_in_started",
+              "type": "string"
+            },
+            "warnings": {
+              "description": "What reopening the app at its sign-in screen couldn't bring back.",
+              "items": {
+                "$ref": "#/$defs/Warning"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "sign_in",
+            "app",
+            "expires_at",
+            "step",
+            "warnings"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountEntry"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "new_account": {
+              "description": "hotswap didn't know the account before; signing in to a known one repairs its saved login.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "signed_in",
+              "type": "string"
+            },
+            "warnings": {
+              "items": {
+                "$ref": "#/$defs/Warning"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "account",
+            "new_account",
+            "warnings"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The sign-in worked, but the service hasn't confirmed the account yet.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "type": {
+              "const": "sign_in_unconfirmed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "sign_in_cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Events follow on the same connection.",
+          "properties": {
+            "accounts": {
+              "$ref": "#/$defs/Accounts"
+            },
+            "run_id": {
+              "description": "Changes each time the daemon starts.",
+              "type": "string"
+            },
+            "settings": {
+              "$ref": "#/$defs/SettingsView"
+            },
+            "type": {
+              "const": "subscribed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "run_id",
+            "settings",
+            "accounts"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "$ref": "#/$defs/RemoteStatus"
+            },
+            "type": {
+              "const": "remote_status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Remote is set up, or, with `sign_in`, waits for the remote config to be signed in: run that step, then\nsend `remote.setup` again with `after_sign_in`.",
+          "properties": {
+            "account": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RemoteAccount"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mirror": {
+              "$ref": "#/$defs/Mirror"
+            },
+            "orchestrator": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OrchestratorSetUp"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What setup did with the orchestrator, once the remote config is signed in."
+            },
+            "settings": {
+              "$ref": "#/$defs/RemoteSettingsView"
+            },
+            "sign_in": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RemoteSignIn"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "remote_set_up",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "settings",
+            "mirror",
+            "account",
+            "sign_in",
+            "orchestrator"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sessions were made remote, or a new one started.",
+          "properties": {
+            "orchestrator_started": {
+              "description": "The orchestrator wasn't running, and this started it.",
+              "type": "boolean"
+            },
+            "sessions": {
+              "items": {
+                "$ref": "#/$defs/MovedSession"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "remote_moved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessions",
+            "orchestrator_started"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sessions were made local.",
+          "properties": {
+            "orchestrator": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OrchestratorChange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What became of the orchestrator, when the request asked to stop it."
+            },
+            "sessions": {
+              "items": {
+                "$ref": "#/$defs/MovedSession"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "remote_moved_back",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessions",
+            "orchestrator"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "removed": {
+              "$ref": "#/$defs/Removed"
+            },
+            "type": {
+              "const": "remote_removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "removed"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Run `command` to show the session in this terminal.",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/ClaudeCommand"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "remote_attach",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session_id",
+            "name",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No attach is queued for the terminal; `message` says why, when its move failed.",
+          "properties": {
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "nothing_queued",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "shutting_down",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Period": {
+      "oneOf": [
+        {
+          "enum": [
+            "five_hour",
+            "weekly"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "Plan": {
+      "description": "An account's plan at its service.",
+      "properties": {
+        "id": {
+          "description": "The service's own id for it, such as `pro`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name to show a person, such as `Pro`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "Progress": {
+      "description": "Where a held request stands.",
+      "oneOf": [
+        {
+          "description": "hotswap switched; running sessions need until `until` to use the new login, and the verdict comes\nthen.",
+          "properties": {
+            "type": {
+              "const": "settling",
+              "type": "string"
+            },
+            "until": {
+              "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "until"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every account is out. The daemon decides again at `until`, after the first account is back.",
+          "properties": {
+            "back_at": {
+              "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+              "format": "date-time",
+              "type": "string"
+            },
+            "type": {
+              "const": "waiting",
+              "type": "string"
+            },
+            "until": {
+              "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "until",
+            "back_at"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RemoteAccount": {
+      "description": "The account the remote config is signed in to.",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "reserve": {
+          "description": "Whether the saved account is a reserve account.",
+          "type": "boolean"
+        },
+        "saved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The account as hotswap saved it for `claude-code`, or `null` when it isn't saved."
+        }
+      },
+      "required": [
+        "email",
+        "saved",
+        "reserve"
+      ],
+      "type": "object"
+    },
+    "RemoteSettingsView": {
+      "description": "What remote keeps in the settings.",
+      "properties": {
+        "folder": {
+          "description": "Where the orchestrator works.",
+          "type": "string"
+        },
+        "mode": {
+          "description": "The orchestrator's permission mode, as Claude Code names it.",
+          "type": "string"
+        },
+        "title": {
+          "description": "The orchestrator's name in the Claude app.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "folder",
+        "mode",
+        "title"
+      ],
+      "type": "object"
+    },
+    "RemoteSignIn": {
+      "description": "The sign-in setup waits for: run `command`, then send `remote.setup` again with `after_sign_in`.",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/AccountChoice",
+          "description": "The account to sign in to."
+        },
+        "command": {
+          "$ref": "#/$defs/ClaudeCommand"
+        }
+      },
+      "required": [
+        "command",
+        "account"
+      ],
+      "type": "object"
+    },
+    "RemoteState": {
+      "description": "Whether remote runs.",
+      "oneOf": [
+        {
+          "enum": [],
+          "type": "string"
+        },
+        {
+          "const": "not_set_up",
+          "description": "No settings, or the remote config isn't signed in.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Set up, and the orchestrator is stopped.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "The orchestrator should run.",
+          "type": "string"
+        }
+      ]
+    },
+    "RemoteStatus": {
+      "description": "Remote as it stands.",
+      "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemoteAccount"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`null` while the remote config isn't signed in."
+        },
+        "config": {
+          "description": "The remote config's folder.",
+          "type": "string"
+        },
+        "local": {
+          "description": "Sessions on Claude Code's own config: interactive ones and background ones.",
+          "items": {
+            "$ref": "#/$defs/RunningSession"
+          },
+          "type": "array"
+        },
+        "orchestrator": {
+          "$ref": "#/$defs/Orchestrator"
+        },
+        "remote": {
+          "description": "Sessions on the remote config, apart from the orchestrator.",
+          "items": {
+            "$ref": "#/$defs/RunningSession"
+          },
+          "type": "array"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemoteSettingsView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`null` before setup."
+        },
+        "state": {
+          "$ref": "#/$defs/RemoteState"
+        }
+      },
+      "required": [
+        "settings",
+        "config",
+        "account",
+        "state",
+        "orchestrator",
+        "remote",
+        "local"
+      ],
+      "type": "object"
+    },
+    "Removed": {
+      "description": "What `remote.remove` did.",
+      "properties": {
+        "folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderRemoval"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`null` when a session stayed remote, and nothing else was removed."
+        },
+        "orchestrator_stopped": {
+          "description": "Whether it stopped a running orchestrator.",
+          "type": "boolean"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/MovedSession"
+          },
+          "type": "array"
+        },
+        "signed_out": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The account it signed out, when the remote config was signed in."
+        }
+      },
+      "required": [
+        "sessions",
+        "orchestrator_stopped",
+        "signed_out",
+        "folder"
+      ],
+      "type": "object"
+    },
+    "Request": {
+      "description": "One request. A field that is optional may be left out, which means the same as `null`.",
+      "oneOf": [
+        {
+          "description": "Accounts and usage, as a snapshot.",
+          "properties": {
+            "apps": {
+              "default": null,
+              "description": "Only these apps; `null` means every app.",
+              "items": {
+                "$ref": "#/$defs/App"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "environment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Environment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "refresh": {
+              "default": false,
+              "description": "Read usage from the services first. Only when a person asks: the services rate-limit each login.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "accounts.list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Switches an app to an account.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "environment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Environment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "key": {
+              "default": null,
+              "description": "The account key. Set exactly one of `key` and `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "default": null,
+              "description": "The account's name. Set exactly one of `key` and `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "accounts.use",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Switches an app to the account with the most room.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "environment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Environment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "type": {
+              "const": "accounts.next",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Marks or unmarks a reserve account, chosen only when every other account is out.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "environment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Environment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "key": {
+              "default": null,
+              "description": "The account key. Set exactly one of `key` and `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "default": null,
+              "description": "The account's name. Set exactly one of `key` and `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "accounts.set_reserve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Renames an account in every app of its service.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "environment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Environment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "key": {
+              "default": null,
+              "description": "The account key. Set exactly one of `key` and `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "default": null,
+              "description": "The account's name. Set exactly one of `key` and `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "new_name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "accounts.rename",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "new_name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Forgets an app's saved login.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "environment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Environment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "key": {
+              "default": null,
+              "description": "The account key. Set exactly one of `key` and `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "default": null,
+              "description": "The account's name. Set exactly one of `key` and `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "accounts.remove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Spends one of an account's banked resets: one of `kind`, or the one `reset_id` names. With neither,\nit spends a full reset; a reset of another kind is spent only when named.",
+          "properties": {
+            "app": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/App"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "`claude-code` or `codex`; `null` lets the daemon find the app the account is saved for."
+            },
+            "environment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Environment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "key": {
+              "default": null,
+              "description": "The account key. Set exactly one of `key` and `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResetKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The kind to spend: the usable reset of that kind that expires first. Not with `reset_id`."
+            },
+            "name": {
+              "default": null,
+              "description": "The account's name. Set exactly one of `key` and `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reset_id": {
+              "default": null,
+              "description": "The reset's id, from the account's `items`. Not with `kind`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "accounts.reset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Finds saved `claude-code` logins filed under the wrong account. It calls the service once per login.",
+          "properties": {
+            "type": {
+              "const": "accounts.verify",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "settings.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sets the auto-swap default when `app` is `null`, or else one app's setting.",
+          "properties": {
+            "app": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/App"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "type": {
+              "const": "settings.set_auto_swap",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/AutoSwapSetting"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Changes the debug settings it is given; `null` leaves a setting alone.",
+          "properties": {
+            "early_switch": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EarlySwitch"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "log": {
+              "default": null,
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "settings.set_debug",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TurnEnded",
+          "properties": {
+            "type": {
+              "const": "session.turn_ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Starts signing in to another account, after saving the app's current login.",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "environment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Environment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "type": {
+              "const": "sign_in.begin",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Saves the account the sign-in just signed in to.",
+          "properties": {
+            "sign_in": {
+              "type": "string"
+            },
+            "type": {
+              "const": "sign_in.finish",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sign_in"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "sign_in": {
+              "type": "string"
+            },
+            "type": {
+              "const": "sign_in.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sign_in"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Follows changes as they happen: a snapshot, then events until the connection closes.",
+          "properties": {
+            "apps": {
+              "default": null,
+              "description": "Only these apps' entries and events; `null` means every app.",
+              "items": {
+                "$ref": "#/$defs/App"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "environment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Environment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "type": {
+              "const": "events.subscribe",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Remote as it stands: whether it runs, the orchestrator, and the remote and local sessions.",
+          "properties": {
+            "type": {
+              "const": "remote.status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sets remote up on a saved account, or changes the orchestrator's folder, mode, or title. `null`\nkeeps a choice.",
+          "properties": {
+            "account": {
+              "default": null,
+              "description": "The saved `claude-code` account to sign the remote config in to, by name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "after_sign_in": {
+              "default": false,
+              "description": "The client ran the sign-in step, whatever became of it.",
+              "type": "boolean"
+            },
+            "confirm_unreserved": {
+              "default": false,
+              "description": "The person confirmed an account that isn't a reserve account.",
+              "type": "boolean"
+            },
+            "cwd": {
+              "default": null,
+              "description": "The folder the client runs in, which the orchestrator works in the first time.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "folder": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "remote.setup",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Makes local sessions remote, and tells a host how to make its own remote.",
+          "properties": {
+            "host_sessions": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/HostSession"
+              },
+              "type": "array"
+            },
+            "sessions": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionSelector"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "`null` names none of the running sessions, only `host_sessions`."
+            },
+            "type": {
+              "const": "remote.on",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Makes remote sessions local, and tells a host how to make its own local; with `stop`, then stops the\norchestrator.",
+          "properties": {
+            "caller_pid": {
+              "default": null,
+              "description": "The client's own process ID, to tell whether it runs inside the orchestrator.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "host_sessions": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/HostSession"
+              },
+              "type": "array"
+            },
+            "sessions": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionSelector"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "stop": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "const": "remote.off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Starts a new remote session in a folder.",
+          "properties": {
+            "folder": {
+              "type": "string"
+            },
+            "title": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "remote.new",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "folder"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Undoes setup.",
+          "properties": {
+            "caller_pid": {
+              "default": null,
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "remote.remove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The command that shows a background session in a terminal: one named, or the one queued for a\nterminal.",
+          "properties": {
+            "queued": {
+              "default": null,
+              "description": "A terminal key, from the shell hook.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "remote.attach",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops the daemon once it has answered.",
+          "properties": {
+            "type": {
+              "const": "daemon.shutdown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Reset": {
+      "description": "One grant of resets: a Codex credit is a grant of one.",
+      "properties": {
+        "clears": {
+          "description": "The service's names for the windows it clears, such as `five_hour` and `seven_day`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expires_at": {
+          "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "What `accounts.reset` names it by.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ResetKind"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnusableReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it can't be used now."
+        },
+        "usable": {
+          "description": "Whether it can be used now; `null` when the service says so only for the account (Codex).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "label",
+        "clears",
+        "count",
+        "expires_at",
+        "usable",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ResetGroup": {
+      "description": "The resets of one kind.",
+      "properties": {
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ResetKind"
+        },
+        "reasons": {
+          "description": "Why the others can't be used now.",
+          "items": {
+            "$ref": "#/$defs/UnusableReason"
+          },
+          "type": "array"
+        },
+        "usable_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "count",
+        "usable_count",
+        "reasons"
+      ],
+      "type": "object"
+    },
+    "ResetKind": {
+      "description": "What a reset clears, as Claude Code names it.",
+      "oneOf": [
+        {
+          "enum": [
+            "five_hour",
+            "weekly"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "Every window.",
+          "type": "string"
+        },
+        {
+          "const": "fable",
+          "description": "Gives back weekly usage.",
+          "type": "string"
+        }
+      ]
+    },
+    "Resets": {
+      "description": "An account's banked resets, as of the snapshot's time.",
+      "properties": {
+        "count": {
+          "description": "How many the account holds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "Each grant of resets, in the service's order.",
+          "items": {
+            "$ref": "#/$defs/Reset"
+          },
+          "type": "array"
+        },
+        "kinds": {
+          "description": "Each kind held, in the order full, five-hour, weekly, Fable.",
+          "items": {
+            "$ref": "#/$defs/ResetGroup"
+          },
+          "type": "array"
+        },
+        "next_expires_at": {
+          "description": "The earliest end of any reset held.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usable_count": {
+          "description": "How many of them can be used now.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "usable_count",
+        "kinds",
+        "next_expires_at",
+        "items"
+      ],
+      "type": "object"
+    },
+    "RunCommand": {
+      "description": "A program for the client to run with its own environment, without the variables that bypass the\nsaved login, and with `add_env` added.",
+      "properties": {
+        "add_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "program": {
+          "description": "An absolute path, or a bare name to find on the client's own `PATH`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "program",
+        "args",
+        "add_env"
+      ],
+      "type": "object"
+    },
+    "RunningSession": {
+      "description": "A running Claude Code session.",
+      "properties": {
+        "attach": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClaudeCommand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What shows it in a terminal, for a background session."
+        },
+        "connected": {
+          "description": "Whether Remote Control is connected.",
+          "type": "boolean"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job_id": {
+          "description": "Its background job ID, for a background session; `null` for one in its own terminal.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "link": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "name",
+        "cwd",
+        "job_id",
+        "connected",
+        "link",
+        "attach"
+      ],
+      "type": "object"
+    },
+    "Service": {
+      "description": "Who issues an app's accounts. The two Claude apps share theirs.",
+      "oneOf": [
+        {
+          "enum": [
+            "anthropic",
+            "openai"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "Session": {
+      "description": "The session a turn ended in.",
+      "properties": {
+        "cwd": {
+          "default": null,
+          "description": "Shown in messages.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The session's ID; for Codex, the thread's.",
+          "type": "string"
+        },
+        "transcript_path": {
+          "default": null,
+          "description": "Read for its last 200 KB only, for usage-limit notes and Codex's limit markers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "SessionSelector": {
+      "description": "Which running sessions a request names.",
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "all",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "By its Claude Code session name, or else by the start of its ID.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "named",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SettingsView": {
+      "properties": {
+        "auto_swap": {
+          "$ref": "#/$defs/AutoSwapSettings"
+        },
+        "debug": {
+          "$ref": "#/$defs/DebugSettings"
+        }
+      },
+      "required": [
+        "auto_swap",
+        "debug"
+      ],
+      "type": "object"
+    },
+    "SetupProblem": {
+      "description": "Why hotswap doesn't manage an app.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/SetupProblemCode"
+        },
+        "message": {
+          "description": "What `hotswap list` shows.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "SetupProblemCode": {
+      "oneOf": [
+        {
+          "enum": [
+            "not_installed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "environment",
+          "description": "A variable that makes Claude Code bypass the saved login is set.",
+          "type": "string"
+        },
+        {
+          "const": "not_available",
+          "description": "The app isn't made for this OS.",
+          "type": "string"
+        },
+        {
+          "const": "keyring",
+          "description": "Codex keeps its logins in the keyring.",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "The app's setup couldn't be read.",
+          "type": "string"
+        }
+      ]
+    },
+    "SignInStep": {
+      "description": "The client's part of a sign-in.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RunCommand",
+          "description": "Run a program where the person can follow it, and wait for it to exit.",
+          "properties": {
+            "type": {
+              "const": "run",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The daemon reopened the app at its sign-in screen; the person signs in there.",
+          "properties": {
+            "type": {
+              "const": "in_app",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SignedOut": {
+      "properties": {
+        "at": {
+          "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "message": {
+          "description": "What `hotswap list` shows.",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/SignedOutReason"
+        }
+      },
+      "required": [
+        "at",
+        "reason",
+        "message"
+      ],
+      "type": "object"
+    },
+    "SignedOutReason": {
+      "oneOf": [
+        {
+          "const": "rejected",
+          "description": "The service refused the login.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "The login's renewal was refused.",
+          "type": "string"
+        },
+        {
+          "const": "logged_out",
+          "description": "The app logged out of it.",
+          "type": "string"
+        }
+      ]
+    },
+    "SpentReset": {
+      "description": "The reset a spend took.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ResetKind"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "oneOf": [
+        {
+          "enum": [
+            "ready"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "The peak is 80% or more.",
+          "type": "string"
+        },
+        {
+          "const": "out",
+          "description": "A window is full.",
+          "type": "string"
+        }
+      ]
+    },
+    "SwitchTrigger": {
+      "description": "Why an app switched.",
+      "oneOf": [
+        {
+          "enum": [
+            "sign_in",
+            "usage_limit",
+            "early_switch"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "command",
+          "description": "A client asked.",
+          "type": "string"
+        },
+        {
+          "const": "account_back",
+          "description": "The first account came back while sessions waited.",
+          "type": "string"
+        }
+      ]
+    },
+    "TurnEnded": {
+      "description": "A turn of a Claude Code or Codex session ended. The daemon may hold the request for hours, sending\nprogress, before its verdict.",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/App",
+          "description": "`claude-code` or `codex`."
+        },
+        "app_pid": {
+          "default": null,
+          "description": "The app's process that ran the hook, from the hook client only.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "environment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Environment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A session whose environment bypasses the saved login gets `done` at once."
+        },
+        "outcome": {
+          "$ref": "#/$defs/TurnOutcome"
+        },
+        "remote": {
+          "default": false,
+          "description": "The session runs on the remote config. Only the remote account's limit applies to it, which moves the\nsessions on remote back; its `CLAUDE_CONFIG_DIR` doesn't make it bypass anything.",
+          "type": "boolean"
+        },
+        "session": {
+          "$ref": "#/$defs/Session"
+        },
+        "waits": {
+          "default": true,
+          "description": "Whether the client waits for the verdict. Hosts leave it on; the hook client turns it off when its\nanswer can't reach the session, and the daemon then follows up itself.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "app",
+        "session",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "TurnOutcome": {
+      "oneOf": [
+        {
+          "enum": [
+            "completed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "usage_limit",
+          "description": "The turn failed at a usage limit.",
+          "type": "string"
+        }
+      ]
+    },
+    "UnusableReason": {
+      "description": "Why a reset can't be used now.",
+      "oneOf": [
+        {
+          "const": "cooldown",
+          "description": "Another reset was spent moments ago.",
+          "type": "string"
+        },
+        {
+          "const": "blocked_weekly",
+          "description": "The weekly window is full.",
+          "type": "string"
+        },
+        {
+          "const": "needs_limit",
+          "description": "It is held until the account reaches a limit.",
+          "type": "string"
+        },
+        {
+          "const": "not_usable_now",
+          "description": "Any other reason, or none given.",
+          "type": "string"
+        }
+      ]
+    },
+    "Usage": {
+      "description": "An account's usage.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/KnownUsage",
+          "properties": {
+            "type": {
+              "const": "known",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "rate_limited_until": {
+              "description": "Until when the service asked hotswap not to call.",
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "rate_limited_until"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UsageSource": {
+      "description": "Where a reading came from.",
+      "oneOf": [
+        {
+          "const": "fresh",
+          "description": "Read for this request.",
+          "type": "string"
+        },
+        {
+          "const": "recent",
+          "description": "Reused, because it is under 20 seconds old.",
+          "type": "string"
+        },
+        {
+          "const": "stand_in",
+          "description": "The last reading, standing in while the service won't give one.",
+          "type": "string"
+        }
+      ]
+    },
+    "Warning": {
+      "description": "What a switch stopped and couldn't bring back.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/WarningCode"
+        },
+        "message": {
+          "description": "What to do about it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "WarningCode": {
+      "oneOf": [
+        {
+          "const": "reopen_failed",
+          "description": "The app was open and didn't reopen.",
+          "type": "string"
+        },
+        {
+          "const": "restart_daemon_failed",
+          "description": "Codex's background daemon didn't restart.",
+          "type": "string"
+        }
+      ]
+    },
+    "Window": {
+      "description": "One usage-limit period. A window whose reset time has passed shows 0% and no reset time.",
+      "properties": {
+        "out": {
+          "description": "The window is full.",
+          "type": "boolean"
+        },
+        "period": {
+          "$ref": "#/$defs/Period"
+        },
+        "resets_at": {
+          "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "used_percent": {
+          "description": "Can pass 100.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "period",
+        "used_percent",
+        "resets_at",
+        "out"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Every message of the hotswap API. Each travels as a 4-byte little-endian length, then that many bytes of UTF-8 JSON.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ClientMessage"
+    },
+    {
+      "$ref": "#/$defs/DaemonMessage"
+    }
+  ],
+  "title": "hotswap API, version 1"
+}

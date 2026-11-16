@@ -1,0 +1,16 @@
+# A Codex turn ends normally while the active account is at 90% or more: hotswap answers at once, then
+# switches to the account with the most room and restarts Codex's background daemon. No thread continues.
+
+account add openai work
+account add openai personal
+signin codex work
+expect log contains codex: saved work
+signin codex personal
+expect log contains codex: saved personal
+
+usage personal 5h=92
+codex turn-end t1
+expect exit 0
+expect log contains codex: early switch, the active account is near its limit: personal -> work
+expect codex-calls contains app-server daemon restart
+expect list contains ● work

@@ -1,0 +1,17 @@
+# An account holds banked resets: the list shows them by kind, and `reset` spends the full one with the
+# request Claude Code sends, which clears the account's windows.
+
+account add anthropic work
+account add anthropic personal
+signin claude-code work
+expect log contains claude-code: saved work
+signin claude-code personal
+expect log contains claude-code: saved personal
+
+usage work 5h=100 --reset 60
+resets work g1:full g2:session:2:cooldown
+expect list contains ↻ 1 full · 2 5-hour (cooldown)
+
+hotswap reset work
+expect log contains claude-code: spent a banked reset (g1) on work
+expect list contains ↻ 2 5-hour (cooldown)

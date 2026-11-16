@@ -1,0 +1,425 @@
+//! The engine: state, the event loop, and saving.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use hotswap_core::model::{AccountKey, AccountName, App};
+use hotswap_core::output::messages;
+use hotswap_core::refusal::{Refusal, RemoteRefusal};
+use hotswap_core::settings::Settings;
+use hotswap_core::time::shift;
+use hotswap_protocol::request::Request;
+use jiff::{SignedDuration, Timestamp};
+use thiserror::Error;
+use tokio::sync::mpsc;
+
+use crate::accounts::listing::Look;
+use crate::accounts::signin::SignIns;
+use crate::api::{Responder, Subscriptions};
+use crate::login::LoginError;
+use crate::ports::{Clock, LoginSlot, PortError, Ports, SignInHomes, Store, StoreFile, Transcripts, Watcher};
+use crate::remote::Attaches;
+use crate::state::{self, LoadError, State};
+use crate::tasks::{TaskDone, Tasks};
+use crate::timers::{Timer, Timers};
+
+/// Several writes to a login file within this long are handled once.
+const LOGIN_CHANGE_SETTLE: SignedDuration = SignedDuration::from_secs(1);
+
+/// Sends events to the engine's loop. Watchers and connection handlers each hold a clone.
+pub type EventSender = mpsc::UnboundedSender<Event>;
+pub type EventReceiver = mpsc::UnboundedReceiver<Event>;
+
+/// A channel for the engine's loop.
+pub fn channel() -> (EventSender, EventReceiver) {
+    mpsc::unbounded_channel()
+}
+
+/// Something that happened outside the engine.
+#[derive(Debug)]
+pub enum Event {
+    /// A request from a client, with where its messages go.
+    Request { request: Request, responder: Responder },
+    /// A file holding the app's login changed.
+    LoginChanged(App),
+    /// Codex wrote to these files in its rollouts folder.
+    RolloutsWritten(Vec<PathBuf>),
+}
+
+/// Why a request failed inside the engine. It has no `Display`: a refusal's message holds local times,
+/// which only the engine's clock can write, so [`Engine::describe`] writes every error's text.
+#[derive(Debug)]
+pub(crate) enum EngineError {
+    /// Something the user can act on.
+    Refused(Refusal),
+    /// Something went wrong inside hotswap; the log gets the cause, and the client a short message.
+    Failed(Failure),
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum Failure {
+    #[error("couldn't {what}: {source}")]
+    Port {
+        what: &'static str,
+        #[source]
+        source: PortError,
+    },
+    #[error("couldn't {what}: {source}")]
+    Login {
+        what: &'static str,
+        #[source]
+        source: LoginError,
+    },
+    /// Something the state names is gone, such as a saved login missing from the vault.
+    #[error("couldn't {what}: it is missing")]
+    Missing { what: &'static str },
+}
+
+impl Failure {
+    /// What the engine was doing, for the client's message.
+    pub(crate) fn what(&self) -> &'static str {
+        match self {
+            Failure::Port { what, .. } | Failure::Login { what, .. } | Failure::Missing { what } => what,
+        }
+    }
+}
+
+impl From<Refusal> for EngineError {
+    fn from(refusal: Refusal) -> Self {
+        EngineError::Refused(refusal)
+    }
+}
+
+impl From<RemoteRefusal> for EngineError {
+    fn from(refusal: RemoteRefusal) -> Self {
+        EngineError::Refused(refusal.into())
+    }
+}
+
+impl EngineError {
+    pub(crate) fn port(what: &'static str) -> impl FnOnce(PortError) -> Self {
+        move |source| EngineError::Failed(Failure::Port { what, source })
+    }
+
+    pub(crate) fn login(what: &'static str) -> impl FnOnce(LoginError) -> Self {
+        move |source| EngineError::Failed(Failure::Login { what, source })
+    }
+
+    pub(crate) fn missing(what: &'static str) -> Self {
+        EngineError::Failed(Failure::Missing { what })
+    }
+}
+
+/// The daemon's state and the ports it reaches the outside world through. It handles one event at a
+/// time, so nothing else touches the state while a handler awaits a port, and switches never overlap.
+pub struct Engine<P: Ports> {
+    /// Shared with the tasks that run beside the loop.
+    pub(crate) ports: Rc<P>,
+    pub(crate) state: State,
+    pub(crate) settings: Settings,
+    pub(crate) timers: Timers,
+    pub(crate) tasks: Tasks,
+    /// What each file last held on disk, so unchanged state isn't written again.
+    written: BTreeMap<StoreFile, Vec<u8>>,
+    /// The sign-ins under way. They aren't saved, because a restart ends every sign-in.
+    pub(crate) sign_ins: SignIns,
+    /// What the engine last saw of each app, which entries are built from.
+    pub(crate) looks: BTreeMap<App, Look>,
+    /// The clients that follow events.
+    pub(crate) subscriptions: Subscriptions,
+    /// Names this run of the engine, so a client can tell when the daemon restarted.
+    pub(crate) run_id: String,
+    /// Set by a shutdown request; the loop ends once that request is answered.
+    pub(crate) stopping: bool,
+    /// What remote keeps only while the daemon runs.
+    pub(crate) remote: RemoteRun,
+}
+
+/// What remote keeps only while the daemon runs: the attaches queued for terminals, and whether a restart
+/// of the orchestrator is under way.
+#[derive(Debug, Default)]
+pub(crate) struct RemoteRun {
+    pub(crate) attaches: Attaches,
+    pub(crate) restarting: bool,
+}
+
+impl<P: Ports> Engine<P> {
+    /// Loads settings and state through the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a file can't be read, is malformed, or is from a newer hotswap.
+    pub fn load(ports: P) -> Result<Self, LoadError> {
+        let store = ports.store();
+        let read = |file, name| {
+            store
+                .load(file)
+                .map_err(|source| LoadError::Read { file: name, source })
+        };
+        let settings = match read(StoreFile::Settings, "settings.json")? {
+            Some(bytes) => state::decode_settings(&bytes)?,
+            None => Settings::default(),
+        };
+        let saved_state = read(StoreFile::State, "state.json")?;
+        let state = match &saved_state {
+            Some(bytes) => state::decode_state(bytes)?,
+            None => State::default(),
+        };
+        // The start time names the run: one daemon runs per home, and no two start in the same nanosecond.
+        let run_id = format!("{:016x}", ports.clock().now().as_nanosecond().rem_euclid(1 << 64));
+        let mut engine = Self {
+            ports: Rc::new(ports),
+            state,
+            settings,
+            timers: Timers::default(),
+            tasks: Tasks::default(),
+            written: BTreeMap::new(),
+            sign_ins: SignIns::default(),
+            looks: BTreeMap::new(),
+            subscriptions: Subscriptions::default(),
+            run_id,
+            stopping: false,
+            remote: RemoteRun::default(),
+        };
+        // A state.json from an older hotswap differs from what this build would write, so the first save
+        // brings it up to date.
+        if let Some(bytes) = saved_state.or_else(|| state::encode_state(&engine.state).ok()) {
+            engine.written.insert(StoreFile::State, bytes);
+        }
+        if let Ok(bytes) = serde_json::to_vec_pretty(&engine.settings) {
+            engine.written.insert(StoreFile::Settings, bytes);
+        }
+        Ok(engine)
+    }
+
+    /// What the engine remembers now, as it would save it. Read-only: only the engine's handlers change it.
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// The settings the engine loaded, with any change a command made since.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The ID of this run, which changes each time the daemon starts.
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    /// Readies the engine to run: removes the sign-in folders an earlier run left, since a restart ends
+    /// every sign-in, starts watching the login files of the apps whose logins are watched, and Codex's
+    /// rollouts, where a turn that failed at a usage limit leaves its only sign, and picks remote up where
+    /// the last run left it.
+    pub fn start(&mut self, events: &EventSender) {
+        self.start_remote();
+        if let Err(error) = self.ports.sign_in_homes().remove_all() {
+            self.log(&format!(
+                "couldn't remove the sign-in folders left from before: {error}"
+            ));
+        }
+        for app in App::ALL.into_iter().filter(|app| app.login_is_watched()) {
+            let files = self.ports.login_slot(app).watched_files();
+            if let Err(error) = self.ports.watcher().watch(app, &files, events.clone()) {
+                self.log(&format!("{app}: couldn't watch the login files: {error}"));
+            }
+        }
+        let rollouts = self.ports.transcripts().codex_rollouts();
+        if let Err(error) = self.ports.watcher().watch_rollouts(&rollouts, events.clone()) {
+            self.log(&format!("codex: couldn't watch the rollouts: {error}"));
+        }
+    }
+
+    /// Handles events, timers, and the ends of tasks until a shutdown request or until every sender is
+    /// gone. Its steps are public too (`handle`, `next_timer`, `fire_due_timers`, `has_tasks`, and
+    /// `finish_task`), so a caller with a clock of its own can drive the loop one step at a time.
+    pub async fn run(mut self, mut events: EventReceiver) {
+        while !self.stopping {
+            let next_timer = self.next_timer();
+            tokio::select! {
+                biased;
+                event = events.recv() => match event {
+                    Some(event) => self.handle(event).await,
+                    None => break,
+                },
+                done = self.tasks.next() => self.task_done(done).await,
+                () = sleep_until(self.ports.clock(), next_timer) => self.fire_due_timers().await,
+            }
+        }
+    }
+
+    /// Handles one event, then saves what changed and tells the subscribers.
+    pub async fn handle(&mut self, event: Event) {
+        self.state.expire(self.now());
+        match event {
+            Event::Request { request, responder } => self.request(request, responder).await,
+            Event::LoginChanged(app) => self.login_changed(app),
+            Event::RolloutsWritten(files) => self.codex_rollouts_written(&files).await,
+        }
+        self.end_step();
+    }
+
+    /// When the next timer is due.
+    pub fn next_timer(&self) -> Option<Timestamp> {
+        self.timers.next_at()
+    }
+
+    /// Runs every timer that is due, then saves what changed and tells the subscribers.
+    pub async fn fire_due_timers(&mut self) {
+        self.state.expire(self.now());
+        while let Some(timer) = self.timers.pop_due(self.ports.clock().now()) {
+            match timer {
+                Timer::LoginChanged(app) => self.capture_change(app).await,
+                Timer::ConfirmSignIn {
+                    app,
+                    tries_left,
+                    responder,
+                } => self.confirm_sign_in(app, tries_left, responder).await,
+                Timer::SignInExpires { sign_in } => self.sign_in_expired(&sign_in),
+                Timer::Wake(wake) => self.deliver_wake(wake),
+                Timer::WaitEnd { session, waiter, hit } => self.end_wait(session, waiter, hit).await,
+                Timer::ContinueThread { thread } => self.continue_thread(thread).await,
+                // Publishing at the end of the step sends what changed.
+                Timer::EntriesChange => {}
+                Timer::OrchestratorCheck => self.check_orchestrator().await,
+                Timer::ClaudeProcessesCheck => self.check_claude_processes().await,
+                Timer::RefreshMirror => self.refresh_mirror().await,
+                Timer::AttachEnds { key, at } => self.attach_ended(&key, at),
+            }
+        }
+        self.end_step();
+    }
+
+    /// Whether a task runs beside the loop.
+    pub fn has_tasks(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
+    /// Waits for the next task to end, handles what it found, then saves what changed and tells the
+    /// subscribers.
+    pub async fn finish_task(&mut self) {
+        let done = self.tasks.next().await;
+        self.task_done(done).await;
+    }
+
+    async fn task_done(&mut self, done: TaskDone) {
+        self.state.expire(self.now());
+        match done {
+            TaskDone::Moves(moved) => self.moves_done(*moved).await,
+            TaskDone::Restarted(restarted) => self.orchestrator_restarted(*restarted).await,
+            TaskDone::Removed(removed) => self.removed(*removed).await,
+        }
+        self.end_step();
+    }
+
+    /// Ends the loop once the request at hand is answered. No sign-in outlives the daemon, so each ends now,
+    /// and its folder goes now rather than at the next start. Each subscriber hears that the daemon stops.
+    pub(crate) fn stop(&mut self) {
+        self.stopping = true;
+        self.end_sign_ins();
+        self.end_subscriptions();
+    }
+
+    /// Saves what the step changed, then sends the subscribers its events.
+    fn end_step(&mut self) {
+        self.persist();
+        self.publish();
+    }
+
+    /// Waits for a burst of writes to settle before reading the login, so it is read once.
+    fn login_changed(&mut self, app: App) {
+        if !self
+            .timers
+            .any(|timer| matches!(timer, Timer::LoginChanged(pending) if *pending == app))
+        {
+            let at = shift(self.ports.clock().now(), LOGIN_CHANGE_SETTLE);
+            self.timers.add(at, Timer::LoginChanged(app));
+        }
+    }
+
+    pub(crate) fn now(&self) -> Timestamp {
+        self.ports.clock().now()
+    }
+
+    pub(crate) fn name(&self, app: App, key: &AccountKey) -> Option<AccountName> {
+        self.state
+            .account(app.service(), key)
+            .map(|saved| saved.account.name.clone())
+    }
+
+    /// The account's name for the log, or its key when it has none yet.
+    pub(crate) fn label(&self, app: App, key: &AccountKey) -> String {
+        self.name(app, key)
+            .map_or_else(|| key.to_string(), |name| name.to_string())
+    }
+
+    /// What went wrong, for the log.
+    pub(crate) fn describe(&self, error: &EngineError) -> String {
+        match error {
+            EngineError::Refused(refusal) => self.refusal_message(refusal),
+            EngineError::Failed(failure) => failure.to_string(),
+        }
+    }
+
+    pub(crate) fn refusal_message(&self, refusal: &Refusal) -> String {
+        messages::refusal(refusal, self.now(), &self.ports.clock().time_zone())
+    }
+
+    /// Drops expired records and writes the files whose contents changed. Records are dropped before each
+    /// event too, so none counts past its time even when nothing happened for a while.
+    fn persist(&mut self) {
+        self.state.expire(self.ports.clock().now());
+        self.write(StoreFile::State, state::encode_state(&self.state));
+        self.write(StoreFile::Settings, serde_json::to_vec_pretty(&self.settings));
+    }
+
+    fn write(&mut self, file: StoreFile, contents: serde_json::Result<Vec<u8>>) {
+        let contents = match contents {
+            Ok(contents) => contents,
+            Err(error) => return self.log(&format!("couldn't encode {file:?}: {error}")),
+        };
+        if self.written.get(&file) == Some(&contents) {
+            return;
+        }
+        match self.ports.store().save(file, &contents) {
+            Ok(()) => {
+                self.written.insert(file, contents);
+            }
+            Err(error) => self.log(&format!("couldn't save {file:?}: {error}")),
+        }
+    }
+
+    /// Writes a line to the log.
+    pub(crate) fn log(&self, message: &str) {
+        self.write_log("", message);
+    }
+
+    /// Writes a line to the log when detailed logging is on. The message is built only then.
+    pub(crate) fn debug(&self, message: impl FnOnce() -> String) {
+        if self.settings.debug.log {
+            self.write_log("debug ", &message());
+        }
+    }
+
+    fn write_log(&self, tag: &str, message: &str) {
+        // A log that can't be written has nowhere to report it, and no decision depends on the log.
+        let _ = self
+            .ports
+            .store()
+            .append_log(&log_line(self.ports.clock(), &format!("{tag}{message}")));
+    }
+}
+
+/// A line for `hotswap.log`: the local time, then the message.
+pub fn log_line(clock: &impl Clock, message: &str) -> String {
+    let stamp = clock.now().to_zoned(clock.time_zone()).strftime("%Y-%m-%d %H:%M:%S");
+    format!("{stamp} {message}")
+}
+
+async fn sleep_until(clock: &impl Clock, at: Option<Timestamp>) {
+    match at {
+        Some(at) => clock.sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}

@@ -1,0 +1,22 @@
+# A Codex turn fails at a usage limit while the active account is out. Codex runs no hook for it, so only
+# the limit in the thread's rollout tells hotswap: the daemon sees the rollout written, switches, restarts
+# Codex's background daemon, and about ten seconds later has it continue the thread.
+
+account add openai work
+account add openai personal
+signin codex work
+expect log contains codex: saved work
+signin codex personal
+expect log contains codex: saved personal
+
+codex turn-end 0199a213-81c0-7800-8aa1-bbab2a035a53
+expect exit 0
+expect log contains codex: early check: personal has room
+usage personal 5h=100 --reset 60
+codex limit 0199a213-81c0-7800-8aa1-bbab2a035a53
+expect log contains codex: thread 0199a213-81c0-7800-8aa1-bbab2a035a53 stopped at a usage limit without a turn end
+expect log contains codex: limit hit, the active account is out: personal -> work
+expect codex-calls contains app-server daemon restart
+expect codex-calls contains queue --thread 0199a213-81c0-7800-8aa1-bbab2a035a53
+expect log contains codex: continued thread 0199a213-81c0-7800-8aa1-bbab2a035a53 on work
+expect list contains ● work

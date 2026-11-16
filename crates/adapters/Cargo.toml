@@ -1,0 +1,47 @@
+[package]
+name = "hotswap-adapters"
+description = "The real implementations of the engine's ports: the OS, the apps' login files, and the services."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes.workspace = true
+base64.workspace = true
+cbc.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hotswap-core.workspace = true
+hotswap-engine.workspace = true
+# The system time zone, read from the OS's time zone database; Windows has none, so it is bundled there.
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+# Each OS's own store: the Keychain, Credential Manager, or the Secret Service through a pure-Rust D-Bus
+# client with pure-Rust session encryption, so Linux needs neither libdbus nor OpenSSL.
+keyring.workspace = true
+notify.workspace = true
+pbkdf2.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+# Rewriting an app's JSON file keeps its keys in the order the app wrote them.
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha1.workspace = true
+sha2.workspace = true
+sysinfo.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+toml.workspace = true
+ureq.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The daemon's named pipe.
+tokio = { workspace = true, features = ["net"] }
+windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tiny_http.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+[lints]
+workspace = true

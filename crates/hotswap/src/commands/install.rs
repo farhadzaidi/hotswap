@@ -1,0 +1,239 @@
+//! `install` and `uninstall`. They run in the command's process, because they set up and take down the
+//! daemon itself: the hooks that reach it, and the background service that runs it.
+
+use std::path::Path;
+
+use hotswap_adapters::service::{BackgroundService, ServiceSpec};
+use hotswap_adapters::{Env, PasswordStore, read_app_json, write_app_json};
+use hotswap_core::output::install::{self as text, DaemonStop, Installed, Uninstalled};
+use hotswap_core::setup::hook_files::{self, Platform, Program, ShapeError};
+use hotswap_engine::ports::PortError;
+use hotswap_engine::state::LoadError;
+use hotswap_protocol::reply::Outcome;
+use hotswap_protocol::request::Request;
+use hotswap_protocol::settings::AutoSwapSetting;
+use thiserror::Error;
+
+use crate::cli::InstallOptions;
+use crate::client::{Client, ClientError};
+use crate::local::{self, InstallPathError, codex_hook_approved, hook_files, on_path, program, remote_hook_file};
+
+#[derive(Debug, Error)]
+pub enum InstallError {
+    #[error(transparent)]
+    Client(#[from] ClientError),
+    #[error("{file}: {source}")]
+    HookFile {
+        file: String,
+        #[source]
+        source: HookFileError,
+    },
+    #[error(transparent)]
+    InstallPath(#[from] InstallPathError),
+    #[error("couldn't set up the background service: {0}")]
+    Service(#[source] PortError),
+    #[error("couldn't delete hotswap's files: {0}")]
+    Purge(#[source] PortError),
+    #[error("couldn't read settings.json to find the vault key, so nothing was deleted: {0}")]
+    Settings(#[source] LoadError),
+    #[error("the daemon answered something unexpected")]
+    Unexpected,
+}
+
+#[derive(Debug, Error)]
+pub enum HookFileError {
+    #[error(transparent)]
+    Io(#[from] PortError),
+    #[error(transparent)]
+    Shape(#[from] ShapeError),
+}
+
+/// Writes the hooks, (re)starts the daemon through the service, applies `--no-auto`, saves each app's
+/// active login, and returns what to print, ending with the one-time steps left.
+///
+/// # Errors
+///
+/// Returns an error when a hook file can't be updated, the service can't be set up, or the daemon can't
+/// be reached.
+pub fn install(
+    env: &Env,
+    client: &Client,
+    service: &impl BackgroundService,
+    options: InstallOptions,
+) -> Result<Vec<String>, InstallError> {
+    let program = program(env)?;
+    let files = hook_files(env);
+    for file in &files {
+        edit_hooks(&file.path, |root| {
+            hook_files::install(root, file.app, Program::new(&program, Platform::CURRENT))
+        })?;
+    }
+
+    // A running daemon may be an older build; the next request starts the new one. One of another
+    // version can't be asked, but the service manager stops it below.
+    match client.shut_down() {
+        Ok(_) | Err(ClientError::OtherVersion | ClientError::Lacks(_)) => {}
+        Err(error) => return Err(error.into()),
+    }
+    if !options.no_service {
+        service
+            .install(&ServiceSpec::new(env.install_path(), env))
+            .map_err(InstallError::Service)?;
+    }
+
+    if options.no_auto {
+        client.call(&Request::SettingsSetAutoSwap {
+            app: None,
+            value: AutoSwapSetting::Off,
+        })?;
+    }
+    // Listing saves each app's active login; no usage is read.
+    let listed = client.call(&Request::AccountsList {
+        apps: None,
+        refresh: false,
+        environment: Some(local::environment()),
+    })?;
+    let Outcome::Accounts { accounts } = listed.outcome else {
+        return Err(InstallError::Unexpected);
+    };
+
+    let folder = env.install_path().parent().map(Path::to_path_buf).unwrap_or_default();
+    Ok(text::installed(&Installed {
+        hook_files: files.iter().map(|file| env.tilde(&file.path)).collect(),
+        service: !options.no_service,
+        auto_swap_off: options.no_auto,
+        apps: &accounts.apps,
+        missing_from_path: (!on_path(&folder)).then(|| env.tilde(&folder)),
+        codex_hook_approved: codex_hook_approved(env),
+    }))
+}
+
+/// Removes the hooks and the service and stops the daemon. With `purge`, also deletes the saved logins,
+/// the vault key, and hotswap's folders; the apps keep the logins they use now.
+///
+/// # Errors
+///
+/// Returns an error when a hook file can't be updated, the service can't be removed, or the daemon can't
+/// be stopped before a purge.
+pub fn uninstall(
+    env: &Env,
+    client: &Client,
+    service: &impl BackgroundService,
+    purge: bool,
+) -> Result<Vec<String>, InstallError> {
+    let mut changed = Vec::new();
+    let remote_settings = remote_hook_file(env);
+    let files = hook_files(env).map(|file| file.path);
+    for path in files.iter().chain([&remote_settings]) {
+        // The remote config exists only once remote was set up.
+        if (path != &remote_settings || path.exists()) && edit_hooks(path, hook_files::remove)? {
+            changed.push(env.tilde(path));
+        }
+    }
+    let service_removed = remove_service(service)?;
+    let daemon = match client.shut_down() {
+        Ok(true) => DaemonStop::Stopped,
+        Ok(false) => DaemonStop::NotRunning,
+        Err(ClientError::OtherVersion | ClientError::Lacks(_)) if !purge => DaemonStop::OtherVersion,
+        // The daemon owns the files a purge deletes, so it must be gone first.
+        Err(error) => return Err(error.into()),
+    };
+    if purge {
+        let settings = local::settings(env).map_err(InstallError::Settings)?;
+        env.folders
+            .purge(&PasswordStore::new(&env.folders, settings.debug.file_stores))
+            .map_err(InstallError::Purge)?;
+    }
+    Ok(text::uninstalled(&Uninstalled {
+        hooks_removed_from: changed,
+        service_removed,
+        daemon,
+        purged: purge,
+    }))
+}
+
+/// Removes the background service when it is installed, and only then, so nothing asks the service
+/// manager about a service that was never there. Returns whether there was one.
+fn remove_service(service: &impl BackgroundService) -> Result<bool, InstallError> {
+    if !service.is_installed() {
+        return Ok(false);
+    }
+    service.uninstall().map_err(InstallError::Service)?;
+    Ok(true)
+}
+
+/// Applies `edit` to the hook file's JSON, a missing file reading as empty, and writes it back when the
+/// edit changed it. Returns whether it did.
+fn edit_hooks(
+    path: &Path,
+    edit: impl FnOnce(&mut hotswap_adapters::Object) -> Result<bool, ShapeError>,
+) -> Result<bool, InstallError> {
+    let error = |source: HookFileError| InstallError::HookFile {
+        file: path.display().to_string(),
+        source,
+    };
+    let mut root = read_app_json(path).map_err(|e| error(e.into()))?.unwrap_or_default();
+    let changed = edit(&mut root).map_err(|e| error(e.into()))?;
+    if changed {
+        write_app_json(path, &root).map_err(|e| error(e.into()))?;
+    }
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use hotswap_core::setup::ServiceState;
+
+    use super::*;
+
+    /// A service manager that only counts removals.
+    struct Fake {
+        installed: bool,
+        removed: Cell<u32>,
+    }
+
+    impl BackgroundService for Fake {
+        fn is_installed(&self) -> bool {
+            self.installed
+        }
+
+        fn status(&self) -> ServiceState {
+            ServiceState::NotInstalled
+        }
+
+        fn install(&self, _spec: &ServiceSpec) -> Result<(), PortError> {
+            Ok(())
+        }
+
+        fn uninstall(&self) -> Result<(), PortError> {
+            self.removed.set(self.removed.get() + 1);
+            Ok(())
+        }
+
+        fn start(&self) -> Result<(), PortError> {
+            Ok(())
+        }
+
+        fn restart(&self) -> Result<(), PortError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_service_manager_is_asked_to_remove_only_an_installed_service() {
+        let absent = Fake {
+            installed: false,
+            removed: Cell::new(0),
+        };
+        assert!(!remove_service(&absent).unwrap());
+        assert_eq!(absent.removed.get(), 0);
+        let present = Fake {
+            installed: true,
+            removed: Cell::new(0),
+        };
+        assert!(remove_service(&present).unwrap());
+        assert_eq!(present.removed.get(), 1);
+    }
+}

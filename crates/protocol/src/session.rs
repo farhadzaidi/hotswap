@@ -1,0 +1,114 @@
+//! A session's turn end, and the verdict's reasons. The verdict itself is a result: `continue` or `done`.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::accounts::App;
+use crate::request::Environment;
+
+/// A turn of a Claude Code or Codex session ended. The daemon may hold the request for hours, sending
+/// progress, before its verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnEnded {
+    /// `claude-code` or `codex`.
+    pub app: App,
+    pub session: Session,
+    pub outcome: TurnOutcome,
+    /// Whether the client waits for the verdict. Hosts leave it on; the hook client turns it off when its
+    /// answer can't reach the session, and the daemon then follows up itself.
+    #[serde(default = "waits_by_default")]
+    pub waits: bool,
+    /// The app's process that ran the hook, from the hook client only.
+    #[serde(default)]
+    pub app_pid: Option<u32>,
+    /// A session whose environment bypasses the saved login gets `done` at once.
+    #[serde(default)]
+    pub environment: Option<Environment>,
+    /// The session runs on the remote config. Only the remote account's limit applies to it, which moves the
+    /// sessions on remote back; its `CLAUDE_CONFIG_DIR` doesn't make it bypass anything.
+    #[serde(default)]
+    pub remote: bool,
+}
+
+const fn waits_by_default() -> bool {
+    true
+}
+
+/// The session a turn ended in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Session {
+    /// The session's ID; for Codex, the thread's.
+    pub id: String,
+    /// Read for its last 200 KB only, for usage-limit notes and Codex's limit markers.
+    #[serde(default)]
+    pub transcript_path: Option<String>,
+    /// Shown in messages.
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOutcome {
+    Completed,
+    /// The turn failed at a usage limit.
+    UsageLimit,
+}
+
+/// Why a session has nothing to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DoneReason {
+    /// The turn ended normally, or a Codex thread isn't due a continuation.
+    NothingToDo,
+    AutoSwapOff,
+    /// Fewer than two saved logins.
+    TooFewAccounts,
+    /// No other account has room, and none comes back soon enough to wait for.
+    NoAccountWithRoom,
+    /// A wait ended and no account is back.
+    NoAccountBack,
+    /// hotswap can't identify the active login, so switching would lose it.
+    CannotSwitchSafely,
+    /// The switch failed; the log says why.
+    SwitchFailed,
+    /// The session was woken in the last 30 seconds.
+    WokenRecently,
+    AccountUnknown,
+    /// The session's environment bypasses the saved login.
+    SetupProblem,
+    /// `waits` was off; the daemon follows up itself.
+    HandedOff,
+    /// The remote account reached its usage limit: move the session back to the rotation.
+    RemoteLimit,
+    /// A reason from a newer daemon that this build doesn't know.
+    #[serde(other)]
+    #[schemars(skip)]
+    Other,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_turn_end_waits_unless_told_otherwise() {
+        let turn: TurnEnded = serde_json::from_value(json!({
+            "app": "codex",
+            "session": {"id": "t1"},
+            "outcome": "completed",
+        }))
+        .unwrap();
+        assert!(turn.waits);
+        assert_eq!(turn.session.transcript_path, None);
+        assert_eq!(turn.environment, None);
+    }
+
+    #[test]
+    fn an_unknown_turn_outcome_is_refused() {
+        let turn = json!({"app": "codex", "session": {"id": "t1"}, "outcome": "crashed"});
+        assert!(serde_json::from_value::<TurnEnded>(turn).is_err());
+    }
+}

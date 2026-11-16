@@ -1,0 +1,193 @@
+//! Switching an app to another login: stop what holds the login in memory, save the outgoing login,
+//! write the target, record the switch, and bring back what was stopped.
+
+use hotswap_core::login::SaveReason;
+use hotswap_core::model::{AccountKey, App, SignedOutReason};
+use hotswap_core::output::messages;
+use hotswap_core::refusal::Refusal;
+use hotswap_core::switching::Restore;
+use jiff::SignedDuration;
+
+use crate::accounts::capture::{Active, Saved};
+use crate::accounts::listing::Seen;
+use crate::accounts::usage::{RenewFailure, renew_if_expired};
+use crate::engine::{Engine, EngineError};
+use crate::login::Login;
+use crate::notice::{Notice, Trigger};
+use crate::ports::{AppControl, LoginSlot, Ports};
+use crate::state::Switch;
+
+/// How long an app gets to quit before the switch fails.
+const QUIT_WAIT: SignedDuration = SignedDuration::from_secs(20);
+
+/// The login a switch installs.
+pub(crate) enum Target {
+    /// An account's saved login.
+    Saved(AccountKey),
+    /// A login just signed in to outside the app, saved once it is installed.
+    New(Login),
+}
+
+/// What a switch did.
+pub(crate) struct Switched {
+    /// The account switched from, when hotswap knew it.
+    pub(crate) from: Option<AccountKey>,
+    pub(crate) key: AccountKey,
+    /// How a new login was saved; `None` for a saved one.
+    pub(super) saved: Option<Saved>,
+    /// What the switch stopped and couldn't bring back.
+    pub(crate) warnings: Vec<Restore>,
+}
+
+impl<P: Ports> Engine<P> {
+    /// Switches `app` to `target`. `trigger` says why to subscribers, and `why` says it in the log. Whatever
+    /// the switch stopped is brought back even when a step fails.
+    pub(crate) async fn switch(
+        &mut self,
+        app: App,
+        target: Target,
+        trigger: Trigger,
+        why: &str,
+    ) -> Result<Switched, EngineError> {
+        let (login, key) = match target {
+            Target::Saved(key) => (self.prepare(app, &key).await?, Some(key)),
+            Target::New(login) => (login, None),
+        };
+        let was_open = self.is_open(app).await;
+        let result = self.switch_steps(app, login, key, was_open, why).await;
+        let warnings = self.restore(app, was_open).await;
+        let (from, key, saved) = result?;
+        self.notify(Notice::Switched {
+            app,
+            from: from.clone(),
+            to: key.clone(),
+            trigger,
+        });
+        Ok(Switched {
+            from,
+            key,
+            saved,
+            warnings,
+        })
+    }
+
+    /// The switch's steps; returns the outgoing account, the account switched to, and how a new login was
+    /// saved.
+    async fn switch_steps(
+        &mut self,
+        app: App,
+        login: Login,
+        key: Option<AccountKey>,
+        was_open: bool,
+        why: &str,
+    ) -> Result<(Option<AccountKey>, AccountKey, Option<Saved>), EngineError> {
+        if was_open && !self.quit(app).await? {
+            return Err(Refusal::AppDidNotQuit { app }.into());
+        }
+        // The app writes its login back as it quits, so the outgoing login is read only now.
+        let outgoing = self.save_active(app, SaveReason::Outgoing).await?;
+        self.ports
+            .login_slot(app)
+            .write_active(login.parts())
+            .await
+            .map_err(EngineError::port("write the login"))?;
+        let (key, saved) = match key {
+            Some(key) => (key, None),
+            None => match self.save_login(login, SaveReason::SignIn).await? {
+                Active::Known(known) => (known.key, Some(known.saved)),
+                Active::None | Active::Unknown(_) => return Err(Refusal::AccountUnconfirmed { app }.into()),
+            },
+        };
+        let at = self.now();
+        let state = self.state.app_mut(app);
+        state.last_switch = Some(Switch { at, to: key.clone() });
+        state.last_active = Some(key.clone());
+        self.saw_active(app, Seen::Saved(key.clone()));
+        let from = outgoing
+            .key()
+            .map_or_else(|| String::from("an unsaved login"), |from| self.label(app, from));
+        let to = self.label(app, &key);
+        self.log(&format!("{app}: {why}: {from} -> {to}"));
+        Ok((outgoing.key().cloned(), key, saved))
+    }
+
+    /// The target's saved login, renewed first if it has expired.
+    async fn prepare(&mut self, app: App, key: &AccountKey) -> Result<Login, EngineError> {
+        let login = self
+            .load_saved(app, key)
+            .await?
+            .ok_or_else(|| EngineError::missing("find the saved login"))?;
+        match renew_if_expired(&*self.ports, key, &login).await {
+            Ok(renewed) => Ok(renewed.unwrap_or(login)),
+            Err(RenewFailure::Expired) => {
+                self.mark_signed_out(app, key, SignedOutReason::Expired);
+                Err(self.signed_out_refusal(app, key))
+            }
+            // A passing failure leaves the refresh token working, and the app renews the login itself.
+            Err(RenewFailure::Failed(reason)) => {
+                self.log(&format!("{app}: {reason}; switching to it anyway"));
+                Ok(login)
+            }
+        }
+    }
+
+    /// The refusal to switch to a signed-out login, with the reason and the account's email.
+    pub(crate) fn signed_out_refusal(&self, app: App, key: &AccountKey) -> EngineError {
+        let Some(saved) = self.state.account(app.service(), key) else {
+            return EngineError::missing("find the account");
+        };
+        let reason = self
+            .state
+            .login(app, key)
+            .and_then(|login| login.meta.signed_out.as_ref())
+            .map_or(SignedOutReason::Rejected, |mark| mark.reason);
+        Refusal::SignedOut {
+            app,
+            name: saved.account.name.clone(),
+            reason,
+            email: saved.account.email.clone(),
+        }
+        .into()
+    }
+
+    pub(super) async fn is_open(&self, app: App) -> bool {
+        let Some(control) = self.ports.app_control(app) else {
+            return false;
+        };
+        control.is_running().await.unwrap_or_else(|error| {
+            self.log(&format!("{app}: couldn't tell whether the app runs: {error}"));
+            false
+        })
+    }
+
+    pub(super) async fn quit(&self, app: App) -> Result<bool, EngineError> {
+        match self.ports.app_control(app) {
+            Some(control) => control.quit(QUIT_WAIT).await.map_err(EngineError::port("quit the app")),
+            None => Ok(true),
+        }
+    }
+
+    /// Brings back what a switch stopped: restarts Codex's background daemon, which reads the login only
+    /// when it starts, and reopens an app that was open.
+    pub(super) async fn restore(&self, app: App, was_open: bool) -> Vec<Restore> {
+        let Some(control) = self.ports.app_control(app) else {
+            return Vec::new();
+        };
+        let mut failed = Vec::new();
+        if app == App::Codex
+            && let Err(error) = control.restart_daemon().await
+        {
+            failed.push((Restore::RestartDaemon, error));
+        }
+        if was_open && let Err(error) = control.open().await {
+            failed.push((Restore::Reopen, error));
+        }
+        failed
+            .into_iter()
+            .map(|(restore, error)| {
+                self.log(&format!("{} ({error})", messages::restore_failed(app, restore)));
+                restore
+            })
+            .collect()
+    }
+}

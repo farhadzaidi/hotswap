@@ -1,0 +1,23 @@
+# The Claude desktop app signs in to two accounts, and a list saves each. A switch puts back the other
+# account's oauth: entries exactly as the app wrote them, and its cookies. Signing in through hotswap
+# saves the current login, then leaves the app with no login.
+
+account add anthropic work
+account add anthropic personal
+signin claude-desktop work
+expect list contains work (desktop)
+signin claude-desktop personal
+expect list contains personal (desktop)
+expect desktop personal
+
+hotswap claude-desktop use work
+expect log contains claude-desktop: use: personal -> work
+expect desktop work
+hotswap claude-desktop use personal
+expect desktop personal
+
+hotswap claude-desktop login
+expect desktop none
+expect list contains desktop: not logged in
+hotswap claude-desktop use work
+expect desktop work

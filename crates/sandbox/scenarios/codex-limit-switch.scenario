@@ -1,0 +1,19 @@
+# A Codex turn ends at a usage limit while the active account is out. The hook answers at once, hotswap
+# switches, restarts Codex's background daemon, and about ten seconds later has it continue the thread.
+
+account add openai work
+account add openai personal
+signin codex work
+expect log contains codex: saved work
+signin codex personal
+expect log contains codex: saved personal
+
+usage personal 5h=100 --reset 60
+codex turn-end t1 --limit
+expect exit 0
+expect log contains codex: limit hit, the active account is out: personal -> work
+expect codex-calls contains app-server daemon restart
+expect codex-calls contains queue --thread t1 --message [hotswap] A usage limit may have interrupted your last turn. Your current account, work, has usage available.
+expect codex-calls contains --resume
+expect log contains codex: continued thread t1 on work
+expect list contains ● work

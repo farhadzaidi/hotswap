@@ -1,0 +1,23 @@
+# A headless session that an interactive one started fails at a usage limit. Its hook returns at once,
+# hotswap switches, and the session that started it is told at its next turn end.
+
+account add anthropic work
+account add anthropic personal
+signin claude-code work
+expect log contains claude-code: saved work
+signin claude-code personal
+expect log contains claude-code: saved personal
+
+session start parent
+session start child --headless --starter parent
+usage personal 5h=100 --reset 60
+session fail child
+expect exit 0
+expect log contains personal -> work
+expect log contains left wakes for headless session child and for session parent
+
+session turn-end parent
+expect exit 2
+expect wake contains A headless Claude session you started stopped at a usage limit: child
+expect wake contains Your current account, work, has usage available
+session end child

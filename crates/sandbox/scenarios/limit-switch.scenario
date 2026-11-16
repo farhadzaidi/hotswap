@@ -1,0 +1,16 @@
+# A Claude Code turn fails at a usage limit while the active account is out: hotswap switches to the
+# other account and, once the settle time has passed, wakes the session.
+
+account add anthropic work
+account add anthropic personal
+signin claude-code work
+expect log contains claude-code: saved work
+signin claude-code personal
+expect log contains claude-code: saved personal
+
+usage personal 5h=100 --reset 60
+session fail s1
+expect exit 2
+expect wake contains Your current account, work, has usage available
+expect log contains limit hit, the active account is out (5h 100%, 7d 0%): personal -> work
+expect list contains ● work (code)

@@ -1,0 +1,337 @@
+//! Where hotswap and the apps keep their files, read from the process environment once. Tests build an
+//! [`Env`] of their own instead, so nothing they run reads or changes the real home folder.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use hotswap_core::remote::setup::CONFIG_FOLDER;
+use hotswap_engine::ports::{PortError, SignInHomes};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::apps::codex::sign_in::CodexSignInHomes;
+use crate::storage::password_store::PasswordStore;
+use crate::storage::store::FileStore;
+use crate::storage::vault::FileVault;
+use crate::{files, io_error};
+
+/// What the adapters take from the environment.
+#[derive(Debug, Clone)]
+pub struct Env {
+    /// The user's home folder, under which the apps keep their files.
+    pub home: PathBuf,
+    /// The login name, which names Claude Code's Keychain item, and on Windows the daemon's pipe and
+    /// logon task.
+    pub user: Option<String>,
+    /// Codex's folder: `CODEX_HOME`, else `~/.codex`.
+    pub codex_home: PathBuf,
+    pub folders: Folders,
+    /// `PATH`, which the background service carries so the daemon finds the same `codex` the user does.
+    pub path: Option<OsString>,
+}
+
+/// hotswap's own folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folders {
+    /// Where `settings.json` lives.
+    pub(crate) config: PathBuf,
+    /// Where `state.json`, the vault, and the log live.
+    pub data: PathBuf,
+    /// `HOTSWAP_HOME`, when it moved both folders there.
+    pub moved_to: Option<PathBuf>,
+}
+
+#[derive(Debug, Error)]
+pub enum EnvError {
+    #[error("couldn't find the home folder")]
+    NoHome,
+}
+
+impl Env {
+    /// The environment of this process.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the home folder can't be found.
+    pub fn from_process() -> Result<Self, EnvError> {
+        let home = std::env::home_dir().ok_or(EnvError::NoHome)?;
+        let folders = match var("HOTSWAP_HOME") {
+            Some(dir) => Folders::moved_to(PathBuf::from(dir)),
+            None => Folders::defaults(&home),
+        };
+        Ok(Self {
+            user: var(if cfg!(windows) { "USERNAME" } else { "USER" }).and_then(|user| user.into_string().ok()),
+            codex_home: var("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from),
+            folders,
+            path: var("PATH"),
+            home,
+        })
+    }
+}
+
+/// The daemon's lock in the state folder, held while it runs.
+pub const LOCK_FILE: &str = "hotswap.lock";
+/// The daemon's socket.
+pub const SOCKET_FILE: &str = "hotswap.sock";
+
+impl Env {
+    /// Where `install` puts the binary, which the hooks and the service run. It is the same for every
+    /// build, so the hook commands never change.
+    pub fn install_path(&self) -> PathBuf {
+        #[cfg(windows)]
+        return local_app_data(&self.home)
+            .join("Programs")
+            .join("hotswap")
+            .join("hotswap.exe");
+        #[cfg(not(windows))]
+        self.home.join(".local/bin/hotswap")
+    }
+
+    /// Claude Code's own folder, `~/.claude`.
+    pub fn claude_dir(&self) -> PathBuf {
+        self.home.join(".claude")
+    }
+
+    /// Claude Code's `~/.claude.json`, beside its folder.
+    pub fn claude_json(&self) -> PathBuf {
+        self.home.join(".claude.json")
+    }
+
+    /// Claude Code's `settings.json`, which holds its hooks.
+    pub fn claude_settings(&self) -> PathBuf {
+        self.claude_dir().join("settings.json")
+    }
+
+    /// Codex's `hooks.json`.
+    pub fn codex_hooks(&self) -> PathBuf {
+        self.codex_home.join("hooks.json")
+    }
+
+    /// The path with the home folder shown as `~`.
+    pub fn tilde(&self, path: &Path) -> String {
+        match path.strip_prefix(&self.home) {
+            Ok(rest) => Path::new("~").join(rest).display().to_string(),
+            Err(_) => path.display().to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Env {
+    /// An environment under `home`, with hotswap's folders moved to `home/hs`.
+    pub(crate) fn under(home: &Path) -> Self {
+        Self {
+            home: home.to_owned(),
+            user: None,
+            codex_home: home.join(".codex"),
+            folders: Folders::moved_to(home.join("hs")),
+            path: None,
+        }
+    }
+}
+
+/// `%LOCALAPPDATA%`, else its usual place under the home folder.
+#[cfg(windows)]
+fn local_app_data(home: &Path) -> PathBuf {
+    var("LOCALAPPDATA").map_or_else(|| home.join("AppData").join("Local"), PathBuf::from)
+}
+
+impl Folders {
+    /// Both folders in `dir`, as `HOTSWAP_HOME` puts them.
+    pub fn moved_to(dir: PathBuf) -> Self {
+        Self {
+            config: dir.clone(),
+            data: dir.clone(),
+            moved_to: Some(dir),
+        }
+    }
+
+    /// The OS's usual folders under `home`.
+    pub fn defaults(home: &Path) -> Self {
+        #[cfg(target_os = "macos")]
+        let (config, data) = {
+            let support = home.join("Library/Application Support/hotswap");
+            (support.clone(), support)
+        };
+        #[cfg(windows)]
+        let (config, data) = (
+            var("APPDATA")
+                .map_or_else(|| home.join("AppData").join("Roaming"), PathBuf::from)
+                .join("hotswap"),
+            local_app_data(home).join("hotswap"),
+        );
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let (config, data) = (home.join(".config/hotswap"), home.join(".local/share/hotswap"));
+        Self {
+            config,
+            data,
+            moved_to: None,
+        }
+    }
+
+    /// The daemon's log.
+    pub fn log(&self) -> PathBuf {
+        self.data.join("hotswap.log")
+    }
+
+    /// The remote config's folder, a Claude Code config folder that remote sessions run in.
+    pub fn remote_config(&self) -> PathBuf {
+        self.data.join(CONFIG_FOLDER)
+    }
+
+    /// For a moved home, a short hash of its path, which tells this home's daemon and vault key apart
+    /// from every other home's.
+    pub fn home_tag(&self) -> Option<String> {
+        let home = self.moved_to.as_ref()?;
+        Some(crate::hex(&Sha256::digest(home.as_os_str().as_encoded_bytes())[..8]))
+    }
+
+    /// Removes hotswap's files from both folders, then each folder once it is empty. A folder that holds
+    /// anything else is kept. Only for when no daemon runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a file or folder can't be removed.
+    pub fn purge(&self, store: &PasswordStore) -> Result<(), PortError> {
+        FileVault::new(self, store).purge()?;
+        FileStore::new(self).remove_all()?;
+        CodexSignInHomes::new(self).remove_all()?;
+        for name in [LOCK_FILE, SOCKET_FILE] {
+            files::remove_optional(&self.data.join(name)).map_err(io_error("remove a file"))?;
+        }
+        for folder in [&self.data, &self.config] {
+            match fs::remove_dir(folder) {
+                Ok(()) => {}
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty) => {}
+                Err(error) => return Err(io_error("remove hotswap's folder")(error)),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A variable that is set and not empty.
+fn var(name: &str) -> Option<OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotswap_home_holds_both_folders() {
+        let folders = Folders::moved_to(PathBuf::from("/tmp/hs"));
+        assert_eq!(folders.config, PathBuf::from("/tmp/hs"));
+        assert_eq!(folders.data, PathBuf::from("/tmp/hs"));
+        assert_eq!(folders.moved_to, Some(PathBuf::from("/tmp/hs")));
+    }
+
+    fn left_in(folder: &Path) -> Vec<OsString> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn purge_removes_hotswaps_files_and_keeps_a_folder_that_holds_anything_else() {
+        use hotswap_core::model::{AccountKey, App};
+        use hotswap_engine::ports::{LoginParts, Vault};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("hs");
+        let folders = Folders::moved_to(home.clone());
+        let store = PasswordStore::new(&folders, true);
+        let mut login = LoginParts::new();
+        login.insert("auth", b"{}".to_vec());
+        FileVault::new(&folders, &store)
+            .put(App::Codex, &AccountKey::new("u", "o"), &login)
+            .await
+            .unwrap();
+        for name in ["settings.json", "state.json", "hotswap.log", "hotswap.log.1", LOCK_FILE] {
+            fs::write(home.join(name), b"x").unwrap();
+        }
+        CodexSignInHomes::new(&folders).create().unwrap();
+        folders.purge(&store).unwrap();
+        assert!(!home.exists());
+
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("settings.json"), b"{}").unwrap();
+        fs::write(home.join("notes.txt"), b"mine").unwrap();
+        folders.purge(&store).unwrap();
+        assert_eq!(left_in(&home), ["notes.txt"]);
+    }
+
+    #[test]
+    fn purge_keeps_the_apps_items_in_a_folder_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::moved_to(dir.path().join("hs"));
+        let store = PasswordStore::new(&folders, true);
+        store.item("Claude Code-credentials", "someone").write(b"{}").unwrap();
+        folders.purge(&store).unwrap();
+        assert_eq!(left_in(&folders.data), ["password-store"]);
+        assert_eq!(
+            left_in(&folders.data.join("password-store")),
+            ["Claude Code-credentials"]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_macos_folders_are_in_application_support() {
+        let folders = Folders::defaults(Path::new("/Users/u"));
+        let support = PathBuf::from("/Users/u/Library/Application Support/hotswap");
+        assert_eq!((folders.config, folders.data), (support.clone(), support));
+        assert_eq!(folders.moved_to, None);
+    }
+
+    #[test]
+    fn paths_under_home_are_shown_from_tilde() {
+        let env = Env::under(Path::new("/Users/u"));
+        let expected = if cfg!(windows) {
+            r"~\.codex\hooks.json"
+        } else {
+            "~/.codex/hooks.json"
+        };
+        assert_eq!(env.tilde(&env.codex_hooks()), expected);
+        assert_eq!(env.tilde(Path::new("/opt/x")), "/opt/x");
+    }
+
+    #[test]
+    fn only_a_moved_home_has_a_tag_and_each_moved_home_its_own() {
+        let tag = |dir: &str| Folders::moved_to(PathBuf::from(dir)).home_tag();
+        assert_eq!(Folders::defaults(Path::new("/h")).home_tag(), None);
+        assert_eq!(tag("/tmp/a").unwrap().len(), 16);
+        assert_ne!(tag("/tmp/a"), tag("/tmp/b"));
+        assert_eq!(tag("/tmp/a"), tag("/tmp/a"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_folders_and_install_path_are_under_the_app_data_folders() {
+        let roaming = PathBuf::from(std::env::var_os("APPDATA").unwrap());
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let folders = Folders::defaults(Path::new(r"C:\Users\u"));
+        assert_eq!(folders.config, roaming.join("hotswap"));
+        assert_eq!(folders.data, local.join("hotswap"));
+        let env = Env {
+            home: PathBuf::from(r"C:\Users\u"),
+            user: None,
+            codex_home: PathBuf::new(),
+            folders,
+            path: None,
+        };
+        assert_eq!(env.install_path(), local.join(r"Programs\hotswap\hotswap.exe"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_linux_folders_follow_the_usual_layout() {
+        let folders = Folders::defaults(Path::new("/home/u"));
+        assert_eq!(folders.config, PathBuf::from("/home/u/.config/hotswap"));
+        assert_eq!(folders.data, PathBuf::from("/home/u/.local/share/hotswap"));
+    }
+}

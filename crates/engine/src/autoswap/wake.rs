@@ -1,0 +1,216 @@
+//! Answers that wait: a wake held until the settle time has passed, and a wait for the first account
+//! back. Each is a timer that holds the client's responder, and each checks the state again when it
+//! fires, because a switch or a setting may have changed meanwhile.
+
+use std::collections::BTreeMap;
+
+use hotswap_core::model::{AccountKey, App, SessionId};
+use hotswap_core::output::messages;
+use hotswap_core::session::hook::HeadlessStop;
+use hotswap_core::switching::wait::{self, LimitHit, WaitEnd, WaitEndInput};
+use jiff::Timestamp;
+
+use crate::accounts::capture::Active;
+use crate::accounts::switch::Target;
+use crate::answer::{Answer, DoneReason, Progress};
+use crate::api::Responder;
+use crate::autoswap::hook::Waiter;
+use crate::engine::{Engine, EngineError};
+use crate::notice::{Notice, Trigger};
+use crate::ports::{Clock, Ports};
+use crate::timers::Timer;
+
+/// A wake held for a client until it may go out.
+#[derive(Debug)]
+pub(crate) struct HeldWake {
+    pub(crate) session: SessionId,
+    pub(crate) responder: Responder,
+    /// The headless sessions the session started that stopped at a limit; with none, the wake is the
+    /// plain one.
+    pub(crate) headless: Vec<HeadlessStop>,
+    /// What the verdict's `switched` compares the active account with; `None` for a session that didn't
+    /// fail, such as one woken about a headless session it started.
+    pub(crate) failed_on: Option<FailedOn>,
+}
+
+/// The account a session was on when it failed at a limit; `None` when hotswap couldn't identify it. A
+/// wake carries it, because a wait can outlast the failure's record.
+#[derive(Debug)]
+pub(crate) struct FailedOn(pub(crate) Option<AccountKey>);
+
+impl<P: Ports> Engine<P> {
+    /// Answers the client with a wake once the settle time after the last switch has passed, so the
+    /// session continues on the new login.
+    pub(super) fn park_wake(&mut self, wake: HeldWake) {
+        let now = self.now();
+        let at = wait::wake_at(self.last_switch(App::ClaudeCode), self.settings.settle(), now);
+        if at > now {
+            self.debug(|| {
+                format!(
+                    "claude-code: session {} wakes at {at}, once the settle time has passed",
+                    wake.session
+                )
+            });
+        }
+        self.hold_wake(at, wake);
+    }
+
+    /// Sets the wake's timer, telling the client when the wake goes out if that isn't now.
+    fn hold_wake(&mut self, at: Timestamp, wake: HeldWake) {
+        if at > self.now() {
+            wake.responder.progress(Progress::Settling { until: at });
+        }
+        self.timers.add(at, Timer::Wake(wake));
+    }
+
+    /// A parked wake is due: sends it, unless its client went away, a switch landed meanwhile, or the
+    /// session was woken moments ago.
+    pub(crate) fn deliver_wake(&mut self, wake: HeldWake) {
+        let app = App::ClaudeCode;
+        let session = &wake.session;
+        if wake.responder.is_closed() {
+            return self.debug(|| format!("{app}: dropped the wake for session {session}: its hook ended"));
+        }
+        let now = self.now();
+        let at = wait::wake_at(self.last_switch(app), self.settings.settle(), now);
+        if at > now {
+            self.debug(|| format!("{app}: a switch landed, so session {session} wakes at {at} instead"));
+            return self.hold_wake(at, wake);
+        }
+        let HeldWake {
+            session,
+            responder,
+            headless,
+            failed_on,
+        } = wake;
+        if !wait::may_wake(self.state.last_wakes.get(&session).copied(), now) {
+            self.debug(|| format!("{app}: session {session} was woken moments ago"));
+            return self.done(responder, DoneReason::WokenRecently);
+        }
+        let active = self.state.app(app).last_active;
+        let Some((account, name)) = active.and_then(|key| Some((key.clone(), self.name(app, &key)?))) else {
+            self.log(&format!(
+                "{app}: no wake for session {session}: the active account is unknown"
+            ));
+            return self.done(responder, DoneReason::AccountUnknown);
+        };
+        let tz = self.ports.clock().time_zone();
+        let message = messages::headless(&headless, &name, now, &tz).unwrap_or_else(|| messages::wake(&name));
+        let switched = failed_on.is_some_and(|FailedOn(failed_on)| failed_on.as_ref() != Some(&account));
+        self.state.last_wakes.insert(session.clone(), now);
+        self.debug(|| format!("{app}: woke session {session}"));
+        self.notify(Notice::SessionResumed {
+            app,
+            session,
+            account: account.clone(),
+        });
+        // A running Claude Code session picks up the new login by itself within the settle time.
+        let wake = Answer::Continue {
+            app,
+            message,
+            account,
+            switched,
+            restart: false,
+        };
+        self.answer(responder, Ok::<_, EngineError>(wake));
+    }
+
+    /// A wait for the first account back is over: reads usage again and wakes, switches and wakes, or
+    /// ends without a wake. Several sessions can wait at once; the first one switches, and the rest find
+    /// the active account has room.
+    pub(crate) async fn end_wait(&mut self, session: SessionId, waiter: Waiter, hit: LimitHit) {
+        let app = App::ClaudeCode;
+        if waiter.is_gone() {
+            return self.debug(|| format!("{app}: dropped the wait for session {session}: its hook ended"));
+        }
+        let active = self.active(app).await;
+        let key = active.key().cloned();
+        let can_switch = !matches!(active, Active::Unknown(_));
+        let targets = self.usage_targets(app);
+        let reads = self.read_usage(targets, &BTreeMap::from([(app, active)]), false).await;
+        let candidates = self.candidates(app, &reads);
+        let end = wait::end(&WaitEndInput {
+            auto_swap: self.settings.auto_swap(app),
+            logins: &candidates,
+            active: key.as_ref(),
+            hit: &hit,
+            can_switch,
+            now: self.now(),
+        });
+        match end {
+            WaitEnd::AutoSwapOff => {
+                self.log(&format!("{app}: session {session} stops waiting: auto-swap is off"));
+                self.waiter_done(waiter, DoneReason::AutoSwapOff);
+            }
+            WaitEnd::Wake | WaitEnd::WakeAfterReset => {
+                self.log(&format!(
+                    "{app}: the active account is back, so session {session} wakes"
+                ));
+                self.wake(session, waiter, FailedOn(hit.account));
+            }
+            WaitEnd::Switch { to } => match self
+                .switch(app, Target::Saved(to), Trigger::AccountBack, "an account is back")
+                .await
+            {
+                Ok(_) => self.wake(session, waiter, FailedOn(hit.account)),
+                Err(error) => {
+                    let error = self.describe(&error);
+                    self.log(&format!(
+                        "{app}: session {session} stops waiting: the switch failed: {error}"
+                    ));
+                    self.waiter_done(waiter, DoneReason::SwitchFailed);
+                }
+            },
+            WaitEnd::NothingBack => {
+                self.log(&format!("{app}: session {session} stops waiting: no account is back"));
+                self.waiter_done(waiter, DoneReason::NoAccountBack);
+            }
+        }
+    }
+
+    /// A spent reset gave an account room: every wait for the first account back ends now, as at that
+    /// account's reset time, so each session wakes, or switches and wakes, through `end_wait`. Returns how
+    /// many sessions still waited.
+    pub(super) fn end_waits_now(&mut self, app: App) -> usize {
+        if app != App::ClaudeCode {
+            return 0;
+        }
+        let now = self.now();
+        let waits = self.timers.take(|timer| matches!(timer, Timer::WaitEnd { .. }));
+        let waiting = waits
+            .iter()
+            .filter(|timer| matches!(timer, Timer::WaitEnd { waiter, .. } if !waiter.is_gone()))
+            .count();
+        for timer in waits {
+            self.timers.add(now, timer);
+        }
+        if waiting > 0 {
+            self.log(&format!(
+                "{app}: a reset was spent, so {waiting} sessions waiting at the usage limit stop waiting"
+            ));
+        }
+        waiting
+    }
+
+    /// With auto-swap off, every wait ends without a wake, and the wakes left for sessions are dropped.
+    pub(crate) fn auto_swap_changed(&mut self) {
+        let app = App::ClaudeCode;
+        if self.settings.auto_swap(app) {
+            return;
+        }
+        let waits = self.timers.take(|timer| matches!(timer, Timer::WaitEnd { .. }));
+        let left = std::mem::take(&mut self.state.left_wakes).len();
+        if waits.is_empty() && left == 0 {
+            return;
+        }
+        self.log(&format!(
+            "{app}: auto-swap is off, so {} waits end and {left} left wakes are dropped",
+            waits.len()
+        ));
+        for timer in waits {
+            if let Timer::WaitEnd { waiter, .. } = timer {
+                self.waiter_done(waiter, DoneReason::AutoSwapOff);
+            }
+        }
+    }
+}

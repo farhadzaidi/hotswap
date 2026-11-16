@@ -1,0 +1,353 @@
+//! The API's results as the text a command prints.
+
+use hotswap_protocol::accounts::{self as api, AccountEntry, AfterReset, Usage, Warning};
+use hotswap_protocol::reply::Outcome;
+use hotswap_protocol::settings::AutoSwapSettings;
+use hotswap_protocol::sign_in::SignInStep;
+
+use crate::model::App;
+use crate::output::app_name;
+use crate::output::list::short_usage;
+use crate::output::messages::{self, on_off};
+use crate::output::reset::{self, Spent};
+
+/// What a command prints for a result: lines for standard output, warnings for standard error, and a
+/// failure to report after them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Text {
+    pub lines: Vec<String>,
+    pub warnings: Vec<String>,
+    pub failure: Option<String>,
+}
+
+impl Text {
+    fn line(line: String) -> Self {
+        Self::lines(vec![line])
+    }
+
+    fn lines(lines: Vec<String>) -> Self {
+        Self {
+            lines,
+            ..Self::default()
+        }
+    }
+
+    fn warned(line: String, warnings: &[Warning]) -> Self {
+        Self {
+            lines: vec![line],
+            warnings: warnings.iter().map(|warning| warning.message.clone()).collect(),
+            failure: None,
+        }
+    }
+}
+
+/// The text for a result that a command prints as it is. The list, the settings, and the steps of a
+/// sign-in have their own views, so they print nothing here.
+pub fn text(outcome: &Outcome) -> Text {
+    match outcome {
+        Outcome::Switched {
+            app, account, warnings, ..
+        } => Text::warned(switched(*app, account), warnings),
+        Outcome::AlreadyOn { app, account } => Text::line(format!("{}: already on {}", app_name(*app), account.name)),
+        Outcome::ReserveSet { app, account } => Text::line(reserve_set(*app, account)),
+        Outcome::Renamed { old_name, account, .. } => Text::line(messages::renamed(old_name, &account.name)),
+        Outcome::Removed { app, account } => Text::line(messages::removed(app_name(*app), &account.name)),
+        Outcome::ResetSpent { active, .. } => {
+            let lines = Spent::of(outcome).map(|spent| reset::spent(&spent)).unwrap_or_default();
+            match active {
+                AfterReset::Switched { warnings, .. } => Text {
+                    lines,
+                    warnings: warnings.iter().map(|warning| warning.message.clone()).collect(),
+                    failure: None,
+                },
+                _ => Text::lines(lines),
+            }
+        }
+        Outcome::SignInStarted {
+            step: SignInStep::InApp,
+            warnings,
+            ..
+        } => Text::warned(desktop_sign_in(), warnings),
+        Outcome::SignedIn {
+            app,
+            account,
+            new_account,
+            warnings,
+        } => Text::warned(
+            messages::signed_in(app_name(*app), &account.name, *new_account),
+            warnings,
+        ),
+        Outcome::SignInUnconfirmed { app } => Text::line(messages::sign_in_unconfirmed(app_name(*app))),
+        // The remote commands print their results in their own view, which knows the command's shell.
+        Outcome::RemoteStatus { .. }
+        | Outcome::RemoteSetUp { .. }
+        | Outcome::RemoteMoved { .. }
+        | Outcome::RemoteMovedBack { .. }
+        | Outcome::RemoteRemoved { .. }
+        | Outcome::RemoteAttach { .. }
+        | Outcome::NothingQueued { .. }
+        | Outcome::Accounts { .. }
+        | Outcome::Verified { .. }
+        | Outcome::Settings { .. }
+        | Outcome::Continue { .. }
+        | Outcome::Done { .. }
+        | Outcome::SignInStarted { .. }
+        | Outcome::SignInCancelled
+        | Outcome::Subscribed { .. }
+        | Outcome::ShuttingDown
+        | Outcome::Other => Text::default(),
+    }
+}
+
+/// The result of a switch, with the email and the known windows when there are any.
+fn switched(app: api::App, account: &AccountEntry) -> String {
+    let email = account
+        .email
+        .as_ref()
+        .map(|email| format!(" ({email})"))
+        .unwrap_or_default();
+    let usage = match &account.usage {
+        Usage::Known(usage) if !usage.windows.is_empty() => format!(" ({})", short_usage(usage)),
+        _ => String::new(),
+    };
+    let codex = if app == api::App::Codex {
+        "\nCodex sessions already running in a terminal keep the account they started with."
+    } else {
+        ""
+    };
+    format!("{}: switched to {}{email}{usage}{codex}", app_name(app), account.name)
+}
+
+fn reserve_set(app: api::App, account: &AccountEntry) -> String {
+    let (app, name) = (app_name(app), &account.name);
+    if account.reserve {
+        format!("{app}: {name} is a reserve account: hotswap switches to it only when every other account is out")
+    } else {
+        format!("{app}: {name} is no longer a reserve account")
+    }
+}
+
+/// What to do once the desktop app is open at its sign-in screen.
+fn desktop_sign_in() -> String {
+    String::from(
+        "claude-desktop: sign in to the next account in the app, then run hotswap claude-desktop list to save it.",
+    )
+}
+
+/// The auto-swap default, then one line per app that can auto-swap.
+pub fn auto_swap_status(auto_swap: &AutoSwapSettings) -> Vec<String> {
+    let mut lines = vec![format!("auto-swap default: {}", on_off(auto_swap.default))];
+    for app in auto_swap.apps.iter().filter(|app| App::try_from(app.app).is_ok()) {
+        let source = if app.follows_default { " (default)" } else { "" };
+        lines.push(format!("{}: {}{source}", app_name(app.app), on_off(app.on)));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use hotswap_protocol::accounts::{AccountId, WarningCode};
+    use hotswap_protocol::settings::AppAutoSwap;
+
+    use super::*;
+    use crate::testing::api::{account, usage};
+
+    fn id(name: &str) -> AccountId {
+        AccountId {
+            key: format!("key-{name}"),
+            name: name.to_owned(),
+        }
+    }
+
+    fn switch(app: api::App, account: AccountEntry) -> Outcome {
+        Outcome::Switched {
+            app,
+            from: None,
+            account,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn a_switch_names_the_email_and_known_windows() {
+        let work = AccountEntry {
+            email: Some("w@x.com".into()),
+            ..account("work", usage(18.0, 40.0))
+        };
+        assert_eq!(
+            text(&switch(api::App::ClaudeCode, work)).lines,
+            ["claude-code: switched to work (w@x.com) (5h 18%, 7d 40%)"]
+        );
+        let unknown = account(
+            "work",
+            Usage::Unknown {
+                rate_limited_until: None,
+            },
+        );
+        assert_eq!(
+            text(&switch(api::App::ClaudeDesktop, unknown)).lines,
+            ["claude-desktop: switched to work"]
+        );
+    }
+
+    #[test]
+    fn a_codex_switch_says_running_terminal_sessions_keep_their_account() {
+        let work = account(
+            "work",
+            Usage::Unknown {
+                rate_limited_until: None,
+            },
+        );
+        assert_eq!(
+            text(&switch(api::App::Codex, work)).lines,
+            [
+                "codex: switched to work\nCodex sessions already running in a terminal keep the account they started with."
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_switch_could_not_bring_back_is_a_warning() {
+        let outcome = Outcome::Switched {
+            app: api::App::Codex,
+            from: Some(id("home")),
+            account: account("work", usage(1.0, 1.0)),
+            warnings: vec![Warning {
+                code: WarningCode::RestartDaemonFailed,
+                message: "codex: couldn't restart Codex's background daemon.".into(),
+            }],
+        };
+        assert_eq!(
+            text(&outcome).warnings,
+            ["codex: couldn't restart Codex's background daemon."]
+        );
+    }
+
+    #[test]
+    fn account_results_read_as_specified() {
+        let spare = AccountEntry {
+            reserve: true,
+            ..account("spare", usage(1.0, 1.0))
+        };
+        assert_eq!(
+            text(&Outcome::ReserveSet {
+                app: api::App::Codex,
+                account: spare.clone()
+            })
+            .lines,
+            ["codex: spare is a reserve account: hotswap switches to it only when every other account is out"]
+        );
+        assert_eq!(
+            text(&Outcome::ReserveSet {
+                app: api::App::Codex,
+                account: AccountEntry {
+                    reserve: false,
+                    ..spare
+                }
+            })
+            .lines,
+            ["codex: spare is no longer a reserve account"]
+        );
+        assert_eq!(
+            text(&Outcome::Renamed {
+                app: api::App::Codex,
+                old_name: "a".into(),
+                account: account("b", usage(1.0, 1.0))
+            })
+            .lines,
+            ["renamed a to b"]
+        );
+        assert_eq!(
+            text(&Outcome::Removed {
+                app: api::App::Codex,
+                account: id("a")
+            })
+            .lines,
+            ["codex: removed a"]
+        );
+        assert_eq!(
+            text(&Outcome::SignedIn {
+                app: api::App::Codex,
+                account: account("a", usage(1.0, 1.0)),
+                new_account: true,
+                warnings: vec![]
+            })
+            .lines,
+            ["codex: saved a"]
+        );
+    }
+
+    #[test]
+    fn a_desktop_sign_in_says_to_sign_in_in_the_app_and_list() {
+        let started = Outcome::SignInStarted {
+            sign_in: "si-1".into(),
+            app: api::App::ClaudeDesktop,
+            expires_at: jiff::Timestamp::UNIX_EPOCH.into(),
+            step: SignInStep::InApp,
+            warnings: vec![],
+        };
+        assert!(text(&started).lines[0].starts_with("claude-desktop: sign in to the next account in the app"));
+    }
+
+    #[test]
+    fn a_spend_prints_its_checklist_and_its_switchs_warnings_go_to_standard_error() {
+        let outcome = Outcome::ResetSpent {
+            app: api::App::Codex,
+            account: account("work", usage(0.0, 0.0)),
+            reset: api::SpentReset {
+                id: "c1".into(),
+                kind: api::ResetKind::Full,
+            },
+            cleared: vec![],
+            windows_reset: Some(2),
+            active: AfterReset::Switched {
+                from: Some(id("home")),
+                warnings: vec![Warning {
+                    code: WarningCode::RestartDaemonFailed,
+                    message: "codex: couldn't restart Codex's background daemon.".into(),
+                }],
+            },
+            waits_ended: 0,
+            threads_continuing: 0,
+        };
+        let shown = text(&outcome);
+        assert_eq!(shown.lines[0], "  ✓ Spent a full reset on work: reset 2 windows");
+        assert_eq!(shown.lines[2], "  ✓ Switched codex to work: home was out");
+        assert_eq!(shown.warnings, ["codex: couldn't restart Codex's background daemon."]);
+    }
+
+    #[test]
+    fn results_with_views_of_their_own_print_nothing_here() {
+        assert_eq!(text(&Outcome::SignInCancelled), Text::default());
+        assert_eq!(text(&Outcome::ShuttingDown), Text::default());
+        assert_eq!(text(&Outcome::Other), Text::default());
+    }
+
+    #[test]
+    fn auto_swap_status_marks_apps_that_follow_the_default() {
+        let auto_swap = AutoSwapSettings {
+            default: true,
+            apps: vec![
+                AppAutoSwap {
+                    app: api::App::ClaudeCode,
+                    on: true,
+                    follows_default: true,
+                },
+                AppAutoSwap {
+                    app: api::App::Codex,
+                    on: false,
+                    follows_default: false,
+                },
+                AppAutoSwap {
+                    app: api::App::Other,
+                    on: true,
+                    follows_default: true,
+                },
+            ],
+        };
+        assert_eq!(
+            auto_swap_status(&auto_swap),
+            ["auto-swap default: on", "claude-code: on (default)", "codex: off"]
+        );
+    }
+}

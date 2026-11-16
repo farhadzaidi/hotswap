@@ -1,0 +1,354 @@
+//! The client's side of the API, for commands and the hook client: blocking standard-library I/O and no
+//! async runtime, so either starts in about a millisecond. Each request gets its own connection.
+
+use std::fs::{File, TryLockError};
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use hotswap_adapters::service::{BackgroundService, SystemService};
+use hotswap_adapters::{Env, LOCK_FILE};
+use hotswap_engine::ports::PortError;
+use hotswap_protocol::error::ApiError;
+use hotswap_protocol::frame::{FrameError, encode, read_frame};
+use hotswap_protocol::hello::{API_VERSION, ClientHello, ClientInfo, DaemonHello};
+use hotswap_protocol::reply::{DaemonMessage, Outcome};
+use hotswap_protocol::request::Request;
+use serde::Deserialize;
+use serde_json::Value;
+use thiserror::Error;
+
+use crate::endpoint::{self, Address, Stream};
+
+/// How long a daemon this command started gets to answer, or one it stopped gets to go.
+const START_WAIT: Duration = Duration::from_secs(5);
+/// The first pause before asking a starting daemon again; it doubles up to the longest.
+const FIRST_RETRY: Duration = Duration::from_millis(5);
+const LONGEST_RETRY: Duration = Duration::from_millis(100);
+
+/// The capabilities hotswap's own commands and hook client can need: every request kind but
+/// `events.subscribe`, which only hosts send, and every request field added later. A daemon that lacks one
+/// can't serve this build.
+pub fn needed() -> impl Iterator<Item = &'static str> {
+    Request::KINDS
+        .into_iter()
+        .filter(|&kind| kind != "events.subscribe")
+        .chain(Request::FIELDS)
+}
+
+#[derive(Debug, Error)]
+pub enum ClientError {
+    #[error("the daemon runs another version of hotswap; restart it with hotswap install")]
+    OtherVersion,
+    #[error("the daemon can't handle {0}; restart it with hotswap install")]
+    Lacks(&'static str),
+    /// The daemon didn't carry out the request; its message says why.
+    #[error(transparent)]
+    Refused(ApiError),
+    #[error("the daemon closed the connection without answering")]
+    Closed,
+    #[error("the daemon answered something this hotswap can't read")]
+    Unreadable,
+    #[error("the daemon didn't start; hotswap.log says why")]
+    NotStarted,
+    #[error("the daemon didn't stop")]
+    NotStopped,
+    #[error("couldn't start the daemon: {0}")]
+    Start(#[source] io::Error),
+    #[error("couldn't start the daemon through the background service: {0}")]
+    Service(#[source] PortError),
+    #[error("couldn't reach the daemon: {0}")]
+    Connect(#[source] io::Error),
+    #[error("lost the connection to the daemon: {0}")]
+    Frame(#[source] FrameError),
+}
+
+impl From<FrameError> for ClientError {
+    fn from(error: FrameError) -> Self {
+        match error {
+            FrameError::Io(error) if error.kind() == io::ErrorKind::UnexpectedEof => ClientError::Closed,
+            error => ClientError::Frame(error),
+        }
+    }
+}
+
+/// A request's result: the hello of the daemon that answered, the result as this build reads it, and the
+/// result as the daemon sent it, so a newer daemon's values survive for a client that passes them on.
+#[derive(Debug)]
+pub struct Reply {
+    pub hello: DaemonHello,
+    pub outcome: Outcome,
+    pub raw: Value,
+}
+
+pub struct Client {
+    address: Address,
+    /// The lock a running daemon holds until its process ends.
+    lock: PathBuf,
+    service: SystemService,
+}
+
+impl Client {
+    pub fn new(env: &Env) -> Self {
+        Self {
+            address: endpoint::address(env),
+            lock: env.folders.data.join(LOCK_FILE),
+            service: SystemService::new(env),
+        }
+    }
+
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    /// Sends one request and waits for its result, skipping progress. When no daemon answers, starts one
+    /// and tries again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no daemon answers, it can't serve the request, it refuses it, or the
+    /// connection fails.
+    pub fn call(&self, request: &Request) -> Result<Reply, ClientError> {
+        exchange(self.connect_or_start()?, request)
+    }
+
+    /// Sends one request to a running daemon and waits for its result, however long it takes. Starts no
+    /// daemon: `None` when none runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the daemon can't serve the request, refuses it, or the connection fails.
+    pub fn call_if_running(&self, request: &Request) -> Result<Option<Reply>, ClientError> {
+        self.connect()?.map(|stream| exchange(stream, request)).transpose()
+    }
+
+    /// Whether a daemon answers, after starting one when `start` is set and none does. It sends nothing: the
+    /// daemon says hello as soon as a client connects, whatever its version.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the daemon can't be reached or started, or doesn't say hello.
+    pub fn answers(&self, start: bool) -> Result<bool, ClientError> {
+        let stream = if start {
+            Some(self.connect_or_start()?)
+        } else {
+            self.connect()?
+        };
+        let Some(mut stream) = stream else {
+            return Ok(false);
+        };
+        let hello: Value = read_frame(&mut stream)?;
+        match DaemonMessage::deserialize(&hello) {
+            Ok(DaemonMessage::Hello(_)) => Ok(true),
+            _ => Err(ClientError::Unreadable),
+        }
+    }
+
+    /// Stops a running daemon and waits until it is gone. Returns whether one was running.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the daemon can't be asked to stop, or doesn't.
+    pub fn shut_down(&self) -> Result<bool, ClientError> {
+        if self.call_if_running(&Request::DaemonShutdown)?.is_none() {
+            return Ok(false);
+        }
+        // The daemon lets go of its lock only as its process ends; until then a new one would find it
+        // still running and leave.
+        let deadline = Instant::now() + START_WAIT;
+        while self.lock_held()? {
+            if Instant::now() >= deadline {
+                return Err(ClientError::NotStopped);
+            }
+            thread::sleep(FIRST_RETRY);
+        }
+        Ok(true)
+    }
+
+    /// Whether a daemon process holds the lock.
+    fn lock_held(&self) -> Result<bool, ClientError> {
+        let file = match File::open(&self.lock) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(ClientError::Connect(error)),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(ClientError::Connect(error)),
+        }
+    }
+
+    fn connect_or_start(&self) -> Result<Stream, ClientError> {
+        if let Some(stream) = self.connect()? {
+            return Ok(stream);
+        }
+        let mut daemon = start(&self.service)?;
+        let deadline = Instant::now() + START_WAIT;
+        let mut pause = FIRST_RETRY;
+        loop {
+            thread::sleep(pause);
+            if let Some(stream) = self.connect()? {
+                return Ok(stream);
+            }
+            // A daemon that found another one running exits with success, and the other one answers soon.
+            let failed = daemon
+                .as_mut()
+                .is_some_and(|daemon| matches!(daemon.try_wait(), Ok(Some(status)) if !status.success()));
+            if failed || Instant::now() >= deadline {
+                return Err(ClientError::NotStarted);
+            }
+            pause = (pause * 2).min(LONGEST_RETRY);
+        }
+    }
+
+    /// Connects to the daemon, or `None` when none listens.
+    fn connect(&self) -> Result<Option<Stream>, ClientError> {
+        endpoint::connect(&self.address).map_err(ClientError::Connect)
+    }
+}
+
+/// The handshake, the request, and its result. The hello and the request go out together, so the
+/// handshake costs no round trip; the daemon's hello is checked once it arrives.
+fn exchange(mut stream: Stream, request: &Request) -> Result<Reply, ClientError> {
+    let hello = ClientHello {
+        api_version: API_VERSION,
+        client: ClientInfo {
+            name: String::from("hotswap"),
+            version: String::from(env!("CARGO_PKG_VERSION")),
+        },
+    };
+    let mut opening = encode(&hello)?;
+    opening.extend(encode(request)?);
+    stream.write_all(&opening).map_err(FrameError::Io)?;
+    let hello = check_hello(&mut stream, &request.needs())?;
+    loop {
+        let message: Value = read_frame(&mut stream)?;
+        match DaemonMessage::deserialize(&message).map_err(|_| ClientError::Unreadable)? {
+            DaemonMessage::Result { result } => {
+                let raw = message.get("result").cloned().unwrap_or_default();
+                return Ok(Reply {
+                    hello,
+                    outcome: result,
+                    raw,
+                });
+            }
+            DaemonMessage::Error { error } => return Err(ClientError::Refused(error)),
+            // Progress, and messages from a newer daemon that this build doesn't know.
+            DaemonMessage::Hello(_)
+            | DaemonMessage::Progress { .. }
+            | DaemonMessage::Event(_)
+            | DaemonMessage::Other => {}
+        }
+    }
+}
+
+/// Reads the daemon's hello, and checks that it speaks this build's API version and has the capabilities the
+/// request needs: its kind, and each field added later that it sets, which an older daemon would ignore.
+fn check_hello(stream: &mut Stream, needs: &[&'static str]) -> Result<DaemonHello, ClientError> {
+    let hello: Value = read_frame(stream)?;
+    // A daemon from before this API version says hello in another shape, which reads as another version.
+    let hello = match DaemonMessage::deserialize(&hello) {
+        Ok(DaemonMessage::Hello(hello)) if hello.api_version == API_VERSION => hello,
+        _ => return Err(ClientError::OtherVersion),
+    };
+    if let Some(missing) = needs
+        .iter()
+        .find(|&&need| !hello.capabilities.iter().any(|capability| capability == need))
+    {
+        return Err(ClientError::Lacks(missing));
+    }
+    Ok(hello)
+}
+
+/// Starts the daemon: through the background service when it is installed, so the service manager keeps
+/// it running, else as this command's child. Returns the child.
+fn start(service: &impl BackgroundService) -> Result<Option<Child>, ClientError> {
+    if service.is_installed() {
+        service.start().map_err(ClientError::Service)?;
+        return Ok(None);
+    }
+    start_daemon().map(Some)
+}
+
+/// Starts `hotswap daemon` in the background. Its output goes nowhere; it writes to the log.
+fn start_daemon() -> Result<Child, ClientError> {
+    let exe = std::env::current_exe().map_err(ClientError::Start)?;
+    let mut command = Command::new(exe);
+    command
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut command);
+    command.spawn().map_err(ClientError::Start)
+}
+
+/// Its own process group, so a Ctrl-C meant for this command doesn't stop the daemon too.
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    std::os::unix::process::CommandExt::process_group(command, 0);
+}
+
+/// No console, so closing this command's window doesn't stop the daemon, its own process group, so a
+/// Ctrl-C meant for this command doesn't either, and none of this command's standard handles.
+#[cfg(windows)]
+fn detach(command: &mut Command) {
+    /// `DETACHED_PROCESS` and `CREATE_NEW_PROCESS_GROUP`.
+    const FLAGS: u32 = 0x0000_0008 | 0x0000_0200;
+    std::os::windows::process::CommandExt::creation_flags(command, FLAGS);
+    hotswap_adapters::detach::keep_standard_handles();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use hotswap_adapters::service::ServiceSpec;
+    use hotswap_core::setup::ServiceState;
+
+    use super::*;
+
+    /// A service manager that only records what it was asked.
+    #[derive(Default)]
+    struct Recorder(RefCell<Vec<&'static str>>);
+
+    impl BackgroundService for Recorder {
+        fn is_installed(&self) -> bool {
+            true
+        }
+
+        fn status(&self) -> ServiceState {
+            ServiceState::Installed { loaded: true }
+        }
+
+        fn install(&self, _spec: &ServiceSpec) -> Result<(), PortError> {
+            self.0.borrow_mut().push("install");
+            Ok(())
+        }
+
+        fn uninstall(&self) -> Result<(), PortError> {
+            self.0.borrow_mut().push("uninstall");
+            Ok(())
+        }
+
+        fn start(&self) -> Result<(), PortError> {
+            self.0.borrow_mut().push("start");
+            Ok(())
+        }
+
+        fn restart(&self) -> Result<(), PortError> {
+            self.0.borrow_mut().push("restart");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_installed_service_starts_the_daemon_instead_of_this_command() {
+        let service = Recorder::default();
+        assert!(start(&service).unwrap().is_none());
+        assert_eq!(*service.0.borrow(), ["start"]);
+    }
+}

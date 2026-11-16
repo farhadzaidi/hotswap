@@ -1,0 +1,295 @@
+//! `install`, `uninstall`, and `doctor` with the real binary, in a throwaway machine. Every run passes
+//! `--no-service` or needs no service, so nothing reaches the real service manager. The file isn't named
+//! for `install`, because Windows runs a program with `install` in its name only as an administrator.
+//! Its fakes are shell scripts and its daemon is on a Unix socket; `windows.rs` covers Windows.
+#![cfg(unix)]
+
+mod support;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+use serde_json::{Value, json};
+use support::{Account, Machine, read_json, set_mode, write_json};
+
+const WORK: Account = Account("work");
+const PERSONAL: Account = Account("personal");
+
+/// The command a hook runs in this machine.
+fn command(machine: &Machine, args: &str) -> String {
+    format!("{}/hotswap hook {args}", machine.install_folder().display())
+}
+
+fn other_hook(command: &str) -> Value {
+    json!({"type": "command", "command": command})
+}
+
+/// Claude Code settings with other keys around the hooks and hooks of its own.
+fn claude_settings() -> Value {
+    json!({
+        "model": "opus",
+        "hooks": {
+            "Stop": [{"hooks": [other_hook("say done")]}],
+            "PreToolUse": [{"matcher": "Bash", "hooks": [other_hook("lint")]}],
+        },
+        "theme": "dark",
+    })
+}
+
+fn codex_hooks() -> Value {
+    json!({"hooks": {"Stop": [{"hooks": [other_hook("notify")]}]}})
+}
+
+/// A machine with other hooks in both files, the Claude Code one readable by others.
+fn machine_with_other_hooks() -> Machine {
+    let machine = Machine::new();
+    write_json(&machine.claude_settings_path(), &claude_settings());
+    write_json(&machine.codex_hooks_path(), &codex_hooks());
+    set_mode(&machine.claude_settings_path(), 0o644);
+    machine
+}
+
+#[test]
+fn install_writes_the_hooks_and_keeps_every_other_hook_and_setting() {
+    let machine = machine_with_other_hooks();
+
+    let run = machine.run("install --no-service");
+
+    assert!(run.succeeded(), "{run:?}");
+    let settings = read_json(&machine.claude_settings_path());
+    let hotswap = |kind: &str| {
+        json!({
+            "type": "command",
+            "command": command(&machine, &format!("claude-code {kind}")),
+            "asyncRewake": true,
+            "timeout": 21600,
+        })
+    };
+    assert_eq!(
+        settings["hooks"]["StopFailure"],
+        json!([{"matcher": "rate_limit", "hooks": [hotswap("stop-failure")]}])
+    );
+    assert_eq!(
+        settings["hooks"]["Stop"],
+        json!([{"hooks": [other_hook("say done")]}, {"hooks": [hotswap("stop")]}])
+    );
+    assert_eq!(
+        settings["hooks"]["PreToolUse"],
+        claude_settings()["hooks"]["PreToolUse"]
+    );
+    let text = fs::read_to_string(machine.claude_settings_path()).unwrap();
+    let at = |key: &str| text.find(key).unwrap();
+    assert!(
+        at("\"model\"") < at("\"hooks\"") && at("\"hooks\"") < at("\"theme\""),
+        "{text}"
+    );
+    let mode = fs::metadata(machine.claude_settings_path())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644);
+
+    assert_eq!(
+        read_json(&machine.codex_hooks_path())["hooks"]["Stop"],
+        json!([
+            {"hooks": [other_hook("notify")]},
+            {"hooks": [{"type": "command", "command": command(&machine, "codex stop")}]},
+        ])
+    );
+    assert!(
+        run.stdout
+            .contains("installed the hooks in ~/.claude/settings.json and ~/.codex/hooks.json")
+    );
+    assert!(run.stdout.contains("left the background service alone (--no-service)"));
+    assert!(
+        run.stdout
+            .contains("Left to do, once:\n  1. Codex runs a hook only once you approve it")
+    );
+    assert!(machine.socket().exists(), "install starts the daemon");
+}
+
+#[test]
+fn installing_again_leaves_the_files_as_they_were() {
+    let machine = machine_with_other_hooks();
+    assert!(machine.run("install --no-service").succeeded());
+    let first = (
+        fs::read(machine.claude_settings_path()).unwrap(),
+        fs::read(machine.codex_hooks_path()).unwrap(),
+    );
+
+    let run = machine.run("install --no-service");
+
+    assert!(run.succeeded(), "{run:?}");
+    assert_eq!(fs::read(machine.claude_settings_path()).unwrap(), first.0);
+    assert_eq!(fs::read(machine.codex_hooks_path()).unwrap(), first.1);
+}
+
+#[test]
+fn install_saves_each_apps_active_login() {
+    let machine = Machine::new();
+    machine.claude_code_signs_in(WORK);
+
+    let run = machine.run("install --no-service");
+
+    assert!(run.succeeded(), "{run:?}");
+    assert!(run.stdout.contains("claude-code: saved work\n"), "{}", run.stdout);
+    assert!(run.stdout.contains("codex: not logged in\n"), "{}", run.stdout);
+    assert!(machine.log().contains("claude-code: saved work"));
+}
+
+#[test]
+fn install_with_no_auto_turns_the_auto_swap_default_off() {
+    let machine = Machine::new();
+
+    let run = machine.run("install --no-auto --no-service");
+
+    assert!(run.succeeded(), "{run:?}");
+    assert!(run.stdout.contains("auto-swap is off; turn it on with hotswap auto on"));
+    assert!(machine.run("auto").stdout.starts_with("auto-swap default: off\n"));
+}
+
+#[test]
+fn uninstall_removes_only_hotswaps_entries_and_stops_the_daemon() {
+    let machine = machine_with_other_hooks();
+    assert!(machine.run("install --no-service").succeeded());
+
+    let run = machine.run("uninstall");
+
+    assert!(run.succeeded(), "{run:?}");
+    assert_eq!(read_json(&machine.claude_settings_path()), claude_settings());
+    assert_eq!(read_json(&machine.codex_hooks_path()), codex_hooks());
+    assert!(
+        run.stdout
+            .starts_with("removed hotswap's hooks from ~/.claude/settings.json and ~/.codex/hooks.json\n")
+    );
+    assert!(run.stdout.contains("stopped the daemon"));
+    assert!(!machine.socket().exists());
+    assert!(
+        machine.hotswap_home().join("settings.json").exists(),
+        "only --purge deletes files"
+    );
+}
+
+#[test]
+fn uninstall_drops_the_hooks_key_it_leaves_empty() {
+    let machine = Machine::new();
+    assert!(machine.run("install --no-service").succeeded());
+
+    assert!(machine.run("uninstall").succeeded());
+
+    assert_eq!(read_json(&machine.claude_settings_path()), json!({}));
+    assert_eq!(read_json(&machine.codex_hooks_path()), json!({}));
+    assert!(
+        machine
+            .run("uninstall")
+            .stdout
+            .starts_with("no hotswap hooks were installed\n")
+    );
+}
+
+#[test]
+fn uninstall_purge_deletes_saved_logins_and_hotswaps_folder_but_not_the_apps_logins() {
+    let machine = Machine::new();
+    machine.claude_code_signs_in(WORK);
+    assert!(machine.run("install --no-service").succeeded());
+    assert!(machine.hotswap_home().join("vault/claude-code").exists());
+
+    let run = machine.run("uninstall --purge");
+
+    assert!(run.succeeded(), "{run:?}");
+    assert!(
+        run.stdout
+            .contains("deleted the saved logins, the vault key, and hotswap's folders")
+    );
+    // On macOS, Claude Code's tokens are a password-store item, which `file_stores` keeps in hotswap's
+    // folder; the folder stays for it.
+    let left: Vec<_> = std::fs::read_dir(machine.hotswap_home())
+        .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    let expected: &[&str] = if cfg!(target_os = "macos") {
+        &["password-store"]
+    } else {
+        &[]
+    };
+    assert_eq!(left, expected);
+    assert_eq!(machine.claude_code_active().as_deref(), Some("work"));
+}
+
+/// A machine set up as a user's would be: the binary installed, two Claude Code accounts saved, the
+/// hooks installed, and the Codex hook approved.
+fn healthy_machine() -> Machine {
+    let machine = Machine::new();
+    machine.install_binary();
+    machine.claude_code_signs_in(WORK);
+    assert!(machine.run("list").succeeded());
+    machine.claude_code_signs_in(PERSONAL);
+    machine.approve_codex_hook();
+    assert!(machine.run("install --no-service").succeeded());
+    machine
+}
+
+#[test]
+fn doctor_passes_a_healthy_setup_and_warns_about_what_is_only_unusual() {
+    let machine = healthy_machine();
+
+    let run = machine.run("doctor");
+
+    assert_eq!(run.code, Some(0), "{}", run.stdout);
+    for line in [
+        "hotswap\n",
+        "  ✓ installed at ~/.local/bin/hotswap, on PATH\n",
+        "  ✓ the daemon is running\n",
+        "  ! the background service isn't installed",
+        "  ! debug overrides are set: debug.endpoints.anthropic",
+        "\nclaude-code\n  ✓ no setup problem\n  ✓ 2.1.0 (Claude Code)\n",
+        "  ✓ the hooks in ~/.claude/settings.json are current\n",
+        "  ✓ active account: personal\n  ✓ 2 saved logins\n",
+        "\nclaude-desktop\n  ! not installed at",
+        "\ncodex\n  ✓ no setup problem\n  ✓ codex-cli 0.50.0\n",
+        "  ✓ the hooks in ~/.codex/hooks.json are current\n  ✓ Codex has approved the hook\n",
+        "  ! not logged in\n",
+    ] {
+        assert!(run.stdout.contains(line), "{line:?}\n{}", run.stdout);
+    }
+    assert!(!run.stdout.contains('✗'), "{}", run.stdout);
+}
+
+#[test]
+fn doctor_fails_without_the_binary_the_daemon_or_the_hooks_and_starts_no_daemon() {
+    let machine = Machine::new();
+
+    let run = machine.run("doctor");
+
+    assert_eq!(run.code, Some(1), "{}", run.stdout);
+    for line in [
+        "  ✗ nothing is installed at ~/.local/bin/hotswap",
+        "  ✗ the daemon isn't running",
+        "  ✗ ~/.claude/settings.json lacks hotswap's StopFailure and Stop hooks; run hotswap install\n",
+        "  ✗ ~/.codex/hooks.json lacks hotswap's Stop hook; run hotswap install\n",
+        "  ! the accounts are unknown while the daemon isn't running\n",
+    ] {
+        assert!(run.stdout.contains(line), "{line:?}\n{}", run.stdout);
+    }
+    assert!(!machine.socket().exists());
+}
+
+#[test]
+fn doctor_fails_when_claude_code_turns_every_hook_off_or_a_hook_is_outdated() {
+    let machine = healthy_machine();
+    let mut settings = read_json(&machine.claude_settings_path());
+    settings["disableAllHooks"] = json!(true);
+    settings["hooks"]["Stop"][0]["hooks"][0]["timeout"] = json!(60);
+    write_json(&machine.claude_settings_path(), &settings);
+
+    let run = machine.run("doctor");
+
+    assert_eq!(run.code, Some(1), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("  ✗ disableAllHooks is on in ~/.claude/settings.json, so no hook runs\n")
+    );
+    assert!(
+        run.stdout
+            .contains("  ✗ ~/.claude/settings.json has an outdated hotswap Stop hook; run hotswap install\n")
+    );
+}

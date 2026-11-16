@@ -1,0 +1,68 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace.dependencies]
+hotswap-protocol = { path = "crates/protocol" }
+hotswap-core = { path = "crates/core" }
+hotswap-engine = { path = "crates/engine" }
+hotswap-adapters = { path = "crates/adapters" }
+hotswap-sandbox = { path = "crates/sandbox" }
+
+aes = "0.9.4"
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+cbc = { version = "0.2.1", features = ["alloc"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+clap = { version = "4.6.7", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+getrandom = "0.4.3"
+jiff = { version = "0.2.39", default-features = false, features = ["std", "serde"] }
+keyring = { version = "4.2.0", default-features = false, features = ["v1"] }
+notify = { version = "8.2.1", default-features = false, features = ["macos_fsevent"] }
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+proptest = "1.12.0"
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
+schemars = { version = "1.2.3", default-features = false, features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha1 = { version = "0.11.0", default-features = false }
+sha2 = "0.11.1"
+sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tiny_http = "0.12.0"
+tokio = { version = "1.54.1", default-features = false }
+toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
+ureq = { version = "3.5.1", default-features = false, features = ["rustls", "platform-verifier"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }
+zeroize = "1.9.1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Most functions here are pure; marking each one `#[must_use]` adds noise without catching real bugs.
+must_use_candidate = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+# A folder module keeps its root inside the folder, as `mod.rs`.
+self_named_module_files = "warn"
+
+[profile.release]
+strip = true
+# One codegen unit and full LTO keep the shipped binary small; only release builds get slower.
+lto = "fat"
+codegen-units = 1

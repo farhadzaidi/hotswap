@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Runs the real Claude Code and Codex against fake servers, in a container with no network, and checks
+# the assumptions hotswap makes about them (docs/testing.md). It is opt-in and not part of tools/check.sh.
+#
+#   tools/contract/check.sh                  the latest versions from npm
+#   CLAUDE_CODE_VERSION=2.1.319 CODEX_VERSION=0.167.0 tools/contract/check.sh
+#
+# Every login in it is invented. Nothing from this machine goes into the container.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+image="hotswap-contract"
+
+docker build --quiet \
+    --build-arg "CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION:-latest}" \
+    --build-arg "CODEX_VERSION=${CODEX_VERSION:-latest}" \
+    --build-arg "FRESH=$(date +%Y-%m-%d)" \
+    --tag "$image" "$here" >/dev/null
+
+exec docker run --rm --init --network none "$image"

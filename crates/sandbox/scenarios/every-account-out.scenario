@@ -1,0 +1,17 @@
+# Every account is out. The hook waits until the first account is back, plus a minute, then hotswap
+# switches to it and wakes the session. This one takes about a minute.
+
+account add anthropic work
+account add anthropic personal
+signin claude-code work
+expect log contains claude-code: saved work
+signin claude-code personal
+expect log contains claude-code: saved personal
+
+usage personal 5h=100 --reset 30
+usage work 5h=100 --reset 0.05
+session fail s1
+expect exit 2
+expect wake contains Your current account, work, has usage available
+expect log contains limit hit on personal, waiting until
+expect log contains an account is back: personal -> work

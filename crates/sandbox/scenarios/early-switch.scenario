@@ -1,0 +1,16 @@
+# A Claude Code turn ends normally while the active account is at 90% or more: hotswap answers at once,
+# then switches to the account with the most room. Nothing is woken.
+
+account add anthropic work
+account add anthropic personal
+signin claude-code work
+expect log contains claude-code: saved work
+signin claude-code personal
+expect log contains claude-code: saved personal
+
+usage personal 5h=92
+session turn-end s1
+expect exit 0
+expect log contains early switch
+expect log contains personal -> work
+expect list contains ● work (code)

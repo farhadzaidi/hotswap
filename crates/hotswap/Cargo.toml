@@ -1,0 +1,26 @@
+[package]
+name = "hotswap"
+description = "The hotswap binary: the commands, the hook client, and the daemon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+hotswap-adapters.workspace = true
+hotswap-core.workspace = true
+hotswap-engine.workspace = true
+hotswap-protocol.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "time"] }
+
+[dev-dependencies]
+hotswap-sandbox.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

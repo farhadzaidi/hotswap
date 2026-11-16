@@ -1,0 +1,473 @@
+//! Saved logins: one encrypted file per part, `vault/<app>/<id>.<part>`, where `<id>` is a hash of the
+//! account key so file names reveal no identity. The key lives in the password store, or in hotswap's own
+//! folder store where the OS has none.
+//!
+//! A file is a 4-byte magic and version, a random 24-byte nonce, then the XChaCha20-Poly1305 ciphertext.
+//! The additional data names the app, the account, and the part, so a file moved to another slot fails to
+//! open.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use hotswap_core::model::{AccountKey, App};
+use hotswap_core::secret::Secret;
+use hotswap_engine::ports::{LoginParts, PortError, Vault};
+use sha2::{Digest, Sha256};
+
+use crate::env::Folders;
+use crate::files::{self, Owner};
+use crate::storage::password_store::{PasswordItem, PasswordStore};
+use crate::{blocking, hex, io_error};
+
+/// "hsv" and format version 1.
+const MAGIC: [u8; 4] = *b"hsv\x01";
+const NONCE_LEN: usize = 24;
+const KEY_LEN: usize = 32;
+const KEY_SERVICE: &str = "hotswap";
+const KEY_ACCOUNT: &str = "vault-key";
+
+type Key = Arc<Secret<[u8; KEY_LEN]>>;
+
+/// The password-store account for the vault key. Each `HOTSWAP_HOME` gets its own key.
+fn key_account(folders: &Folders) -> String {
+    match folders.home_tag() {
+        Some(tag) => format!("{KEY_ACCOUNT}-{tag}"),
+        None => KEY_ACCOUNT.to_owned(),
+    }
+}
+
+pub struct FileVault(Arc<Inner>);
+
+struct Inner {
+    dir: PathBuf,
+    /// The key in the password store the settings choose.
+    key_item: PasswordItem,
+    /// The key in hotswap's own folder store, where it goes when the OS has no password store.
+    fallback_item: PasswordItem,
+    /// Read once, so the password store is asked only once per run.
+    key: Mutex<Option<Key>>,
+}
+
+impl FileVault {
+    pub(crate) fn new(folders: &Folders, store: &PasswordStore) -> Self {
+        let account = key_account(folders);
+        Self(Arc::new(Inner {
+            dir: folders.data.join("vault"),
+            key_item: store.item(KEY_SERVICE, &account),
+            fallback_item: PasswordStore::files(folders).item(KEY_SERVICE, &account),
+            key: Mutex::new(None),
+        }))
+    }
+
+    /// Whether the key is in hotswap's folder store, where it goes when no OS password store is available
+    /// or `file_stores` is on.
+    pub fn key_in_folder_store(folders: &Folders) -> bool {
+        PasswordStore::files(folders)
+            .item(KEY_SERVICE, &key_account(folders))
+            .in_folder()
+    }
+
+    /// Deletes the key, then every saved login. Only for when no daemon runs, since the daemon owns the
+    /// vault. The key goes first: once it is gone, a saved login left behind can't be opened, and when it
+    /// can't be deleted, everything stays, so running the purge again finishes the job.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the key or a saved login can't be removed.
+    pub(crate) fn purge(&self) -> Result<(), PortError> {
+        self.0.key_item.delete()?;
+        self.0.fallback_item.delete()?;
+        match fs::remove_dir_all(&self.0.dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(io_error("remove the saved logins")(error))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Inner) -> Result<T, PortError> + Send + 'static,
+    ) -> Result<T, PortError> {
+        let inner = Arc::clone(&self.0);
+        blocking(move || work(&inner)).await
+    }
+}
+
+impl Vault for FileVault {
+    async fn get(&self, app: App, account: &AccountKey) -> Result<Option<LoginParts>, PortError> {
+        let account = account.clone();
+        self.run(move |vault| vault.get(app, &account)).await
+    }
+
+    async fn put(&self, app: App, account: &AccountKey, login: &LoginParts) -> Result<(), PortError> {
+        let (account, login) = (account.clone(), login.clone());
+        self.run(move |vault| vault.put(app, &account, &login)).await
+    }
+
+    async fn delete(&self, app: App, account: &AccountKey) -> Result<(), PortError> {
+        let account = account.clone();
+        self.run(move |vault| vault.delete(app, &account)).await
+    }
+}
+
+impl Inner {
+    fn get(&self, app: App, account: &AccountKey) -> Result<Option<LoginParts>, PortError> {
+        let parts = self.part_files(app, account)?;
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let key = self.key()?;
+        let mut login = LoginParts::new();
+        for (part, path) in parts {
+            let sealed = fs::read(&path).map_err(io_error("read a saved login"))?;
+            let contents = open(&key, &additional_data(app, account, &part), &sealed)?;
+            login.insert(part, contents);
+        }
+        Ok(Some(login))
+    }
+
+    fn put(&self, app: App, account: &AccountKey, login: &LoginParts) -> Result<(), PortError> {
+        let key = self.key()?;
+        let dir = self.dir.join(app.as_str());
+        files::create_private_dir(&dir).map_err(io_error("create the vault folder"))?;
+        let id = file_id(account);
+        let mut written = BTreeSet::new();
+        for (part, contents) in login.iter() {
+            if !is_part_name(part) {
+                return Err(PortError::new(format!("{part:?} can't name a saved login part")));
+            }
+            let sealed = seal(&key, &additional_data(app, account, part), contents)?;
+            files::write_atomic(&dir.join(format!("{id}.{part}")), &sealed, Owner::Private)
+                .map_err(io_error("save a login"))?;
+            written.insert(part.to_owned());
+        }
+        // Parts the new login lacks would otherwise come back with it.
+        for (part, path) in self.part_files(app, account)? {
+            if !written.contains(&part) {
+                files::remove_optional(&path).map_err(io_error("remove an old part of a saved login"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn delete(&self, app: App, account: &AccountKey) -> Result<(), PortError> {
+        for (_, path) in self.part_files(app, account)? {
+            files::remove_optional(&path).map_err(io_error("remove a saved login"))?;
+        }
+        Ok(())
+    }
+
+    /// The saved login's part names and files.
+    fn part_files(&self, app: App, account: &AccountKey) -> Result<Vec<(String, PathBuf)>, PortError> {
+        let dir = self.dir.join(app.as_str());
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(io_error("list the vault")(error)),
+        };
+        let prefix = format!("{}.", file_id(account));
+        let mut parts = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(io_error("list the vault"))?;
+            let name = entry.file_name();
+            if let Some(part) = name.to_str().and_then(|name| name.strip_prefix(&prefix))
+                && is_part_name(part)
+            {
+                parts.push((part.to_owned(), entry.path()));
+            }
+        }
+        Ok(parts)
+    }
+
+    fn has_saved_logins(&self) -> bool {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|app| fs::read_dir(app.path()).is_ok_and(|mut parts| parts.next().is_some()))
+    }
+
+    fn key(&self) -> Result<Key, PortError> {
+        let mut cached = self.key.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(key) = cached.as_ref() {
+            return Ok(Arc::clone(key));
+        }
+        let key = Arc::new(self.load_key()?);
+        *cached = Some(Arc::clone(&key));
+        Ok(key)
+    }
+
+    fn load_key(&self) -> Result<Secret<[u8; KEY_LEN]>, PortError> {
+        // A key that once went to the fallback is used from then on.
+        if let Some(stored) = self.fallback_item.read()? {
+            return key_from(stored.expose());
+        }
+        match self.key_item.read() {
+            Ok(Some(stored)) => key_from(stored.expose()),
+            Ok(None) => new_key_in(&self.key_item),
+            // With nothing saved yet, keeping the key in the fallback loses nothing. With saved logins, a
+            // new key would orphan them, so the failure stands.
+            Err(_) if !self.has_saved_logins() => new_key_in(&self.fallback_item),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// A new key, kept in `item`.
+fn new_key_in(item: &PasswordItem) -> Result<Secret<[u8; KEY_LEN]>, PortError> {
+    let key = new_key()?;
+    item.write(key.expose())?;
+    Ok(key)
+}
+
+fn key_from(stored: &[u8]) -> Result<Secret<[u8; KEY_LEN]>, PortError> {
+    <[u8; KEY_LEN]>::try_from(stored)
+        .map(Secret::new)
+        .map_err(|_| PortError::new("the vault key has the wrong length"))
+}
+
+fn new_key() -> Result<Secret<[u8; KEY_LEN]>, PortError> {
+    let mut key = [0; KEY_LEN];
+    getrandom::fill(&mut key).map_err(random_failed)?;
+    Ok(Secret::new(key))
+}
+
+fn random_failed(error: getrandom::Error) -> PortError {
+    PortError::new(format!("couldn't get random bytes: {error}"))
+}
+
+fn seal(key: &Key, additional_data: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, PortError> {
+    let mut nonce = [0; NONCE_LEN];
+    getrandom::fill(&mut nonce).map_err(random_failed)?;
+    let ciphertext = cipher(key)
+        .encrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: plaintext,
+                aad: additional_data,
+            },
+        )
+        .map_err(|_| PortError::new("couldn't encrypt a saved login"))?;
+    Ok([&MAGIC[..], &nonce, &ciphertext].concat())
+}
+
+fn open(key: &Key, additional_data: &[u8], sealed: &[u8]) -> Result<Vec<u8>, PortError> {
+    let malformed = || PortError::new("a saved login file is not in the vault format");
+    let rest = sealed.strip_prefix(&MAGIC[..]).ok_or_else(malformed)?;
+    let (nonce, ciphertext) = rest.split_first_chunk::<NONCE_LEN>().ok_or_else(malformed)?;
+    cipher(key)
+        .decrypt(
+            &XNonce::from(*nonce),
+            Payload {
+                msg: ciphertext,
+                aad: additional_data,
+            },
+        )
+        .map_err(|_| PortError::new("a saved login failed its integrity check"))
+}
+
+fn cipher(key: &Key) -> XChaCha20Poly1305 {
+    XChaCha20Poly1305::new(&(*key.expose()).into())
+}
+
+fn additional_data(app: App, account: &AccountKey, part: &str) -> Vec<u8> {
+    format!("{app}\n{account}\n{part}").into_bytes()
+}
+
+/// The file name stem for an account: half of its key's SHA-256, which is plenty to tell accounts apart.
+fn file_id(account: &AccountKey) -> String {
+    hex(&Sha256::digest(account.as_str().as_bytes())[..16])
+}
+
+fn is_part_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn vault(dir: &Path) -> FileVault {
+        let folders = Folders::moved_to(dir.to_owned());
+        FileVault::new(&folders, &PasswordStore::new(&folders, true))
+    }
+
+    /// Where the folder store keeps the vault key of the hotswap home `dir`.
+    fn key_file(dir: &Path) -> PathBuf {
+        dir.join("password-store/hotswap")
+            .join(key_account(&Folders::moved_to(dir.to_owned())))
+    }
+
+    fn login() -> LoginParts {
+        let mut login = LoginParts::new();
+        login.insert("oauth", b"{\"accessToken\":\"a\"}".to_vec());
+        login.insert("cookies", vec![0, 1, 2, 255]);
+        login
+    }
+
+    fn key() -> AccountKey {
+        AccountKey::new("user", "org")
+    }
+
+    fn part_file(dir: &Path, app: App, part: &str) -> PathBuf {
+        dir.join("vault")
+            .join(app.as_str())
+            .join(format!("{}.{part}", file_id(&key())))
+    }
+
+    #[tokio::test]
+    async fn a_saved_login_comes_back_as_it_was_put() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault(dir.path());
+        vault.put(App::ClaudeDesktop, &key(), &login()).await.unwrap();
+        let back = vault.get(App::ClaudeDesktop, &key()).await.unwrap().unwrap();
+        assert!(back.same_as(&login()));
+    }
+
+    #[tokio::test]
+    async fn a_login_never_saved_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(vault(dir.path()).get(App::Codex, &key()).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_files_hold_neither_the_contents_nor_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        vault(dir.path()).put(App::ClaudeCode, &key(), &login()).await.unwrap();
+        let path = part_file(dir.path(), App::ClaudeCode, "oauth");
+        let sealed = fs::read(&path).unwrap();
+        assert!(sealed.starts_with(&MAGIC));
+        assert!(!sealed.windows(11).any(|w| w == b"accessToken"));
+        assert!(!path.to_string_lossy().contains("user"));
+    }
+
+    #[tokio::test]
+    async fn putting_a_login_drops_the_parts_it_lacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault(dir.path());
+        vault.put(App::ClaudeDesktop, &key(), &login()).await.unwrap();
+        let mut smaller = LoginParts::new();
+        smaller.insert("oauth", b"{}".to_vec());
+        vault.put(App::ClaudeDesktop, &key(), &smaller).await.unwrap();
+        let back = vault.get(App::ClaudeDesktop, &key()).await.unwrap().unwrap();
+        assert!(back.same_as(&smaller));
+    }
+
+    #[tokio::test]
+    async fn a_deleted_login_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault(dir.path());
+        vault.put(App::Codex, &key(), &login()).await.unwrap();
+        vault.delete(App::Codex, &key()).await.unwrap();
+        assert!(vault.get(App::Codex, &key()).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_file_moved_to_another_app_fails_to_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault(dir.path());
+        vault.put(App::ClaudeCode, &key(), &login()).await.unwrap();
+        let moved = part_file(dir.path(), App::ClaudeDesktop, "oauth");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::copy(part_file(dir.path(), App::ClaudeCode, "oauth"), &moved).unwrap();
+        let error = vault.get(App::ClaudeDesktop, &key()).await.unwrap_err();
+        assert_eq!(error.to_string(), "a saved login failed its integrity check");
+    }
+
+    #[tokio::test]
+    async fn a_tampered_file_fails_to_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault(dir.path());
+        vault.put(App::Codex, &key(), &login()).await.unwrap();
+        let path = part_file(dir.path(), App::Codex, "cookies");
+        let mut sealed = fs::read(&path).unwrap();
+        *sealed.last_mut().unwrap() ^= 1;
+        fs::write(&path, sealed).unwrap();
+        assert!(vault.get(App::Codex, &key()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn another_key_cannot_open_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        vault(dir.path()).put(App::Codex, &key(), &login()).await.unwrap();
+        fs::remove_file(key_file(dir.path())).unwrap();
+        assert!(vault(dir.path()).get(App::Codex, &key()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn purging_removes_the_saved_logins_and_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault(dir.path());
+        vault.put(App::Codex, &key(), &login()).await.unwrap();
+        vault.purge().unwrap();
+        assert!(!dir.path().join("vault").exists());
+        assert!(!dir.path().join("password-store").exists());
+    }
+
+    #[tokio::test]
+    async fn a_purge_that_cannot_delete_the_key_keeps_the_saved_logins_for_another_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::moved_to(dir.path().join("hs"));
+        // A store at a path no OS accepts can't delete anything.
+        let unreachable = dir.path().join("no\0store");
+        let vault = FileVault::new(&folders, &PasswordStore::Files(unreachable));
+        vault.put(App::Codex, &key(), &login()).await.unwrap();
+
+        assert!(vault.purge().is_err());
+
+        assert!(FileVault::key_in_folder_store(&folders));
+        let reopened = FileVault::new(&folders, &PasswordStore::new(&folders, true));
+        assert!(reopened.get(App::Codex, &key()).await.unwrap().is_some());
+        reopened.purge().unwrap();
+        assert!(!folders.data.join("vault").exists());
+        assert!(!FileVault::key_in_folder_store(&folders));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_key_file_and_vault_files_are_for_the_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        vault(dir.path()).put(App::Codex, &key(), &login()).await.unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(fs::read(key_file(dir.path())).unwrap().len(), KEY_LEN);
+        assert_eq!(mode(&key_file(dir.path())), 0o600);
+        assert_eq!(mode(&part_file(dir.path(), App::Codex, "oauth")), 0o600);
+        assert_eq!(mode(&dir.path().join("vault/codex")), 0o700);
+    }
+
+    #[tokio::test]
+    async fn without_a_working_password_store_the_key_goes_to_the_folder_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::moved_to(dir.path().join("hs"));
+        // A store at a path no OS accepts can't be read, as a password store that can't be reached.
+        let unreachable = dir.path().join("no\0store");
+        let vault = FileVault::new(&folders, &PasswordStore::Files(unreachable));
+        assert!(!FileVault::key_in_folder_store(&folders));
+
+        vault.put(App::Codex, &key(), &login()).await.unwrap();
+
+        assert!(FileVault::key_in_folder_store(&folders));
+        assert!(vault.get(App::Codex, &key()).await.unwrap().is_some());
+    }
+
+    #[test]
+    fn each_hotswap_home_gets_its_own_password_store_account() {
+        let default = key_account(&Folders::defaults(Path::new("/home/u")));
+        let moved = key_account(&Folders::moved_to(PathBuf::from("/tmp/a")));
+        let other = key_account(&Folders::moved_to(PathBuf::from("/tmp/b")));
+        assert_eq!(default, "vault-key");
+        assert!(moved.starts_with("vault-key-"));
+        assert_ne!(moved, other);
+    }
+}
