@@ -6,6 +6,7 @@ pub(crate) mod sign_in;
 
 use std::path::{Path, PathBuf};
 
+use hotswap_core::paths::CODEX_AUTH_FILE;
 use hotswap_core::setup::Setup;
 use hotswap_engine::login::part;
 use hotswap_engine::ports::{LoginParts, PortError};
@@ -13,6 +14,9 @@ use hotswap_engine::ports::{LoginParts, PortError};
 use crate::apps::AppFiles;
 use crate::files::{self, Owner};
 use crate::io_error;
+
+/// Codex's config, in its folder.
+const CONFIG_FILE: &str = "config.toml";
 
 pub(super) struct CodexFiles {
     home: PathBuf,
@@ -26,7 +30,7 @@ impl CodexFiles {
     }
 
     fn auth_json(&self) -> PathBuf {
-        self.home.join("auth.json")
+        self.home.join(CODEX_AUTH_FILE)
     }
 }
 
@@ -78,7 +82,7 @@ pub struct CodexConfig {
 ///
 /// Returns an error when the file can't be read or isn't valid TOML.
 pub fn codex_config(codex_home: &Path) -> Result<CodexConfig, PortError> {
-    let config = files::read_optional(&codex_home.join("config.toml")).map_err(io_error("read Codex's config.toml"))?;
+    let config = files::read_optional(&codex_home.join(CONFIG_FILE)).map_err(io_error("read Codex's config.toml"))?;
     let Some(table) = config.as_deref().map(parse_config).transpose()? else {
         return Ok(CodexConfig::default());
     };

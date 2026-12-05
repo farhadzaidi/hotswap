@@ -20,7 +20,8 @@ const EARLY_SWITCH_PERCENT: u8 = 90;
 /// The least time between two early checks of an app.
 const EARLY_CHECK_SPACING: SignedDuration = SignedDuration::from_mins(5);
 
-const EARLY_SWITCH_RANGE: std::ops::RangeInclusive<u8> = 50..=99;
+/// The early-switch percentages a person may choose.
+pub const EARLY_SWITCH_RANGE: std::ops::RangeInclusive<u8> = 50..=99;
 
 /// hotswap's settings. Only the daemon writes them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +95,9 @@ impl DebugSettings {
     }
 }
 
+/// How `settings.json` writes an early switch that is off.
+const EARLY_SWITCH_OFF: &str = "off";
+
 /// The early-switch override: another percentage, or off. Stored as a number or `"off"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "EarlySwitchRepr", into = "EarlySwitchRepr")]
@@ -115,7 +119,7 @@ impl TryFrom<EarlySwitchRepr> for EarlySwitch {
     fn try_from(repr: EarlySwitchRepr) -> Result<Self, Self::Error> {
         match repr {
             EarlySwitchRepr::Percent(percent) => Ok(EarlySwitch::Percent(percent)),
-            EarlySwitchRepr::Word(word) if word == "off" => Ok(EarlySwitch::Off),
+            EarlySwitchRepr::Word(word) if word == EARLY_SWITCH_OFF => Ok(EarlySwitch::Off),
             EarlySwitchRepr::Word(word) => Err(format!("expected a percentage or \"off\", not {word:?}")),
         }
     }
@@ -125,7 +129,7 @@ impl From<EarlySwitch> for EarlySwitchRepr {
     fn from(early_switch: EarlySwitch) -> Self {
         match early_switch {
             EarlySwitch::Percent(percent) => EarlySwitchRepr::Percent(percent),
-            EarlySwitch::Off => EarlySwitchRepr::Word(String::from("off")),
+            EarlySwitch::Off => EarlySwitchRepr::Word(String::from(EARLY_SWITCH_OFF)),
         }
     }
 }
@@ -153,11 +157,15 @@ pub struct Endpoints {
 pub enum SettingsError {
     #[error("claude-desktop can't switch on its own, because it has no usage-limit hook")]
     NoAutoSwap(App),
-    #[error("debug.early_switch must be from 50 to 99, or \"off\", not {0}")]
+    #[error(
+        "debug.early_switch must be from {min} to {max}, or \"off\", not {0}",
+        min = EARLY_SWITCH_RANGE.start(),
+        max = EARLY_SWITCH_RANGE.end()
+    )]
     EarlySwitch(u8),
-    #[error("debug.settle_seconds must be from 0 to 35, not {0}")]
+    #[error("debug.settle_seconds must be from 0 to {max}, not {0}", max = SETTLE.as_secs())]
     Settle(u32),
-    #[error("debug.early_check_minutes must be from 0 to 5, not {0}")]
+    #[error("debug.early_check_minutes must be from 0 to {max}, not {0}", max = EARLY_CHECK_SPACING.as_mins())]
     EarlyCheck(u32),
     #[error("debug.endpoints.{service} must start with http:// or https://, not {url}")]
     Endpoint { service: &'static str, url: String },

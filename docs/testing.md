@@ -1,6 +1,6 @@
 # hotswap: testing
 
-How hotswap is tested, layer by layer, and the rules every test follows. [development.md](development.md)
+How hotswap is tested, layer by layer, and the rules every test follows. [CONTRIBUTING.md](../CONTRIBUTING.md)
 says how to run the checks.
 
 ## Safety rules
@@ -35,12 +35,12 @@ No test, sandbox, or VM run touches the real machine:
 | Core unit tests | `crates/core` | Every rule as a pure function: account choice (with property tests), the limit decision, waits, notes, messages, banked resets, the list's layout and the guard that it draws every snapshot field (`LIST-15`), settings. |
 | Engine and adapter unit tests | `crates/engine`, `crates/adapters` | State saving and migration, the API boundary's error codes and snapshot values, the vault, the apps' files, the service files and commands, and the HTTP adapters against local `tiny_http` servers. |
 | Scenario tests | `crates/sandbox/tests/scenarios/` | The real engine with a fake of every port and a fake clock, driven through the API's requests as any client sends them. One scenario per rule; a six-hour wait runs instantly. `stopping.rs` runs the loop itself and stops it from outside while a login read never returns (`World::stall_login_reads`). |
-| Binary end-to-end tests | `crates/hotswap/tests/` | The real `hotswap` binary and daemon in a throwaway machine (`tests/support`): commands, hooks, install and uninstall, the desktop app, and the API on the daemon's socket (the handshake, unknown and malformed requests, `list --json`, `api endpoint`, a host's turn end with its progress and verdict, and a host's hold, whose connection stays open until the daemon stops). `stopping.rs` starts the daemon as an application would (below). On Windows, `windows.rs` does the same on a named pipe, and stops a daemon with a subscriber and a hold by `daemon.shutdown`. |
+| Binary end-to-end tests | `crates/hotswap/tests/` | The real `hotswap` binary and daemon in a throwaway machine (`tests/support`): commands, hooks, install and uninstall, the desktop app, and the API on the daemon's socket (the handshake, unknown and malformed requests, `list --json`, `api endpoint`, a host's turn end with its progress and verdict). `stopping.rs` starts the daemon as an application would (below). On Windows, `windows.rs` covers the daemon on a named pipe of its own, `api endpoint`, commands and the hook client reaching it, a switch, `install`'s hooks, and a stop by `daemon.shutdown` with a subscriber and a hold. The tests in `tests/shared` are written once and run on both, on the endpoint `api endpoint` names: a host's hold, whose connection stays open with nothing more on it until the daemon stops, and the log noting when each hold ends. |
 | Live sandbox | `crates/sandbox/src/live` | The real binary and daemon in a throwaway home, with fake servers and stand-ins for `claude`, `codex`, and the apps. `crates/sandbox/tests/live/remote.rs` runs `hotswap remote` end to end in one. |
 | Scenario scripts | `crates/sandbox/scenarios/` | Short scripts the sandbox runs end to end. `crates/sandbox/tests/live/scenario_files.rs` runs every one, so none rots. |
-| Node client | `crates/sandbox/tests/live/node_client.rs` | The example host client, `docs/examples/node/hotswap.mjs`, run by Node in a live sandbox: it lists accounts, follows a switch as events, gets a session's verdict, and reports a refusal's code. It passes with a note when `node` isn't on `PATH`. |
+| Node client | `crates/sandbox/tests/live/node_client.rs` | The example host client, `docs/examples/node/hotswap.mjs`, run by Node in a live sandbox: it lists accounts, follows a switch as events, holds a session, gets a session's verdict, and reports a refusal's code. It passes with a note when `node` isn't on `PATH`. |
 | Linux container | `tools/linux/` | Every test above on Debian, with no D-Bus session, so the vault key uses the folder store. |
-| Windows VM | `tools/windows/` | The workspace's tests, cross-built on the Mac, run in a Windows 11 ARM64 VM as a standard user. |
+| Windows VM | `tools/windows/` | The workspace's tests, cross-built on macOS or Linux, run as a standard user in a Windows 11 VM of the host's architecture (ARM64 or x64). |
 | Contract check | `tools/contract/` | The real Claude Code and Codex against fake servers, opt-in (see below). |
 | Test VMs | `tools/macos/vm/`, `tools/linux/vm/`, `tools/windows/console.sh` | The macOS and Ubuntu desktop VMs, and the Windows VM's console session, for checks by hand and by script (see below). |
 
@@ -93,9 +93,14 @@ as the program it is run as, and its Codex daemon listens on a Unix socket.
 
 ## Test machines
 
-The test VMs (`TEST-10`) run hotswap away from your machine; [development.md](development.md) says how to
-start each one. A script on the Mac starts and stops each, runs a command in it, copies files in and out,
-and saves its screen, with nobody at the screen.
+The test VMs (`TEST-10`) run hotswap away from your machine; [CONTRIBUTING.md](../CONTRIBUTING.md) says how to
+build and start each one, and what each host needs installed. Scripts on the host start and stop each VM,
+run a command in it, copy files in and out, and save its screen, with nobody at the screen.
+
+| Host | VMs it runs |
+| --- | --- |
+| macOS on Apple Silicon | Windows 11 ARM64 and Ubuntu arm64 (QEMU with the Hypervisor framework), macOS (Tart) |
+| Linux on x86-64 | Windows 11 x64 and Ubuntu amd64 (QEMU with KVM) |
 
 - **macOS VM:** the `admin` user, logged on to the desktop at boot.
 - **Ubuntu VM:** GNOME 50 on Wayland, with `hotswap` logged on at boot, and the user's service manager.

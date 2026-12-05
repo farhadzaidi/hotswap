@@ -12,6 +12,24 @@ use crate::env::Folders;
 use crate::files::{self, Owner};
 use crate::io_error;
 
+#[cfg(target_os = "linux")]
+mod secret_service;
+#[cfg(target_os = "linux")]
+use secret_service as os;
+
+/// The Keychain and Credential Manager open nothing when their store is made, so keyring's store, made
+/// once per process, can't keep a failure the way a Secret Service connection could.
+#[cfg(not(target_os = "linux"))]
+mod os {
+    pub(super) use keyring::{Entry, Error};
+
+    /// The OS store's entry for an item.
+    #[cfg_attr(test, expect(dead_code, reason = "unit tests never reach the real store"))]
+    pub(super) fn entry(service: &str, account: &str) -> Result<Entry, Error> {
+        Entry::new(service, account)
+    }
+}
+
 /// The folder in hotswap's data folder that stands in for a password store.
 const FOLDER: &str = "password-store";
 
@@ -58,7 +76,7 @@ impl PasswordItem {
         match &self.store {
             PasswordStore::Os => match self.os_entry()?.get_secret() {
                 Ok(secret) => Ok(Some(Secret::new(secret))),
-                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(os::Error::NoEntry) => Ok(None),
                 Err(error) => Err(describe(&error)),
             },
             PasswordStore::Files(folder) => Ok(files::read_optional(&self.file(folder)?)
@@ -93,7 +111,7 @@ impl PasswordItem {
     pub(crate) fn delete(&self) -> Result<(), PortError> {
         match &self.store {
             PasswordStore::Os => match self.os_entry()?.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Ok(()) | Err(os::Error::NoEntry) => Ok(()),
                 Err(error) => Err(describe(&error)),
             },
             PasswordStore::Files(folder) => {
@@ -117,12 +135,12 @@ impl PasswordItem {
         }
     }
 
-    fn os_entry(&self) -> Result<keyring::Entry, PortError> {
+    fn os_entry(&self) -> Result<os::Entry, PortError> {
         // A unit test must never reach the user's real password store; this proves none does.
         #[cfg(test)]
         panic!("a unit test reached the OS password store for {}", self.service);
         #[cfg(not(test))]
-        keyring::Entry::new(&self.service, &self.account).map_err(|error| describe(&error))
+        os::entry(&self.service, &self.account).map_err(|error| describe(&error))
     }
 }
 
@@ -136,8 +154,8 @@ fn remove_if_empty(folder: &Path) -> Result<(), PortError> {
 }
 
 /// A password-store error, without the secret some of them carry.
-fn describe(error: &keyring::Error) -> PortError {
-    use keyring::Error;
+fn describe(error: &os::Error) -> PortError {
+    use os::Error;
     PortError::new(match error {
         Error::NoDefaultStore => String::from("no password store is available"),
         Error::NoStorageAccess(cause) => format!("the password store refused access: {cause}"),

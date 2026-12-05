@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use hotswap_core::paths::{CODEX_HOME_VAR, CODEX_PROGRAM};
 use hotswap_engine::ports::PortError;
 use sysinfo::{ProcessRefreshKind, UpdateKind};
 
@@ -17,8 +18,12 @@ use crate::system::processes;
 /// The CLI inside the Codex app.
 const BUNDLED_CLI: &str = "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
 
-/// The command's name, which `PATH` finds it by.
-const CODEX: &str = "codex";
+/// The subcommand that runs Codex's server, which its daemon is.
+const APP_SERVER: &str = "app-server";
+/// The server's flag for where it listens, as `--listen <address>` or `--listen=<address>`.
+const LISTEN: &str = "--listen";
+/// The scheme of a Unix socket's address.
+const UNIX_SOCKET: &str = "unix://";
 
 /// Where the app is when the settings don't say. Only the macOS app's place is known so far, and the app
 /// isn't made for Linux.
@@ -48,7 +53,7 @@ impl AppProgram for CodexApp {
 
     fn restart_daemon(&self) -> Result<(), PortError> {
         if codex_daemon_runs()? {
-            self.cli.run(&["app-server", "daemon", "restart"])
+            self.cli.run(&[APP_SERVER, "daemon", "restart"])
         } else {
             Ok(())
         }
@@ -78,7 +83,7 @@ pub(crate) fn candidates(configured: Option<&Path>, codex_app: Option<&Path>) ->
     configured
         .map(Path::to_owned)
         .into_iter()
-        .chain([PathBuf::from(CODEX)])
+        .chain([PathBuf::from(CODEX_PROGRAM)])
         .chain(codex_app.map(|app| app.join(BUNDLED_CLI)))
         .collect()
 }
@@ -103,7 +108,7 @@ impl Cli {
         self.candidates
             .iter()
             .find_map(|candidate| self.locate(candidate))
-            .unwrap_or_else(|| PathBuf::from(CODEX))
+            .unwrap_or_else(|| PathBuf::from(CODEX_PROGRAM))
     }
 
     /// Where the candidate is: itself when it is a path, or the first match on `PATH` for a bare name.
@@ -124,7 +129,7 @@ impl Cli {
         for candidate in &self.candidates {
             let output = Command::new(candidate)
                 .args(args)
-                .env("CODEX_HOME", &self.codex_home)
+                .env(CODEX_HOME_VAR, &self.codex_home)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -158,7 +163,7 @@ fn is_program(path: &Path) -> bool {
 
 #[cfg(unix)]
 fn may_run(metadata: &fs::Metadata) -> bool {
-    std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0
+    std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & crate::files::mode::EXECUTE_BITS != 0
 }
 
 /// Windows runs any file it can open as a program.
@@ -182,14 +187,18 @@ fn codex_daemon_runs() -> Result<bool, PortError> {
 /// Codex's daemon is an `app-server` that listens on a Unix socket and runs as the managed daemon, with
 /// any other flags among those.
 fn is_codex_daemon(args: &[String]) -> bool {
-    let Some(start) = args.iter().position(|arg| arg == "app-server") else {
+    let Some(start) = args.iter().position(|arg| arg == APP_SERVER) else {
         return false;
     };
     let rest = &args[start + 1..];
     let on_socket = rest
         .windows(2)
-        .any(|pair| pair[0] == "--listen" && pair[1].starts_with("unix://"))
-        || rest.iter().any(|arg| arg.starts_with("--listen=unix://"));
+        .any(|pair| pair[0] == LISTEN && pair[1].starts_with(UNIX_SOCKET))
+        || rest.iter().any(|arg| {
+            arg.strip_prefix(LISTEN)
+                .and_then(|value| value.strip_prefix('='))
+                .is_some_and(|address| address.starts_with(UNIX_SOCKET))
+        });
     on_socket && rest.iter().any(|arg| arg == "--managed-daemon")
 }
 

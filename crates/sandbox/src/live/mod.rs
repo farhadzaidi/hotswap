@@ -46,6 +46,10 @@ enum SandboxError {
     Failed(String),
 }
 
+/// The option that names the sandbox, and the command that runs its fake services.
+const DIR_OPTION: &str = "--dir";
+const SERVE_COMMAND: &str = "serve";
+
 fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> SandboxError {
     let what = what.into();
     move |source| SandboxError::Io { what, source }
@@ -100,7 +104,7 @@ pub fn main() -> ExitCode {
 }
 
 fn run(mut args: Vec<String>) -> Result<ExitCode, SandboxError> {
-    let dir = take_option(&mut args, "--dir")?.map(PathBuf::from);
+    let dir = take_option(&mut args, DIR_OPTION)?.map(PathBuf::from);
     let Some(command) = args.first().cloned() else {
         println!("{USAGE}");
         return Ok(ExitCode::SUCCESS);
@@ -114,7 +118,7 @@ fn run(mut args: Vec<String>) -> Result<ExitCode, SandboxError> {
             print!("{}", setup::describe(&sandbox));
             println!("\nUse it from here with `sandbox ...`, or start a shell in it with `sandbox shell`.");
         }
-        "serve" => return setup::serve(&Root::find(dir)?).map(|()| ExitCode::SUCCESS),
+        SERVE_COMMAND => return setup::serve(&Root::find(dir)?).map(|()| ExitCode::SUCCESS),
         "down" => setup::down(Root::find(dir)?, flag(rest, "--rm"))?,
         "status" => print!("{}", setup::describe(&Root::find(dir)?)),
         "shell" => return setup::shell(&Root::find(dir)?),
@@ -170,6 +174,14 @@ impl Throwaway {
 impl Drop for Throwaway {
     fn drop(&mut self) {
         let _ = self.0.clone().remove();
+    }
+}
+
+/// Runs until a signal ends the process, as the long-running programs the sandbox stands in for do.
+fn until_stopped() -> ! {
+    loop {
+        // A park can end for no reason; only the signal ends the process.
+        std::thread::park();
     }
 }
 

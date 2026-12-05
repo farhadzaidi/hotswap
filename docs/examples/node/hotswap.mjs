@@ -207,7 +207,58 @@ export function createClient({ hotswap, client = { name: "hotswap.mjs", version:
     };
   }
 
-  return { request, listAccounts, subscribe };
+  /**
+   * Holds a session this host runs, so the daemon leaves it to the host, until the returned function is
+   * called: call it when the session starts, and the returned function when it ends. `request` can't hold,
+   * since it closes the connection once the result arrives, and closing ends the hold.
+   *
+   * Holds aren't kept across a daemon restart, so whenever the connection ends it holds again, after a
+   * pause that grows while it keeps failing. `onHeld` gets each `session_held` result; `onError` hears why
+   * an attempt failed.
+   *
+   * @param {object} options
+   * @param {string} options.app `claude-code` or `codex`.
+   * @param {string} options.session The session's ID; a Codex session's is its thread's.
+   * @param {(held: object) => void} [options.onHeld]
+   * @param {(error: Error) => void} [options.onError]
+   * @returns {() => Promise<void>} Ends the hold; resolves once the connection is closed.
+   */
+  function hold({ app, session, onHeld = () => {}, onError = () => {} }) {
+    const stop = new AbortController();
+    const { signal } = stop;
+    const holding = (async () => {
+      let pause = RETRY_FIRST_MS;
+      while (!signal.aborted) {
+        try {
+          const connection = await connect(hotswap, client, { type: "session.hold", app, session: { id: session } }, signal);
+          try {
+            // The daemon sends nothing after the result, so this waits until the connection ends.
+            for await (const message of connection.messages) {
+              if (message.type === "result") {
+                pause = RETRY_FIRST_MS;
+                onHeld(message.result);
+              } else if (message.type === "error") {
+                throw new ApiError(message.error);
+              }
+            }
+          } finally {
+            connection.close();
+          }
+        } catch (error) {
+          if (!signal.aborted) onError(error);
+        }
+        // An abort ends the pause early, and the loop with it.
+        await sleep(pause, undefined, { signal }).catch(() => {});
+        pause = Math.min(pause * 2, RETRY_LONGEST_MS);
+      }
+    })();
+    return () => {
+      stop.abort();
+      return holding;
+    };
+  }
+
+  return { request, listAccounts, subscribe, hold };
 }
 
 /**
@@ -293,6 +344,7 @@ const USAGE = `usage: node hotswap.mjs <hotswap> <command>
 
   list [--refresh]                  the accounts snapshot, as one line of JSON
   subscribe [<app>...]              the snapshot, then each event, one line of JSON each, until stopped
+  hold <app> <session>              holds the session until stopped; each hold's result as a line of JSON
   request <kind> [<fields>]         any request, with its other fields as a JSON object; progress goes
                                     to standard error`;
 
@@ -320,6 +372,22 @@ async function main([hotswap, command, ...rest]) {
         process.once("SIGTERM", resolve);
       });
       await unsubscribe();
+      return 0;
+    }
+    case "hold": {
+      const [app, session] = rest;
+      if (!app || !session) break;
+      const release = client.hold({
+        app,
+        session,
+        onHeld: print,
+        onError: (error) => console.error(`hotswap.mjs: ${describe(error)}; holding again`),
+      });
+      await new Promise((resolve) => {
+        process.once("SIGINT", resolve);
+        process.once("SIGTERM", resolve);
+      });
+      await release();
       return 0;
     }
     case "request": {

@@ -1,8 +1,10 @@
 //! Auto-swap: what happens when a turn ends or fails at a limit, the early switch, waits and wakes,
-//! continuing a Codex thread, and following up a spent reset as when an account comes back.
+//! continuing a Codex thread, following up a spent reset as when an account comes back, and checking a new
+//! login that may be out already.
 
 mod codex;
 mod early;
 pub(crate) mod hook;
+mod new_login;
 mod room;
 pub(crate) mod wake;

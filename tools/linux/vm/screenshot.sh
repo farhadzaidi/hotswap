@@ -5,6 +5,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=common.sh
 source "$here/common.sh"
 
 [[ $# -eq 1 ]] || { echo "Usage: $0 <file.png>" >&2; exit 2; }

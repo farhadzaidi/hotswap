@@ -7,6 +7,11 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+/// The service's name for the 5-hour window, among the windows a reset clears.
+pub(crate) const FIVE_HOUR_WINDOW: &str = "five_hour";
+/// The service's name for the extra weekly usage a reset clears.
+pub(crate) const OVERAGE_WINDOW: &str = "seven_day_overage_included";
+
 /// The banked resets a service listed for an account.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resets {
@@ -246,8 +251,8 @@ impl Grant {
             Some("fable") => Kind::Fable,
             Some("full" | "codex_rate_limits") => Kind::Full,
             _ => {
-                let five_hour = self.clears.iter().any(|window| window == "five_hour");
-                let other = self.clears.iter().any(|window| window != "five_hour");
+                let five_hour = self.clears.iter().any(|window| window == FIVE_HOUR_WINDOW);
+                let other = self.clears.iter().any(|window| window != FIVE_HOUR_WINDOW);
                 match (five_hour, other) {
                     (true, false) => Kind::FiveHour,
                     (false, true) => Kind::Weekly,

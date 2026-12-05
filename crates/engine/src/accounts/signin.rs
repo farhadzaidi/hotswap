@@ -11,16 +11,19 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hotswap_core::login::{SIGN_IN_LIFETIME, SaveReason};
-use hotswap_core::model::App;
+use hotswap_core::model::{AccountKey, App};
+use hotswap_core::paths::CODEX_HOME_VAR;
 use hotswap_core::refusal::Refusal;
+use hotswap_core::remote::command::{PROGRAM, SIGN_IN_ARGS};
 use hotswap_core::switching::Restore;
+use hotswap_core::switching::new_login::Arrival;
 use hotswap_core::time::shift;
 use jiff::SignedDuration;
 
 use crate::accounts::capture::{Active, Saved};
 use crate::accounts::listing::Seen;
 use crate::accounts::switch::Target;
-use crate::answer::{Answer, SignInStarted, SignInStep};
+use crate::answer::{AfterOut, Answer, OutAtSignIn, SignInStarted, SignInStep};
 use crate::api::Responder;
 use crate::engine::{Engine, EngineError};
 use crate::login::{Login, LoginError};
@@ -103,8 +106,8 @@ impl<P: Ports> Engine<P> {
             App::ClaudeCode => {
                 self.save_active(app, SaveReason::Outgoing).await?;
                 let step = SignInStep::Run {
-                    program: PathBuf::from("claude"),
-                    args: vec![String::from("auth"), String::from("login")],
+                    program: PathBuf::from(PROGRAM),
+                    args: SIGN_IN_ARGS.map(String::from).to_vec(),
                     add_env: BTreeMap::new(),
                 };
                 (step, None, Vec::new())
@@ -202,12 +205,9 @@ impl<P: Ports> Engine<P> {
                         trigger: Trigger::SignIn,
                     });
                 }
-                Ok(Answer::SignedIn {
-                    app,
-                    key: known.key,
-                    new_account: known.saved == Saved::New,
-                    warnings: Vec::new(),
-                })
+                Ok(self
+                    .signed_in(app, known.key, known.saved == Saved::New, Vec::new())
+                    .await)
             }
             Ok(Active::None | Active::Unknown(_)) if tries_left > 1 => {
                 let at = shift(self.now(), SIGN_IN_RETRY);
@@ -248,7 +248,7 @@ impl<P: Ports> Engine<P> {
         let step = SignInStep::Run {
             program,
             args: vec![String::from("login")],
-            add_env: BTreeMap::from([(String::from("CODEX_HOME"), home.clone())]),
+            add_env: BTreeMap::from([(String::from(CODEX_HOME_VAR), home.clone())]),
         };
         Ok((step, home))
     }
@@ -292,12 +292,43 @@ impl<P: Ports> Engine<P> {
         let switched = self
             .switch(App::Codex, Target::New(Login::Codex(login)), Trigger::SignIn, "login")
             .await?;
-        Ok(Answer::SignedIn {
-            app: App::Codex,
-            key: switched.key,
-            new_account: switched.saved == Some(Saved::New),
-            warnings: switched.warnings,
-        })
+        Ok(self
+            .signed_in(
+                App::Codex,
+                switched.key,
+                switched.saved == Some(Saved::New),
+                switched.warnings,
+            )
+            .await)
+    }
+
+    /// The answer to a finished sign-in, once the new account's usage is checked: an account that is out
+    /// already would fail the app's next turn, so auto-swap moves off it now.
+    async fn signed_in(&mut self, app: App, key: AccountKey, new_account: bool, mut warnings: Vec<Restore>) -> Answer {
+        let out = self.check_new_login(app, &key, Arrival::SignIn).await;
+        if let Some(OutAtSignIn {
+            then: AfterOut::Switched { warnings: more, .. },
+            ..
+        }) = &out
+        {
+            for restore in more {
+                if !warnings.contains(restore) {
+                    warnings.push(*restore);
+                }
+            }
+        }
+        Answer::SignedIn {
+            app,
+            key,
+            new_account,
+            warnings,
+            out,
+        }
+    }
+
+    /// Whether a sign-in through hotswap is under way for the app; its finish checks the new login.
+    pub(crate) fn signing_in(&self, app: App) -> bool {
+        !self.sign_ins.ids(|open| open == app).is_empty()
     }
 
     /// The desktop app's sign-in: quit the app, save its login, remove the login from this machine

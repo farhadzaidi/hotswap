@@ -7,6 +7,7 @@ use hotswap_core::model::{AccountKey, AccountName, App, SessionId};
 use hotswap_core::remote::command::ClaudeCommand;
 use hotswap_core::remote::setup::RemoteAccount;
 use hotswap_core::switching::Restore;
+use hotswap_core::switching::new_login::StayReason;
 use hotswap_core::usage::resets::Kind;
 use jiff::Timestamp;
 
@@ -41,6 +42,8 @@ pub(crate) enum Answer {
         key: AccountKey,
         new_account: bool,
         warnings: Vec<Restore>,
+        /// The account is out, and what auto-swap did about it.
+        out: Option<OutAtSignIn>,
     },
     /// The sign-in worked, but the service hasn't confirmed the account yet.
     SignInUnconfirmed(App),
@@ -173,6 +176,30 @@ pub(crate) enum AfterSpent {
     Banked { on: Option<AccountKey> },
     /// The active account was out, and the switch to the account failed, for the reason given.
     SwitchFailed { on: AccountKey, message: String },
+}
+
+/// A new active login that is out: when it is back, and what auto-swap did about it.
+#[derive(Debug)]
+pub(crate) struct OutAtSignIn {
+    /// The account that is out.
+    pub(crate) key: AccountKey,
+    pub(crate) back_at: Option<Timestamp>,
+    pub(crate) then: AfterOut,
+}
+
+/// What the app did about a new active login that is out.
+#[derive(Debug)]
+pub(crate) enum AfterOut {
+    Switched {
+        to: AccountKey,
+        /// What the switch stopped and couldn't bring back.
+        warnings: Vec<Restore>,
+    },
+    Stayed(StayReason),
+    /// The switch failed, for the reason given.
+    SwitchFailed {
+        message: String,
+    },
 }
 
 /// What `use` and `next` did.

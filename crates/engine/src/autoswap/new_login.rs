@@ -1,0 +1,91 @@
+//! The check when an app's active login becomes an account hotswap didn't switch to itself: a sign-in, or a
+//! login the watch noticed. The account may be out already, and the app's next turn would fail at its limit
+//! before anything else moved it, so its usage is read now and auto-swap moves off it as at a limit. Nothing
+//! failed, so nothing is woken.
+
+use std::collections::BTreeMap;
+
+use hotswap_core::model::{AccountKey, App};
+use hotswap_core::switching::new_login::{self, Arrival, Then};
+use hotswap_core::usage::cache::Read;
+
+use crate::accounts::switch::Target;
+use crate::answer::{AfterOut, OutAtSignIn};
+use crate::engine::Engine;
+use crate::notice::Trigger;
+use crate::ports::Ports;
+
+impl<P: Ports> Engine<P> {
+    /// Checks the app's new active login, `key`, and switches off it when it is out and auto-swap may.
+    /// Returns what it found when the account is out; `None` when it has room, its usage is unknown, or
+    /// nothing was read.
+    pub(crate) async fn check_new_login(
+        &mut self,
+        app: App,
+        key: &AccountKey,
+        arrival: Arrival,
+    ) -> Option<OutAtSignIn> {
+        let auto_swap = self.settings.auto_swap(app);
+        let saved_logins = self.state.logins(app).count();
+        if !new_login::reads_usage(arrival, app, auto_swap, saved_logins) {
+            return None;
+        }
+        let active = self.active(app).await;
+        // Another login may have landed since; that one gets its own check.
+        if active.key() != Some(key) {
+            return None;
+        }
+        let label = self.label(app, key);
+        let actives = BTreeMap::from([(app, active)]);
+        let mut reads = self.read_usage(vec![(app, key.clone())], &actives, false).await;
+        let Some(usage) = reads.get(&(app, key.clone())).and_then(Read::usage) else {
+            self.debug(|| format!("{app}: {arrival}, usage for {label} is unknown"));
+            return None;
+        };
+        let now = self.now();
+        if new_login::reads_others(&usage, auto_swap, saved_logins, now) {
+            let others = self
+                .usage_targets(app)
+                .into_iter()
+                .filter(|(_, other)| other != key)
+                .collect();
+            reads.extend(self.read_usage(others, &actives, false).await);
+        }
+        let candidates = self.candidates(app, &reads);
+        let Some(out) = new_login::decide(&candidates, key, auto_swap, now) else {
+            self.debug(|| format!("{app}: {arrival}, {label} has room ({usage})"));
+            return None;
+        };
+        let back_at = out.back_at;
+        let then = match out.then {
+            Then::Stay(reason) => {
+                self.log(&format!(
+                    "{app}: {arrival}, {label} is out ({usage}), staying: {reason}"
+                ));
+                AfterOut::Stayed(reason)
+            }
+            Then::Switch(to) => {
+                let to = to.key.clone();
+                let why = format!("{arrival}, the active account is out ({usage})");
+                match self.switch(app, Target::Saved(to), Trigger::UsageLimit, &why).await {
+                    Ok(switched) => AfterOut::Switched {
+                        to: switched.key,
+                        warnings: switched.warnings,
+                    },
+                    Err(error) => {
+                        let message = self.describe(&error);
+                        self.log(&format!(
+                            "{app}: the switch off {label}, which is out, failed: {message}"
+                        ));
+                        AfterOut::SwitchFailed { message }
+                    }
+                }
+            }
+        };
+        Some(OutAtSignIn {
+            key: key.clone(),
+            back_at,
+            then,
+        })
+    }
+}

@@ -98,6 +98,8 @@ pub enum ServiceState {
         loaded: bool,
     },
     NotInstalled,
+    /// Installed for another hotswap home (`HOTSWAP_HOME`), so it runs that home's daemon, not this one's.
+    OtherHome,
     /// This OS has no background service yet.
     Unsupported,
 }

@@ -8,7 +8,7 @@ use super::Context;
 use crate::output::messages::{self, blocker_text};
 use crate::output::style::{Cell, Color, Style};
 use crate::time::format_date;
-use crate::usage::resets::{Blocker, Kind};
+use crate::usage::resets::{Blocker, FIVE_HOUR_WINDOW, Kind, OVERAGE_WINDOW};
 
 impl Context<'_> {
     /// An account's banked resets by kind, such as `↻ 1 full · 3 Fable (cooldown) · next expires Dec 10`.
@@ -147,11 +147,11 @@ pub(crate) fn clears_names(clears: &[String], kind: ResetKind) -> Vec<&str> {
     let mut names: Vec<&str> = Vec::new();
     for window in clears {
         let name = match window.as_str() {
-            "five_hour" => "5h",
+            FIVE_HOUR_WINDOW => "5h",
             "seven_day_opus" => "Opus weekly",
             "seven_day_sonnet" => "Sonnet weekly",
-            "seven_day_overage_included" if kind == ResetKind::Fable => "Fable weekly",
-            "seven_day" | "seven_day_overage_included" => "weekly",
+            OVERAGE_WINDOW if kind == ResetKind::Fable => "Fable weekly",
+            "seven_day" | OVERAGE_WINDOW => "weekly",
             other => other,
         };
         if !names.contains(&name) {

@@ -5,6 +5,21 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// The Unix permission modes hotswap gives its files and folders, and the masks that read them.
+#[cfg(unix)]
+pub mod mode {
+    /// A file only its owner may read and write.
+    pub const OWNER_ONLY_FILE: u32 = 0o600;
+    /// A folder only its owner may open.
+    pub const OWNER_ONLY_FOLDER: u32 = 0o700;
+    /// Read, write, and execute for the owner, the group, and others.
+    pub const PERMISSION_BITS: u32 = 0o777;
+    /// The permission bits with setuid, setgid, and sticky, which an app's file keeps as they were.
+    pub const ALL_MODE_BITS: u32 = 0o7777;
+    /// Execute for the owner, the group, or others.
+    pub const EXECUTE_BITS: u32 = 0o111;
+}
+
 /// Whose file a write replaces, which decides its permissions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Owner {
@@ -41,7 +56,7 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, mode::OWNER_ONLY_FOLDER);
     builder.create(path)
 }
 
@@ -63,10 +78,11 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8], owner: Owner) -> io::Re
 #[cfg(unix)]
 fn mode(target: &Path, owner: Owner) -> u32 {
     use std::os::unix::fs::PermissionsExt;
-    const PRIVATE: u32 = 0o600;
     match owner {
-        Owner::Private => PRIVATE,
-        Owner::App => fs::metadata(target).map_or(PRIVATE, |meta| meta.permissions().mode() & 0o7777),
+        Owner::Private => mode::OWNER_ONLY_FILE,
+        Owner::App => fs::metadata(target).map_or(mode::OWNER_ONLY_FILE, |meta| {
+            meta.permissions().mode() & mode::ALL_MODE_BITS
+        }),
     }
 }
 

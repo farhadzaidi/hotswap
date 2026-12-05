@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 
-use super::command::{ClaudeCommand, Config};
+use super::command::{
+    BACKGROUND_FLAG, ClaudeCommand, Config, NAME_FLAG, PERMISSION_MODE_FLAG, REMOTE_CONTROL_FLAG, RESUME_FLAG,
+    SIGN_IN_ARGS, SIGN_OUT_ARGS,
+};
 use super::setup::PermissionMode;
 use crate::model::{JobId, SessionId};
 use crate::refusal::RemoteRefusal;
@@ -25,7 +28,6 @@ const MOVE_BACK_SPACING: SignedDuration = SignedDuration::from_mins(2);
 
 /// The flags that carry a session's permissions into its resumed run.
 const PERMISSION_FLAGS: [&str; 2] = ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"];
-const PERMISSION_MODE: &str = "--permission-mode";
 
 /// The message a session moved to the other config continues with.
 pub const CONTINUE_MESSAGE: &str = "[hotswap] hotswap stopped this session to move it to another account. \
@@ -54,9 +56,12 @@ fn given_name(name: Option<&str>) -> Option<&str> {
     name.filter(|name| !name.is_empty())
 }
 
-/// The first eight characters of a session ID, which is also its background job ID.
+/// How many characters of a session ID make its short form, which is also its background job ID.
+const SHORT_ID_CHARS: usize = 8;
+
+/// The start of a session ID, which is also its background job ID.
 pub fn short_id(id: &str) -> &str {
-    id.char_indices().nth(8).map_or(id, |(at, _)| &id[..at])
+    id.char_indices().nth(SHORT_ID_CHARS).map_or(id, |(at, _)| &id[..at])
 }
 
 /// The background job a session runs as when its status file names none: Claude Code names the job by the
@@ -116,12 +121,15 @@ pub fn permission_flags(args: &[String]) -> Vec<String> {
     while let Some(arg) = args.next() {
         if PERMISSION_FLAGS.contains(&arg.as_str()) {
             flags.push(arg.clone());
-        } else if arg == PERMISSION_MODE {
+        } else if arg == PERMISSION_MODE_FLAG {
             if let Some(mode) = args.next() {
                 flags.extend([arg.clone(), mode.clone()]);
             }
-        } else if let Some(mode) = arg.strip_prefix("--permission-mode=") {
-            flags.extend([PERMISSION_MODE.to_owned(), mode.to_owned()]);
+        } else if let Some(mode) = arg
+            .strip_prefix(PERMISSION_MODE_FLAG)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            flags.extend([PERMISSION_MODE_FLAG.to_owned(), mode.to_owned()]);
         }
     }
     flags
@@ -150,11 +158,11 @@ impl Moving<'_> {
 /// keeps only `--name` for the session's later starts.
 fn resume_args(to: Config, session: Moving, message: &str) -> Vec<String> {
     let name = session.name();
-    let mut args = vec!["--resume".to_owned(), session.id.to_string()];
+    let mut args = vec![RESUME_FLAG.to_owned(), session.id.to_string()];
     if to == Config::Remote {
-        args.extend(["--remote-control".to_owned(), name.to_owned()]);
+        args.extend([REMOTE_CONTROL_FLAG.to_owned(), name.to_owned()]);
     }
-    args.extend(["--name".to_owned(), name.to_owned()]);
+    args.extend([NAME_FLAG.to_owned(), name.to_owned()]);
     args.extend(session.flags.iter().cloned());
     args.push(message.to_owned());
     args
@@ -162,7 +170,7 @@ fn resume_args(to: Config, session: Moving, message: &str) -> Vec<String> {
 
 /// The command that resumes a session on `to` as a background session, with the continue message.
 pub fn resume_command(to: Config, remote: &Path, session: Moving) -> ClaudeCommand {
-    let mut args = vec!["--bg".to_owned()];
+    let mut args = vec![BACKGROUND_FLAG.to_owned()];
     args.extend(resume_args(to, session, CONTINUE_MESSAGE));
     ClaudeCommand::on(to, remote, args, session.folder.map(Path::to_path_buf))
 }
@@ -180,12 +188,12 @@ pub fn host_command(to: Config, remote: &Path, session: Moving) -> ClaudeCommand
 /// The command that starts a new remote session in `folder`, named `title`, in `mode`.
 pub fn new_session_command(remote: &Path, folder: &Path, title: &str, mode: PermissionMode) -> ClaudeCommand {
     let args = [
-        "--bg",
-        "--remote-control",
+        BACKGROUND_FLAG,
+        REMOTE_CONTROL_FLAG,
         title,
-        "--name",
+        NAME_FLAG,
         title,
-        "--permission-mode",
+        PERMISSION_MODE_FLAG,
         mode.as_str(),
         NEW_MESSAGE,
     ];
@@ -221,7 +229,7 @@ pub fn agents_command(config: Config, remote: &Path) -> ClaudeCommand {
 
 /// `claude auth login --email <email>` on the remote config, which fills the email in on the login page.
 pub fn login_command(remote: &Path, email: Option<&str>) -> ClaudeCommand {
-    let mut args = ClaudeCommand::words(&["auth", "login"]);
+    let mut args = ClaudeCommand::words(&SIGN_IN_ARGS);
     if let Some(email) = email {
         args.extend(["--email".to_owned(), email.to_owned()]);
     }
@@ -230,7 +238,7 @@ pub fn login_command(remote: &Path, email: Option<&str>) -> ClaudeCommand {
 
 /// `claude auth logout` on the remote config.
 pub fn logout_command(remote: &Path) -> ClaudeCommand {
-    ClaudeCommand::on(Config::Remote, remote, ClaudeCommand::words(&["auth", "logout"]), None)
+    ClaudeCommand::on(Config::Remote, remote, ClaudeCommand::words(&SIGN_OUT_ARGS), None)
 }
 
 /// The transcript line `/remote-control` → "Disconnect this session" writes. Claude Code reconnects a

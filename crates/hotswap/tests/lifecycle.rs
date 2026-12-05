@@ -229,6 +229,39 @@ fn healthy_machine() -> Machine {
 }
 
 #[test]
+fn without_codex_install_still_writes_its_hook_but_install_and_doctor_say_nothing_else_about_it() {
+    let machine = Machine::new();
+    machine.install_binary();
+    machine.uninstall_codex();
+
+    let install = machine.run("install --no-service");
+
+    assert!(install.succeeded(), "{install:?}");
+    assert_eq!(
+        read_json(&machine.codex_hooks_path())["hooks"]["Stop"],
+        json!([{"hooks": [{"type": "command", "command": command(&machine, "codex stop")}]}])
+    );
+    assert!(!install.stdout.contains("codex:"), "{}", install.stdout);
+    assert!(
+        install.stdout.ends_with(
+            "Left to do, once:\n  1. Start a new Claude Code session, so it loads the hooks.\n  \
+             2. Sign in to each of your accounts once: hotswap claude-code login.\n"
+        ),
+        "{}",
+        install.stdout
+    );
+
+    let doctor = machine.run("doctor");
+
+    let absent = format!(
+        "\nclaude-desktop\n  ! not installed at {}\n\ncodex\n  ! couldn't find the codex command; install it to use \
+         codex with hotswap\n",
+        machine.desktop_app().display()
+    );
+    assert!(doctor.stdout.ends_with(&absent), "{}", doctor.stdout);
+}
+
+#[test]
 fn doctor_passes_a_healthy_setup_and_warns_about_what_is_only_unusual() {
     let machine = healthy_machine();
 

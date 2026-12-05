@@ -9,6 +9,15 @@ ssh_key="${HOTSWAP_MACOS_SSH_KEY:-$vm_dir/id_ed25519}"
 ssh_port=22
 vm_log="$vm_dir/tart-run.log"
 
+# shellcheck source=../../lib/host.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../lib/host.sh"
+# Tart runs macOS through Apple's Virtualization framework, which only Apple Silicon Macs have.
+host_require macos aarch64 "The macOS VM runs in Tart, which needs an Apple Silicon Mac."
+if ! command -v tart >/dev/null; then
+    echo "Tart is missing. Install it with: brew install cirruslabs/cli/tart" >&2
+    exit 1
+fi
+
 # The other project's VM shares this host; a typo in HOTSWAP_MACOS_VM must never reach it.
 if [[ "$vm_name" == snappy-* ]]; then
     echo "Refusing to manage $vm_name: it belongs to another project." >&2
@@ -25,6 +34,7 @@ vm_running() {
         | python3 -I -c 'import json, sys; sys.exit(not any(v["Name"] == sys.argv[1] and v["State"] == "running" for v in json.load(sys.stdin)))' "$vm_name"
 }
 
+# shellcheck source=../../lib/vm-ssh.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../../lib/vm-ssh.sh"
 
 # `tart run` stays in the foreground for the VM's life, so it runs detached, with no window.

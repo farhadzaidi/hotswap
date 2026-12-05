@@ -28,13 +28,13 @@ const START_WAIT: Duration = Duration::from_secs(5);
 const FIRST_RETRY: Duration = Duration::from_millis(5);
 const LONGEST_RETRY: Duration = Duration::from_millis(100);
 
-/// The capabilities hotswap's own commands and hook client can need: every request kind but
-/// `events.subscribe`, which only hosts send, and every request field added later. A daemon that lacks one
-/// can't serve this build.
+/// The capabilities hotswap's own commands and hook client can need: every request kind but the ones only
+/// hosts send, and every request field added later. A daemon that lacks one can't serve this build.
 pub fn needed() -> impl Iterator<Item = &'static str> {
+    const HOSTS_ONLY: [&str; 2] = ["events.subscribe", "session.hold"];
     Request::KINDS
         .into_iter()
-        .filter(|&kind| kind != "events.subscribe")
+        .filter(|kind| !HOSTS_ONLY.contains(kind))
         .chain(Request::FIELDS)
 }
 
@@ -103,7 +103,8 @@ impl Client {
         &self.address
     }
 
-    /// Whether the background service is installed, which then starts the daemon and keeps it running.
+    /// Whether this home's background service is installed, which then starts the daemon and keeps it
+    /// running. Another home's service runs that home's daemon, so it doesn't count.
     pub fn service_installed(&self) -> bool {
         self.service.is_installed()
     }
@@ -268,8 +269,8 @@ fn check_hello(stream: &mut Stream, needs: &[&'static str]) -> Result<DaemonHell
     Ok(hello)
 }
 
-/// Starts the daemon: through the background service when it is installed, so the service manager keeps
-/// it running, else as this command's child. Returns the child.
+/// Starts the daemon: through the background service when it is installed for this home, so the service
+/// manager keeps it running, else as this command's child. Returns the child.
 fn start(service: &impl BackgroundService) -> Result<Option<Child>, ClientError> {
     if service.is_installed() {
         service.start().map_err(ClientError::Service)?;
@@ -315,6 +316,14 @@ mod tests {
     use hotswap_core::setup::ServiceState;
 
     use super::*;
+
+    #[test]
+    fn a_daemon_without_the_host_only_requests_still_serves_this_build() {
+        let needed: Vec<_> = needed().collect();
+        assert!(!needed.contains(&"events.subscribe"), "{needed:?}");
+        assert!(!needed.contains(&"session.hold"), "{needed:?}");
+        assert!(needed.contains(&"session.turn_ended"), "{needed:?}");
+    }
 
     /// A service manager that only records what it was asked.
     #[derive(Default)]

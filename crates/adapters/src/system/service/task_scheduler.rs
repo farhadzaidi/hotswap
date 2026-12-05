@@ -2,11 +2,12 @@
 
 use std::path::PathBuf;
 
+use hotswap_core::paths::HOTSWAP_HOME_VAR;
 use hotswap_core::setup::ServiceState;
 use hotswap_engine::ports::PortError;
 
-use super::{ARGS, BackgroundService, DESCRIPTION, ServiceSpec, xml_escape};
-use crate::env::Env;
+use super::{ARGS, BackgroundService, DESCRIPTION, Installation, ServiceSpec, xml_escape};
+use crate::env::{APP_FOLDER, Env};
 use crate::files::{self, Owner};
 use crate::{command, io_error};
 
@@ -22,11 +23,13 @@ const TASK_DEFINITION: &str = "logon-task.xml";
 ///
 /// Windows gives the task the user's own environment from the logon, not the installing shell's, so
 /// `PATH` and `CODEX_HOME` come from the user's environment variables. A moved `HOTSWAP_HOME` can't be
-/// carried, so it is refused.
+/// carried, so it is refused, and the task is always the default home's.
 pub struct TaskScheduler {
     definition: PathBuf,
     name: String,
     user: Option<String>,
+    /// This home's `HOTSWAP_HOME`. A moved home never has the task.
+    moved_to: Option<PathBuf>,
 }
 
 impl TaskScheduler {
@@ -37,30 +40,32 @@ impl TaskScheduler {
                 .home
                 .join("AppData")
                 .join("Local")
-                .join("hotswap")
+                .join(APP_FOLDER)
                 .join(TASK_DEFINITION),
             name: task_name(user.as_deref()),
             user,
+            moved_to: env.folders.moved_to.clone(),
         }
+    }
+
+    fn installation(&self) -> Installation {
+        // The task records no variables, so it reads as the default home's.
+        Installation::read(&self.definition, self.moved_to.as_deref(), |_| None)
     }
 }
 
 impl BackgroundService for TaskScheduler {
     fn is_installed(&self) -> bool {
-        self.definition.exists()
+        self.installation() == Installation::ThisHome
     }
 
     fn status(&self) -> ServiceState {
-        if !self.is_installed() {
-            return ServiceState::NotInstalled;
-        }
-        ServiceState::Installed {
-            loaded: schtasks(&["/query", "/tn", &self.name]).is_ok(),
-        }
+        self.installation()
+            .state(|| schtasks(&["/query", "/tn", &self.name]).is_ok())
     }
 
     fn install(&self, spec: &ServiceSpec) -> Result<(), PortError> {
-        if spec.env.iter().any(|(name, _)| *name == "HOTSWAP_HOME") {
+        if spec.env.iter().any(|(name, _)| *name == HOTSWAP_HOME_VAR) {
             return Err(PortError::new(
                 "a logon task can't carry HOTSWAP_HOME; install with --no-service",
             ));
@@ -83,7 +88,7 @@ impl BackgroundService for TaskScheduler {
 
     fn uninstall(&self) -> Result<(), PortError> {
         // The task's name is per user, not per home: only the home that installed it may remove it.
-        if !self.definition.exists() {
+        if !self.is_installed() {
             return Ok(());
         }
         // Each fails only when the task is gone or not running already.
@@ -163,8 +168,9 @@ fn task_xml(spec: &ServiceSpec, user: &str) -> String {
 /// Text as Task Scheduler reads a definition file: UTF-16, little-endian, after a byte-order mark, with
 /// Windows line endings.
 fn utf16_file(text: &str) -> Vec<u8> {
+    const BYTE_ORDER_MARK: u16 = 0xfeff;
     let text = text.replace('\n', "\r\n");
-    std::iter::once(0xfeff_u16)
+    std::iter::once(BYTE_ORDER_MARK)
         .chain(text.encode_utf16())
         .flat_map(u16::to_le_bytes)
         .collect()
@@ -174,7 +180,7 @@ fn utf16_file(text: &str) -> Vec<u8> {
 mod tests {
     use std::path::Path;
 
-    use super::super::testing::env;
+    use super::super::testing::{env, env_at, spec};
     use super::*;
 
     #[test]
@@ -234,5 +240,23 @@ mod tests {
             "a logon task can't carry HOTSWAP_HOME; install with --no-service"
         );
         assert!(!dir.path().join("AppData").exists());
+    }
+
+    #[test]
+    fn the_logon_task_is_the_default_homes_and_never_a_moved_homes() {
+        let dir = tempfile::tempdir().unwrap();
+        let default = TaskScheduler::new(&env_at(dir.path(), false));
+        let moved = TaskScheduler::new(&env_at(dir.path(), true));
+        assert_eq!(default.installation(), Installation::Absent);
+        files::create_private_dir(default.definition.parent().unwrap()).unwrap();
+        files::write_atomic(
+            &default.definition,
+            &utf16_file(&task_xml(&spec(), "jo")),
+            Owner::Private,
+        )
+        .unwrap();
+        assert!(default.is_installed());
+        assert_eq!(moved.installation(), Installation::OtherHome);
+        assert!(!moved.is_installed());
     }
 }

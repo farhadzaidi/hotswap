@@ -809,6 +809,7 @@ dependencies = [
  "hotswap-engine",
  "jiff",
  "keyring",
+ "keyring-core",
  "notify",
  "pbkdf2",
  "rusqlite",
@@ -824,6 +825,7 @@ dependencies = [
  "toml",
  "ureq",
  "windows-sys 0.61.2",
+ "zbus-secret-service-keyring-store",
 ]
 
 [[package]]

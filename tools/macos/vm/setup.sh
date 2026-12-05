@@ -5,6 +5,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=common.sh
 source "$here/common.sh"
 
 base_image="${HOTSWAP_MACOS_BASE_IMAGE:-ghcr.io/cirruslabs/macos-sequoia-base:latest}"

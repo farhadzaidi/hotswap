@@ -18,6 +18,9 @@ use tokio::sync::mpsc::error::TryRecvError;
 use crate::fakes::FakePorts;
 use crate::world::{Action, World};
 
+/// How long before a test begins its accounts were saved: longer than a usage reading is reused.
+const SETUP_SETTLES: SignedDuration = SignedDuration::from_secs(20);
+
 /// A request's result, or the API's error for it.
 pub type Reply = Result<Outcome, ApiError>;
 
@@ -58,13 +61,17 @@ impl Scenario {
     }
 
     /// An engine whose world has these accounts at the app's service, each signed in to and saved in
-    /// order, so the last one is active.
+    /// order, so the last one is active. They were saved a while before the test begins: a new login's usage
+    /// is read as it is noticed, and the test starts past the time that reading is reused, with no calls
+    /// counted yet.
     pub async fn with_accounts(app: App, handles: &[&str]) -> Self {
         let mut scenario = Self::new();
         for handle in handles {
             scenario.world.add_account(app.service(), handle);
             scenario.sign_in(app, handle).await;
         }
+        scenario.advance(SETUP_SETTLES).await;
+        scenario.world.forget_usage_calls(app.service());
         scenario
     }
 
@@ -214,6 +221,13 @@ impl Scenario {
             }) => Hold { messages },
             other => panic!("expected the session held, got {other:?}"),
         }
+    }
+
+    /// Closes the hold's connection, as a host does when its session ends, and lets the engine notice at once,
+    /// as the daemon's loop does.
+    pub async fn release(&mut self, hold: Hold) {
+        drop(hold);
+        self.engine.finish_closed_hold().await;
     }
 
     /// Lets time pass, running the timers that fall due on the way, in order. A task that runs meanwhile

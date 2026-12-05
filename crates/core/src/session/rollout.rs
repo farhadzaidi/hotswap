@@ -83,12 +83,17 @@ pub fn thread_of(file_name: &str) -> Option<&str> {
 }
 
 const UUID_LENGTH: usize = 36;
+/// Where a UUID's hyphens go: between its groups of 8, 4, 4, 4, and 12 hex digits.
+const UUID_HYPHENS: [usize; 4] = [8, 13, 18, 23];
 
 fn is_uuid(text: &str) -> bool {
     text.len() == UUID_LENGTH
-        && text.bytes().enumerate().all(|(at, byte)| match at {
-            8 | 13 | 18 | 23 => byte == b'-',
-            _ => byte.is_ascii_hexdigit(),
+        && text.bytes().enumerate().all(|(at, byte)| {
+            if UUID_HYPHENS.contains(&at) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
         })
 }
 

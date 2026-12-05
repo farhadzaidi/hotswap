@@ -29,6 +29,9 @@ use crate::ports::{ClaudeSessions, Ports, Processes, RemoteConfig, SessionFile};
 
 const APP: App = App::ClaudeCode;
 
+/// The kind a session status file gives a session started in a terminal.
+const INTERACTIVE: &str = "interactive";
+
 /// How many parents up the inside-the-orchestrator check looks: a command runs a few processes below the
 /// session, through its shell tool.
 const ANCESTORS: usize = 64;
@@ -114,7 +117,7 @@ impl<P: Ports> Engine<P> {
             .running(Config::Yours)
             .await?
             .into_iter()
-            .filter(|running| running.file.kind == "interactive" || running.is_background())
+            .filter(|running| running.file.kind == INTERACTIVE || running.is_background())
             .collect();
         Ok(Status {
             settings: self.settings.remote.clone(),

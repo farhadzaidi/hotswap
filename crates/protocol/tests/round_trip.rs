@@ -30,7 +30,7 @@ use hotswap_protocol::session::{DoneReason, Session, SessionRef, TurnEnded, Turn
 use hotswap_protocol::settings::{
     AppAutoSwap, AutoSwapSetting, AutoSwapSettings, DebugSettings, EarlySwitch, SettingsView,
 };
-use hotswap_protocol::sign_in::{RunCommand, SignInStep};
+use hotswap_protocol::sign_in::{AfterSignedInOut, RunCommand, SignInStep, SignedInOut};
 use hotswap_protocol::time::Time;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -394,6 +394,7 @@ fn outcomes() -> Vec<Outcome> {
             account: account(known_usage()),
             new_account: true,
             warnings: vec![],
+            out: None,
         },
         Outcome::SignInUnconfirmed { app: App::ClaudeCode },
         Outcome::SignInCancelled,
@@ -406,6 +407,17 @@ fn outcomes() -> Vec<Outcome> {
     ];
     outcomes.extend(early_switches().into_iter().map(|early_switch| Outcome::Settings {
         settings: settings(early_switch),
+    }));
+    outcomes.extend(signed_in_outs().into_iter().map(|then| Outcome::SignedIn {
+        app: App::ClaudeCode,
+        account: account(known_usage()),
+        new_account: false,
+        warnings: vec![],
+        out: Some(SignedInOut {
+            back_at: Some(at("2026-11-12T20:40:00Z")),
+            then,
+            message: "claude-code: work is out until 3:40 PM, so hotswap switched to personal".into(),
+        }),
     }));
     outcomes.extend(sign_in_steps().into_iter().map(|step| Outcome::SignInStarted {
         sign_in: "si-1".into(),
@@ -663,6 +675,19 @@ fn remote_outcomes() -> Vec<Outcome> {
         },
         Outcome::NothingQueued {
             message: Some("fix login (0f3c9a21): skipped: it did not stop".into()),
+        },
+    ]
+}
+
+fn signed_in_outs() -> Vec<AfterSignedInOut> {
+    vec![
+        AfterSignedInOut::Switched {
+            to: id("user-2/org-1", "personal"),
+        },
+        AfterSignedInOut::AutoSwapOff,
+        AfterSignedInOut::NoAccountWithRoom,
+        AfterSignedInOut::SwitchFailed {
+            message: "The Codex app did not quit. Quit it yourself and try again.".into(),
         },
     ]
 }
@@ -990,6 +1015,7 @@ fn the_samples_cover_every_variant_of_every_union() {
         ("Usage", usages().iter().map(json).collect()),
         ("EarlySwitch", early_switches().iter().map(json).collect()),
         ("SignInStep", sign_in_steps().iter().map(json).collect()),
+        ("AfterSignedInOut", signed_in_outs().iter().map(json).collect()),
         (
             "SessionSelector",
             [SessionSelector::All, SessionSelector::Named { name: "x".into() }]

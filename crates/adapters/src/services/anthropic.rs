@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::json;
-use crate::services::http::{API_TIMEOUT, Http, TOKEN_TIMEOUT, TokenAnswer, bearer, call, request_id, url};
+use crate::services::http::{
+    API_TIMEOUT, AUTHORIZATION, CONTENT_TYPE, Http, JSON_MEDIA_TYPE, REFRESH_GRANT, TOKEN_TIMEOUT, TokenAnswer, bearer,
+    call, request_id, url,
+};
 
 const API: &str = "https://api.anthropic.com";
 const TOKEN: &str = "https://platform.claude.com";
@@ -24,7 +27,7 @@ const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 const BETA: (&str, &str) = ("anthropic-beta", "oauth-2025-04-20");
 /// The usage read and the spend go out as Claude Code sends them; the reset inventory is Claude Code's.
 const USER_AGENT: (&str, &str) = ("user-agent", "claude-cli/2.1.322 (external, cli)");
-const JSON: (&str, &str) = ("content-type", "application/json");
+const JSON: (&str, &str) = (CONTENT_TYPE, JSON_MEDIA_TYPE);
 /// The time a spend gets; it is never tried again, so it gets longer than a read.
 const SPEND_TIMEOUT: Duration = Duration::from_secs(25);
 
@@ -55,7 +58,7 @@ impl AnthropicApi {
         token: &Secret<String>,
     ) -> Result<T, CallError> {
         let (http, url, authorization) = (self.http.clone(), url.to_owned(), bearer(token));
-        call(move || http.get(&url, &[("authorization", authorization.expose()), BETA], API_TIMEOUT)).await
+        call(move || http.get(&url, &[(AUTHORIZATION, authorization.expose()), BETA], API_TIMEOUT)).await
     }
 }
 
@@ -72,12 +75,7 @@ impl Anthropic for AnthropicApi {
     async fn usage(&self, access_token: &Secret<String>) -> Result<UsageReport, CallError> {
         let (http, url, authorization) = (self.http.clone(), self.usage_url.clone(), bearer(access_token));
         let usage: UsageAnswer = call(move || {
-            let headers = [
-                ("authorization", authorization.expose().as_str()),
-                BETA,
-                USER_AGENT,
-                JSON,
-            ];
+            let headers = [(AUTHORIZATION, authorization.expose().as_str()), BETA, USER_AGENT, JSON];
             http.get(&url, &headers, API_TIMEOUT)
         })
         .await?;
@@ -113,7 +111,7 @@ impl Anthropic for AnthropicApi {
         });
         let (http, authorization) = (self.http.clone(), bearer(access_token));
         let answer: SpendResult = call(move || {
-            let headers = [("authorization", authorization.expose().as_str()), BETA, USER_AGENT];
+            let headers = [(AUTHORIZATION, authorization.expose().as_str()), BETA, USER_AGENT];
             http.post(&url, &headers, &body, SPEND_TIMEOUT)
         })
         .await?;
@@ -131,7 +129,7 @@ impl Anthropic for AnthropicApi {
 
     async fn renew(&self, refresh_token: &Secret<String>, scopes: &[String]) -> Result<RenewedTokens, CallError> {
         let body = Secret::new(json::to_bytes(&RenewRequest {
-            grant_type: "refresh_token",
+            grant_type: REFRESH_GRANT,
             refresh_token: refresh_token.expose(),
             client_id: CLIENT_ID,
             scope: (!scopes.is_empty()).then(|| scopes.join(" ")),

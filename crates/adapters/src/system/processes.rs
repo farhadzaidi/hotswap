@@ -133,11 +133,12 @@ fn system() -> Result<System, PortError> {
 
 /// The command's name as Unix names it: Windows names a process by its file, `claude.exe`.
 fn command_name(name: &str) -> &str {
+    const EXE: &str = ".exe";
     if cfg!(windows) {
-        let length = name.len().saturating_sub(4);
+        let length = name.len().saturating_sub(EXE.len());
         if name
             .get(length..)
-            .is_some_and(|extension| extension.eq_ignore_ascii_case(".exe"))
+            .is_some_and(|extension| extension.eq_ignore_ascii_case(EXE))
         {
             return &name[..length];
         }

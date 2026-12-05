@@ -1,46 +1,100 @@
 # hotswap
 
-hotswap keeps several logins for Claude Code, the Claude desktop app, and Codex, and switches between
-them. Sign in to each account once; after that a switch is one command. When a Claude Code or Codex
-account nears or hits its usage limit, hotswap switches to the account with the most room, and the
-sessions that stopped carry on.
+**Run Claude Code and Codex across several accounts, and never get stopped by a usage limit.**
 
-One binary plays three roles: the command you run, a small daemon that owns all state, and the hook client
-that Claude Code and Codex run at each turn end.
+You sign in to each of your accounts once. From then on, hotswap keeps an eye on usage, and when the
+account you're on runs low or hits its limit, it switches to the account with the most room left. The
+session that got cut off picks up where it stopped, without you doing anything.
 
-## Operating systems
+You can also switch by hand at any time, with one command.
 
-| | macOS | Linux | Windows |
-| --- | --- | --- | --- |
-| Claude Code: switching and auto-swap | yes | yes | yes |
-| Codex: switching and auto-swap | CLI and app | CLI | CLI |
-| Claude desktop app | yes | no | not yet |
-| Background service | launchd agent | systemd user service | logon task |
-| Vault key | Keychain | Secret Service, else a private folder | Credential Manager |
+```sh
+hotswap list                  # every account, and how much of its usage is left
+hotswap claude-code use work  # switch Claude Code to the "work" account
+hotswap codex next            # switch Codex to whichever account has the most room
+```
+
+## What it does
+
+- **Keeps your logins.** Claude Code, the Claude desktop app, and Codex each get their own set of saved
+  logins. Switching swaps the login the app uses; you never sign in again.
+- **Switches on its own.** When an account hits its limit, hotswap moves to the account with the most
+  room, wakes the Claude Code sessions that stopped, and continues the Codex threads. It also switches a
+  little early, once an account passes 90% of a window while another is still below that, so most turns
+  never hit the limit at all. Signing in to an account that is already out, through hotswap or in the
+  app itself, moves on to one with room before a turn fails there.
+- **Shows usage at a glance.** `hotswap list` shows each account's 5-hour and weekly windows, when they
+  reset, and any banked resets you can spend.
+- **Holds accounts in reserve.** Mark an account as a reserve and hotswap only reaches for it when every
+  other account is out.
+- **Keeps sessions reachable from the Claude app.** `hotswap remote` runs Claude Code sessions on an
+  account set aside for it, with Remote Control on, so switches never cut them off and you can pick them
+  up from the Claude app, on your phone or computer.
+- **Keeps your secrets safe.** Saved logins are encrypted on disk, with the key in your system's password
+  store (Keychain, Credential Manager, or the Secret Service).
+- **Lets other apps in.** A local API lets a GUI or another tool show accounts, follow switches as they
+  happen, and run its own sessions ([docs/api.md](docs/api.md)).
+
+## Platforms
+
+|                                       | macOS         | Linux                  | Windows            |
+| ------------------------------------- | ------------- | ---------------------- | ------------------ |
+| Claude Code: switching and auto-swap  | ✓             | ✓                      | ✓                  |
+| Codex: switching and auto-swap        | CLI and app   | CLI                    | CLI                |
+| Claude desktop app                    | ✓             | — (no official app)    | not yet            |
+| Runs in the background with           | launchd       | systemd user service   | a logon task       |
+| Encryption key kept in                | Keychain      | Secret Service ¹       | Credential Manager |
+
+¹ Where no Secret Service is running, such as on a server, the key goes in a private folder instead, and
+`hotswap doctor` warns you.
 
 ## Install
 
-On macOS, create the local signing identity once, so a Keychain "Always Allow" survives rebuilds:
+You need [Rust](https://rustup.rs); the right toolchain installs itself on the first build.
+
+**macOS or Linux**
 
 ```sh
-tools/macos/signing-identity.sh
-```
-
-Then, on macOS or Linux:
-
-```sh
+git clone https://github.com/farhadzaidi/hotswap.git
+cd hotswap
+tools/macos/signing-identity.sh   # macOS only, once: keeps Keychain approvals across rebuilds
 tools/install.sh
 ```
 
-It builds a release binary, signs it on macOS, copies it to `~/.local/bin/hotswap`, and runs
-`hotswap install`. That writes the hooks, starts the background service, saves each app's active login,
-and prints the one-time steps left. Run it again after each change; it restarts the daemon.
+`tools/install.sh` builds hotswap, puts it at `~/.local/bin/hotswap`, sets up the hooks Claude Code and
+Codex run, starts the background service, and saves the login each app is using now. It ends by listing
+anything left for you to do. Run it again after you pull changes.
 
-On Windows, build `hotswap.exe`, copy it to `%LOCALAPPDATA%\Programs\hotswap\hotswap.exe`, and run
-`hotswap install` there.
+**Windows**
 
-`hotswap uninstall` removes the hooks and the service. `--purge` also deletes the saved logins, the vault
-key, and hotswap's files. The apps keep the logins they use now.
+Build `hotswap.exe`, copy it to `%LOCALAPPDATA%\Programs\hotswap\hotswap.exe`, and run
+`hotswap install` from there.
+
+**Check that it worked**
+
+```sh
+hotswap doctor
+```
+
+## Getting started
+
+The account you're signed in to now is saved by `install`. Add the others one at a time:
+
+```sh
+hotswap claude-code login     # sign in to another Claude account and save it
+hotswap codex login           # the same for Codex
+hotswap list                  # see them all
+```
+
+Each account is named after its display name or email address. To call it something else, use
+`hotswap <app> rename <old> <new>`.
+
+That's all the setup there is. Auto-swap is on by default; `hotswap auto off` turns it off if you'd
+rather only switch by hand.
+
+If something doesn't behave as you expect, turn on detailed logging with `hotswap debug on` and look in
+the log: `~/Library/Application Support/hotswap/hotswap.log` on macOS, `~/.local/share/hotswap/hotswap.log`
+on Linux, and `%LOCALAPPDATA%\hotswap\hotswap.log` on Windows.
 
 ## Commands
 
@@ -89,45 +143,28 @@ Apps: claude-code, claude-desktop, codex. Without an app, a command acts on ever
 hotswap <app> alone lists that app.
 ```
 
-Other programs reach the daemon through the same API the commands use; [docs/api.md](docs/api.md) is its
-reference, and `hotswap api endpoint` says where the daemon listens.
-
-## Checks
-
-| Where | Command | What it runs |
-| --- | --- | --- |
-| macOS | `tools/check.sh` | formatting, clippy, every test |
-| Linux | `tools/linux/check.sh` | the same, in a Debian container |
-| Windows | `tools/windows/start.sh`, then `tools/windows/check.sh` | clippy for Windows, then the tests in the Windows VM |
-
-`tools/contract/check.sh` is an opt-in check of the real Claude Code and Codex against fake servers.
-
-## Sandbox
-
-The sandbox runs the real binary and daemon in a throwaway home, with fake Anthropic and OpenAI servers
-and stand-ins for the apps. It never touches your logins, apps, or service manager.
+## Uninstall
 
 ```sh
-cargo build -p hotswap -p hotswap-sandbox
-target/debug/sandbox up                       # a sandbox in /tmp/hs-XXXXXX
-target/debug/sandbox account add anthropic work
-target/debug/sandbox signin claude-code work
-target/debug/sandbox list
-target/debug/sandbox shell                    # your shell, inside it
-target/debug/sandbox exec node docs/examples/node/hotswap.mjs hotswap subscribe   # a host, inside it
-target/debug/sandbox run crates/sandbox/scenarios/limit-switch.scenario
-target/debug/sandbox down --rm
+hotswap uninstall           # removes the hooks and the background service
+hotswap uninstall --purge   # also deletes every saved login, the encryption key, and hotswap's files
 ```
 
-`sandbox help` lists every command.
+Each app keeps the login it's using at the time.
 
-## Docs
+## How it works
 
-- [docs/architecture.md](docs/architecture.md): how hotswap is built, and its measured performance.
-- [docs/development.md](docs/development.md): the toolchain, the check scripts, the test machines, signing.
-- [docs/testing.md](docs/testing.md): the test layers and their safety rules.
-- [docs/spec.md](docs/spec.md): what hotswap does, rule by rule.
-- [docs/api.md](docs/api.md): the daemon's API, for programs that show accounts, follow events, or run
-  their own sessions.
-- [docs/examples/node/hotswap.mjs](docs/examples/node/hotswap.mjs): a complete API client in plain
-  JavaScript, with no dependencies.
+hotswap is one program in three roles:
+
+- **The daemon** runs in the background. It owns every saved login and all of hotswap's state, watches
+  the apps' login files, and makes every decision.
+- **The hook client** is what Claude Code and Codex run at the end of each turn. It tells the daemon how
+  the turn ended, and passes back the daemon's answer, such as "continue, you're on a new account now".
+- **Commands** like `hotswap list` send one request to the daemon and print its answer.
+
+[docs/architecture.md](docs/architecture.md) has the full picture, and [docs/spec.md](docs/spec.md)
+spells out every rule hotswap follows.
+
+## Working on hotswap
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers setting up, building, testing, and the test machines.

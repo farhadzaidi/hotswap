@@ -20,13 +20,16 @@ pub struct ClientHello {
     pub client: ClientInfo,
 }
 
+/// The field that names a message's kind, as the hello's `#[serde(tag)]` names it.
+const TAG: &str = "type";
+
 /// serde writes a struct's `type` tag, but schemars leaves it out of the struct's schema.
 fn with_hello_type(schema: &mut Schema) {
     if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        properties.insert("type".to_owned(), json!({"type": "string", "const": "hello"}));
+        properties.insert(TAG.to_owned(), json!({"type": "string", "const": "hello"}));
     }
     if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
-        required.insert(0, Value::from("type"));
+        required.insert(0, Value::from(TAG));
     }
 }
 

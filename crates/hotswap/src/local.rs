@@ -1,12 +1,16 @@
 //! What a command reads from the machine it runs on, outside the daemon: `settings.json` for what is set
 //! up before the engine runs, the variables set where the command runs, `PATH`, and where the hooks go.
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
-use hotswap_adapters::{Env, FileStore, codex_config};
+use hotswap_adapters::{Env, FileStore, codex_commands, codex_config};
 use hotswap_core::model::App;
+use hotswap_core::output::doctor::Version;
+use hotswap_core::paths::{CLAUDE_SETTINGS_FILE, SETTINGS_FILE};
 use hotswap_core::session;
-use hotswap_core::settings::Settings;
+use hotswap_core::settings::{Paths, Settings};
 use hotswap_core::setup::hook_files;
 use hotswap_engine::ports::{Store, StoreFile};
 use hotswap_engine::state::{self, LoadError};
@@ -27,7 +31,7 @@ pub fn settings(env: &Env) -> Result<Settings, LoadError> {
     let bytes = FileStore::new(&env.folders)
         .load(StoreFile::Settings)
         .map_err(|source| LoadError::Read {
-            file: "settings.json",
+            file: SETTINGS_FILE,
             source,
         })?;
     Ok(bytes
@@ -77,7 +81,7 @@ pub fn hook_files(env: &Env) -> [HookFile; 2] {
 
 /// The remote config's `settings.json`, which holds the remote hooks once remote is set up.
 pub fn remote_hook_file(env: &Env) -> PathBuf {
-    env.folders.remote_config().join("settings.json")
+    env.folders.remote_config().join(CLAUDE_SETTINGS_FILE)
 }
 
 /// The installed binary's path as the hook commands name it.
@@ -98,4 +102,38 @@ pub fn codex_hook_approved(env: &Env) -> bool {
     };
     codex_config(&env.codex_home)
         .is_ok_and(|config| hook_files::codex_approved(config.hook_states.iter().map(String::as_str), file))
+}
+
+/// The first line `--version` prints, from the first of the app's commands that runs. Whether one is found
+/// at all tells whether the app is installed where this command runs it.
+pub fn version(app: App, paths: &Paths) -> Version {
+    let Some(name) = app.command() else {
+        return Version::NoCommand;
+    };
+    let commands = match app {
+        App::Codex => codex_commands(paths),
+        App::ClaudeCode | App::ClaudeDesktop => vec![PathBuf::from(name)],
+    };
+    for command in commands {
+        let output = Command::new(&command)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        match output {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let line = text
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or(name);
+                return Version::Known(line.to_owned());
+            }
+            Ok(output) => return Version::Unknown(format!("{name} --version failed ({})", output.status)),
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {}
+            Err(error) => return Version::Unknown(format!("couldn't run {name} --version: {error}")),
+        }
+    }
+    Version::NotFound
 }

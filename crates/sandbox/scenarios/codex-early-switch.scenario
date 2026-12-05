@@ -3,10 +3,14 @@
 
 account add openai work
 account add openai personal
+# Auto-swap stays off while the accounts are added, so the daemon doesn't read each new login's
+# usage as it notices it, and the usage set below is what the hook reads.
+hotswap auto off
 signin codex work
 expect log contains codex: saved work
 signin codex personal
 expect log contains codex: saved personal
+hotswap auto on
 
 usage personal 5h=92
 codex turn-end t1

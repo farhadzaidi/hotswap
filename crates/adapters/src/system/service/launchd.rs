@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use hotswap_core::paths::HOTSWAP_HOME_VAR;
 use hotswap_core::setup::ServiceState;
 use hotswap_engine::ports::PortError;
 
-use super::{ARGS, BackgroundService, ServiceSpec, write_file, xml_escape};
+use super::{ARGS, BackgroundService, Installation, ServiceSpec, write_file, xml_escape, xml_unescape};
 use crate::env::Env;
 use crate::files;
 use crate::{command, io_error};
@@ -22,13 +23,20 @@ const BOOTSTRAP_RETRY: Duration = Duration::from_millis(100);
 /// A launchd agent in `~/Library/LaunchAgents`, in the user's GUI session.
 pub struct Launchd {
     plist: PathBuf,
+    /// This home's `HOTSWAP_HOME`, which the agent must record to be this home's.
+    moved_to: Option<PathBuf>,
 }
 
 impl Launchd {
     pub fn new(env: &Env) -> Self {
         Self {
             plist: env.home.join("Library/LaunchAgents").join(format!("{LABEL}.plist")),
+            moved_to: env.folders.moved_to.clone(),
         }
+    }
+
+    fn installation(&self) -> Installation {
+        Installation::read(&self.plist, self.moved_to.as_deref(), recorded_home)
     }
 
     fn bootstrap(&self, uid: &str) -> Result<(), PortError> {
@@ -47,15 +55,12 @@ impl Launchd {
 
 impl BackgroundService for Launchd {
     fn is_installed(&self) -> bool {
-        self.plist.exists()
+        self.installation() == Installation::ThisHome
     }
 
     fn status(&self) -> ServiceState {
-        if !self.is_installed() {
-            return ServiceState::NotInstalled;
-        }
-        let loaded = user_id().is_ok_and(|uid| launchctl(&print_args(&uid)).is_ok());
-        ServiceState::Installed { loaded }
+        self.installation()
+            .state(|| user_id().is_ok_and(|uid| launchctl(&print_args(&uid)).is_ok()))
     }
 
     fn install(&self, spec: &ServiceSpec) -> Result<(), PortError> {
@@ -68,7 +73,7 @@ impl BackgroundService for Launchd {
 
     fn uninstall(&self) -> Result<(), PortError> {
         // The label is per user, not per home: only the home that installed the agent may unload it.
-        if !self.plist.exists() {
+        if !self.is_installed() {
             return Ok(());
         }
         if let Ok(uid) = user_id() {
@@ -164,9 +169,20 @@ fn plist(spec: &ServiceSpec) -> String {
     text
 }
 
+/// The `HOTSWAP_HOME` an agent records, read back from the `EnvironmentVariables` that `plist` writes. Its
+/// values are escaped, so the key's tag can't appear inside one.
+fn recorded_home(plist: &str) -> Option<String> {
+    let (_, after_key) = plist.split_once(&format!("<key>{HOTSWAP_HOME_VAR}</key>"))?;
+    let (value, _) = after_key
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split_once("</string>")?;
+    Some(xml_unescape(value))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{env, spec, with_path};
+    use super::super::testing::{HOMES, env, env_at, spec, with_path};
     use super::*;
 
     #[test]
@@ -238,6 +254,38 @@ mod tests {
         assert_eq!(
             Launchd::new(&env(false, "/Users/u/.codex")).plist,
             PathBuf::from("/Users/u/Library/LaunchAgents/dev.hotswap.daemon.plist")
+        );
+    }
+
+    #[test]
+    fn the_plist_reads_back_the_hotswap_home_it_records() {
+        assert_eq!(recorded_home(&plist(&spec())), None);
+        let moved = ServiceSpec::new(
+            PathBuf::from("/x/hotswap"),
+            &with_path(env(true, "/Users/u/.codex"), "/usr/bin"),
+        );
+        assert_eq!(recorded_home(&plist(&moved)).as_deref(), Some("/tmp/hs & co"));
+    }
+
+    #[test]
+    fn the_agent_is_this_homes_only_when_it_records_this_homes_hotswap_home() {
+        for (installed_from, asked_from, expected) in HOMES {
+            let dir = tempfile::tempdir().unwrap();
+            let installer = env_at(dir.path(), installed_from);
+            let launchd = Launchd::new(&installer);
+            write_file(
+                &launchd.plist,
+                &plist(&ServiceSpec::new(PathBuf::from("/x/hotswap"), &installer)),
+            )
+            .unwrap();
+            let asker = Launchd::new(&env_at(dir.path(), asked_from));
+            assert_eq!(asker.installation(), expected, "{installed_from} {asked_from}");
+            assert_eq!(asker.is_installed(), expected == Installation::ThisHome);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            Launchd::new(&env_at(dir.path(), false)).installation(),
+            Installation::Absent
         );
     }
 }

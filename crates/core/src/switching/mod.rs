@@ -1,9 +1,10 @@
 //! When and where to switch: the account choice, the limit decision, waiting for an account to come back,
-//! continuing a Codex thread, what a spent reset changes, and how long the records behind those decisions
-//! are kept.
+//! continuing a Codex thread, what a spent reset or a new login that is out changes, and how long the
+//! records behind those decisions are kept.
 
 pub mod codex;
 pub mod limit;
+pub mod new_login;
 pub mod pick;
 pub mod reset;
 pub mod retention;

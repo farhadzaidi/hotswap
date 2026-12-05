@@ -209,6 +209,12 @@ impl Inner {
         }
         match self.key_item.read() {
             Ok(Some(stored)) => key_from(stored.expose()),
+            // A store that hides the key, such as a locked or different Secret Service collection, looks
+            // like one without it; a new key then would orphan the saved logins for good.
+            Ok(None) if self.has_saved_logins() => Err(PortError::new(
+                "the password store has no vault key for the saved logins: unlock it, or run \
+                 `hotswap uninstall --purge` to start over",
+            )),
             Ok(None) => new_key_in(&self.key_item),
             // With nothing saved yet, keeping the key in the fallback loses nothing. With saved logins, a
             // new key would orphan them, so the failure stands.
@@ -444,6 +450,16 @@ mod tests {
         assert_eq!(mode(&key_file(dir.path())), 0o600);
         assert_eq!(mode(&part_file(dir.path(), App::Codex, "oauth")), 0o600);
         assert_eq!(mode(&dir.path().join("vault/codex")), 0o700);
+    }
+
+    #[tokio::test]
+    async fn a_missing_key_with_saved_logins_is_an_error_not_a_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        vault(dir.path()).put(App::Codex, &key(), &login()).await.unwrap();
+        fs::remove_file(key_file(dir.path())).unwrap();
+
+        assert!(vault(dir.path()).get(App::Codex, &key()).await.is_err());
+        assert!(!key_file(dir.path()).exists());
     }
 
     #[tokio::test]

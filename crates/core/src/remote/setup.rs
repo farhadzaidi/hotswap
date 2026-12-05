@@ -24,6 +24,13 @@ pub const LINKED: [&str; 6] = ["projects", "CLAUDE.md", "skills", "agents", "com
 /// linked, and a remote config with a `projects` folder of its own is refused.
 const PROJECTS: &str = "projects";
 
+/// The key of a `.claude.json`'s settings for each folder, by the folder's path.
+const PROJECTS_KEY: &str = "projects";
+/// The key in a folder's settings that says you trusted it.
+const TRUSTED_KEY: &str = "hasTrustDialogAccepted";
+/// The key of a `.claude.json`'s MCP servers.
+const MCP_SERVERS_KEY: &str = "mcpServers";
+
 /// A Claude Code permission mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,14 +173,14 @@ fn default_mode(settings: &Value) -> PermissionMode {
 /// Whether a config's `.claude.json` trusts `folder`: it, or a folder above it, has
 /// `hasTrustDialogAccepted`.
 pub fn trusted(config: &Value, folder: &Path) -> bool {
-    let Some(projects) = config.get("projects") else {
+    let Some(projects) = config.get(PROJECTS_KEY) else {
         return false;
     };
     folder.ancestors().any(|folder| {
         folder
             .to_str()
             .and_then(|key| projects.get(key))
-            .and_then(|project| project.get("hasTrustDialogAccepted"))
+            .and_then(|project| project.get(TRUSTED_KEY))
             .and_then(Value::as_bool)
             == Some(true)
     })
@@ -331,32 +338,32 @@ pub fn remote_settings_file(yours: &Value, mode: PermissionMode, program: Progra
 pub fn remote_config_file(yours: &Value, remote: &Value) -> Value {
     let mut root = remote.as_object().cloned().unwrap_or_default();
     let mut projects = root
-        .get("projects")
+        .get(PROJECTS_KEY)
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
     let trusted = yours
-        .get("projects")
+        .get(PROJECTS_KEY)
         .and_then(Value::as_object)
         .into_iter()
         .flatten()
-        .filter(|(_, project)| project.get("hasTrustDialogAccepted").and_then(Value::as_bool) == Some(true));
+        .filter(|(_, project)| project.get(TRUSTED_KEY).and_then(Value::as_bool) == Some(true));
     for (folder, _) in trusted {
         let entry = projects
             .entry(folder.clone())
             .or_insert_with(|| Value::Object(Map::new()));
         if let Some(entry) = entry.as_object_mut() {
-            entry.insert("hasTrustDialogAccepted".into(), true.into());
+            entry.insert(TRUSTED_KEY.into(), true.into());
         } else {
-            *entry = serde_json::json!({"hasTrustDialogAccepted": true});
+            *entry = serde_json::json!({TRUSTED_KEY: true});
         }
     }
-    root.insert("projects".into(), Value::Object(projects));
+    root.insert(PROJECTS_KEY.into(), Value::Object(projects));
     let servers = yours
-        .get("mcpServers")
+        .get(MCP_SERVERS_KEY)
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()));
-    root.insert("mcpServers".into(), servers);
+    root.insert(MCP_SERVERS_KEY.into(), servers);
     root.insert("hasCompletedOnboarding".into(), true.into());
     root.insert("remoteDialogSeen".into(), true.into());
     Value::Object(root)

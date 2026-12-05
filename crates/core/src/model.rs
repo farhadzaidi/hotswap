@@ -8,6 +8,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::{paths, remote};
+
 /// A program whose login hotswap manages. The order of the variants is the order hotswap shows them in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -47,6 +49,21 @@ impl App {
     /// and they lag behind its memory while it runs, so its logins are saved by commands instead.
     pub const fn login_is_watched(self) -> bool {
         !matches!(self, App::ClaudeDesktop)
+    }
+
+    /// The command a person runs the app with; the desktop app has none.
+    pub const fn command(self) -> Option<&'static str> {
+        match self {
+            App::ClaudeCode => Some(remote::command::PROGRAM),
+            App::ClaudeDesktop => None,
+            App::Codex => Some(paths::CODEX_PROGRAM),
+        }
+    }
+
+    /// Whether the app is installed only when its command is found. Claude Code also runs from its IDE
+    /// extensions, which need no `claude` command, and the desktop app's setup says where it is.
+    pub const fn needs_its_command(self) -> bool {
+        matches!(self, App::Codex)
     }
 }
 

@@ -31,6 +31,9 @@ use super::commands::{self, HookRun};
 use super::root::Root;
 use super::{SandboxError, io_error, setup};
 
+/// How many of the log's last lines a failed `expect log` shows.
+const LOG_TAIL_LINES: usize = 15;
+
 /// How long a `log`, `list`, or `codex-calls` expectation waits to come true. Generous, because it only
 /// runs out when the expectation fails.
 const EXPECT_WAIT: Duration = Duration::from_secs(30);
@@ -141,7 +144,7 @@ fn expect(root: &Root, line: &str, last_hook: Option<&HookRun>) -> Result<(), St
         }
         (["log"], Some(text)) => {
             eventually(text, || fs::read_to_string(root.log()).unwrap_or_default()).map_err(|log| {
-                let tail: Vec<&str> = log.lines().rev().take(15).collect();
+                let tail: Vec<&str> = log.lines().rev().take(LOG_TAIL_LINES).collect();
                 let tail: Vec<&str> = tail.into_iter().rev().collect();
                 format!(
                     "  expected the log to contain: {text}\n  its last lines:\n    {}",

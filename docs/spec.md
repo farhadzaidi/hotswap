@@ -199,6 +199,17 @@ code or test names.
   and the app's whole `Cookies` database.
 - **LOGIN-11** A saved `codex` login holds the text of `auth.json`. hotswap accepts only ChatGPT
   logins (`auth_mode` is `chatgpt` and an `id_token` is present). It rejects API-key logins.
+- **LOGIN-12** A login made in the app can land on an account that is already out, such as by
+  Claude Code's `/login`, and the app's next turn would then fail at its limit. When the login watch
+  (`LOGIN-03`) finds `claude-code` or `codex` on another account than hotswap last saw active, while
+  auto-swap is on for the app and at least two logins are saved, hotswap reads that account's usage at
+  once, which may reuse a recent reading (`USAGE-04`, `USAGE-05`). When the account is out and
+  `PICK-01` chooses another account, hotswap switches to it as at a usage limit: it logs the switch
+  (`codex: login changed, the active account is out (5h 100%): side -> work`) and sends `switched` with
+  `usage_limit` (`API-43`). No turn failed, so it wakes nothing. Otherwise the app stays, and an out
+  account that stays is logged. hotswap's own switches don't count as a new login, since each one records
+  the account it switched to first, and neither do renewed tokens of the same account. While a sign-in
+  through hotswap is under way for the app, its finish checks the new account instead (`SIGNIN-05`).
 
 ## Identifying the active account (`IDENT`)
 
@@ -264,7 +275,9 @@ code or test names.
   - a usage limit;
   - a due early-switch check;
   - the end of the wait when every account is out;
-  - a Codex thread continuation.
+  - a Codex thread continuation;
+  - a new login: a finished sign-in (`SIGNIN-05`), or another account the login watch finds active
+    (`LOGIN-12`).
 
   Nothing reads usage on a timer while nothing is happening.
 - **USAGE-09** Some logins can't be read normally:
@@ -433,8 +446,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
 
 ## Choosing an account (`PICK`)
 
-- **PICK-01** To choose the next account for an app (`next`, a limit, the end of a wait), hotswap
-  considers the app's other saved logins that have room. It ranks them in this order:
+- **PICK-01** To choose the next account for an app (`next`, a limit, the end of a wait, a new login
+  that is out), hotswap considers the app's other saved logins that have room. It ranks them in this
+  order:
   1. Accounts that are not reserve accounts.
   2. The lowest peak usage.
   3. Known usage before unknown usage.
@@ -486,7 +500,8 @@ hotswap shows them in the list and spends one on request. It never spends one on
   hotswap tries to confirm the new account up to six times, 0.5 seconds apart. If it can't, it says
   the sign-in worked but it couldn't confirm the account yet, and to run `list` in a moment.
 
-  Signing in with Claude Code's own `/login` also works, because `LOGIN-03` saves the new login.
+  Signing in with Claude Code's own `/login` also works, because `LOGIN-03` saves the new login, and
+  `LOGIN-12` checks whether it is out.
 - **SIGNIN-02** `hotswap codex login`:
   1. hotswap saves the outgoing login.
   2. It runs `codex login` with `CODEX_HOME` set to a new, empty folder that the daemon makes in its
@@ -513,6 +528,25 @@ hotswap shows them in the list and spends one on request. It never spends one on
   terminal and browser, or a host's window. The daemon saves the outgoing login before it, and reads
   and saves the new login after it, so no login crosses the API (`API-21`). The CLI and hosts use the
   same steps (`API-59`–`API-65`).
+- **SIGNIN-05** A sign-in can land on an account that is already out, and the app's next turn would
+  then fail at its limit. So when a `claude-code` or `codex` sign-in finishes, hotswap reads the new
+  account's usage at once, which may reuse a recent reading (`USAGE-04`, `USAGE-05`). It reads the other
+  accounts only when the new one is out, auto-swap is on, and at least two logins are saved. When the
+  new account is out:
+  - with auto-swap on and another account that `PICK-01` chooses, hotswap switches to that account as
+    at a usage limit (`SWITCH-03`), and sends `switched` with `usage_limit`. No turn failed, so it wakes
+    nothing;
+  - otherwise the app stays on the new account.
+
+  The account is saved either way. The result says the account is out, when it is back (the time its
+  full windows reset), and what hotswap did:
+  - `claude-code: syed3 is out until 3:40 PM, so hotswap switched to work`;
+  - `claude-code: syed3 is out until 3:40 PM, and no other account has room, so hotswap stays on it`;
+  - `codex: syed3 is out until 3:40 PM, and auto-swap is off, so hotswap stays on it`.
+
+  A Codex sign-in that switches away quits and reopens the Codex app, and restarts its daemon, twice:
+  once to install the new login, and once to leave it. A new account with room, or whose usage is
+  unknown, changes nothing. The desktop app doesn't auto-swap, so its sign-in reads no usage.
 
 ## Signed-out and expired logins (`OUT`)
 
@@ -1203,7 +1237,8 @@ server, the hub, with its own background service and health record. The orchestr
   which prints the checklist failure of `REMOTE-34`. An unknown command says to run `hotswap help`. A command that needs an app and has none prints its usage and the list of apps.
 - **CLI-03** `help` works on any machine and needs no daemon. `hotswap` with no arguments prints the help.
 - **CLI-04** Every other command talks to the daemon. If no daemon answers, the command starts it,
-  through the background service when it is installed and directly otherwise, and then tries again.
+  through the background service when it is installed for this home (`DMN-08`) and directly otherwise,
+  and then tries again.
 - **CLI-05** The messages for the other commands:
   - `reserve`: `<app>: <name> is a reserve account: hotswap switches to it only when every other
     account is out`, or `<app>: <name> is no longer a reserve account`.
@@ -1400,6 +1435,9 @@ server, the hub, with its own background service and health record. The orchestr
   it if it fails. A daemon that exits cleanly, such as one that finds another daemon running, is not
   restarted. The service also carries the `PATH` from install time, so the daemon finds the same
   `codex` you do. There is one service per user: installing from a second `HOTSWAP_HOME` replaces it.
+  The service records the `HOTSWAP_HOME` it was installed from, or none for the default home, and it
+  counts as installed only for that home: hotswap starts the daemon through it, and `uninstall` removes
+  it, only from there. Every other home starts its daemon directly.
 
   Remote has no service of its own: the daemon starts and watches the orchestrator (`REMOTE-27`).
 
@@ -1421,10 +1459,11 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 - **API-02** `hotswap api endpoint` prints one line of JSON: the endpoint (a Unix socket's path or a
   named pipe's name), whether a daemon answers there, whether the endpoint is known to be the
   user's (always for a socket in its private folder, and for a pipe once the running daemon's pipe
-  passed the owner check), and whether the background service (`DMN-08`) is installed: `installed` or
-  `not_installed`. A host that ships its own copy of hotswap reads the last to know whether a service
-  owns the daemon. With `--start`, it first starts the daemon as other commands do (`CLI-04`), and waits
-  until it answers. It honours `HOTSWAP_HOME`. `help` doesn't list it.
+  passed the owner check), and whether the background service (`DMN-08`) is installed for this home:
+  `installed` or `not_installed`, which is also what a service installed for another home reads as. A
+  host that ships its own copy of hotswap reads the last to know whether a service owns the daemon.
+  With `--start`, it first starts the daemon as other commands do (`CLI-04`), and waits until it
+  answers. It honours `HOTSWAP_HOME`. `help` doesn't list it.
 - **API-03** Each message is a 4-byte little-endian length, then that many bytes of UTF-8 JSON holding
   one object. Either side closes the connection on a message over 8 MB, or one that isn't a JSON
   object.
@@ -1663,7 +1702,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   | --- | --- |
   | `app_changed` | Anything in an app's entry changed (`API-46`). It carries the whole entry. |
   | `settings_changed` | The settings changed. It carries them. |
-  | `switched` | hotswap switched an app's account, or a sign-in through hotswap moved the app to another: from which, to which, and why (`command`, which covers the switch after a spent reset, `sign_in`, `usage_limit`, `early_switch`, or `account_back`). |
+  | `switched` | hotswap switched an app's account, or a sign-in through hotswap moved the app to another: from which, to which, and why (`command`, which covers the switch after a spent reset, `sign_in`, `usage_limit`, which covers the switch off a new login that is out (`SIGNIN-05`, `LOGIN-12`), `early_switch`, or `account_back`). |
   | `account_saved` | A new account was saved, from any sign-in (`LOGIN-03`, `SIGNIN`). |
   | `signed_out` | A login got its signed-out mark (`OUT-01`). |
   | `account_back` | An account that was out has room again, by a new reading or by its reset time. |
@@ -1715,7 +1754,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   (`WAKE-02`); or `waiting`, with when it decides again and when the first account is back (`WAIT-01`).
 - **API-53** With `waits` off, the daemon answers `done` (`handed_off`) at once and follows up itself:
   it leaves wakes for the session and for the session that started it (`HEADLESS-03`), or continues the
-  Codex thread with `codex queue` (`CODEX-05`).
+  Codex thread with `codex queue` (`CODEX-05`). It never follows up a session a client holds
+  (`API-80`), so for such a session `waits` off gets `bad_request`, naming `waits`, and the turn end
+  does nothing: the client that holds the session runs it and needs the verdict.
 - **API-54** With `waits` on, a Codex limit leads to a verdict instead of `codex queue`: `continue`
   when the thread is due a continuation (`CODEX-05`), and `done` otherwise. Its `restart` is on: a
   running Codex process keeps the login it started with (`CODEX-04`), so the host starts a new one
@@ -1723,8 +1764,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   settle time.
 - **API-55** A host that runs sessions:
   - holds each session it runs for as long as it runs, so the daemon leaves it to the host (`API-79`);
-  - reports every turn end of every session it runs, so the early switch runs and left wakes go out
-    (`EARLY`, `WAKE-05`);
+  - reports every turn end of every session it runs, with `waits` on, so the early switch runs and
+    left wakes go out (`EARLY`, `WAKE-05`), and it gets each verdict (`API-53`);
   - reports a turn that failed at a usage limit as `usage_limit`;
   - passes the transcript path when it has one, so notes and markers are found;
   - starts its sessions with the saved login: none of the variables of `APP-02`, and Codex's own
@@ -1755,7 +1796,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   the app and the session's ID, sends nothing more on that connection, and keeps the hold until the
   client closes the connection or the daemon stops, which closes it without a message. `claude-desktop`
   gets `not_supported`. Holds live in memory only; a client holds its sessions again after a daemon
-  restart. The log notes, in detail, when a hold starts and when it ends.
+  restart. The log notes, in detail, when a hold starts and when it ends: as soon as its client closes the
+  connection, and for each hold still open, as the daemon stops.
 - **API-80** While any open connection holds a session, the daemon never continues it itself. For a
   held Codex thread:
   - the rollout watch still handles its limit marker, so a later turn end over the same marker is an
@@ -1766,7 +1808,10 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 
   Nothing else changes: the client's own `session.turn_ended` gets its verdict as for any session
   (`API-54`). A Claude Code session is woken only through its own client's verdict, so a hold changes
-  nothing for it.
+  nothing for it. A turn end of a held session with `waits` off is refused (`API-53`), since nothing would
+  follow it up. So when hotswap's hooks run in a held session after all (`API-57`), the Codex hook and a
+  headless session's failure hook change nothing, and their hook client exits 0 (`API-58`); the host's
+  own report carries the turn.
 - **API-81** When a hold ends, the daemon treats the session as any other again. Ending a hold continues
   nothing by itself.
 
@@ -1791,7 +1836,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     saves the login as one switch (`SIGNIN-02`);
   - `claude-desktop`: it saves the app's new login.
 
-  It answers `signed_in`, with the account's entry and whether the account is new, or
+  It answers `signed_in`, with the account's entry, whether the account is new, and, when the account is
+  out, when it is back, what hotswap did about it, and a message that says so (`SIGNIN-05`); or
   `sign_in_unconfirmed` (`SIGNIN-01`).
 - **API-63** `sign_in.cancel` ends a sign-in. A sign-in that isn't finished within 30 minutes ends by
   itself. A new `sign_in.begin` for the same app ends the one before, once the new one has started; a
@@ -1865,14 +1911,16 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   1. writes the Claude Code hooks (`LIMIT-01`) into `~/.claude/settings.json` and the Codex hook
      (`CODEX-01`) into `$CODEX_HOME/hooks.json`. It replaces older hotswap entries and keeps every other
      hook, including other commands in the same group. hotswap recognizes its own entries by the
-     command, whether the path is single-quoted, double-quoted, or bare;
+     command, whether the path is single-quoted, double-quoted, or bare. It writes them whether or not
+     the apps are installed, so they work once an app is;
   2. registers and starts the background service, unless `--no-service` is given;
-  3. saves each app's active login;
-  4. prints the one-time steps left, in order:
+  3. saves each app's active login, and prints it for each app that isn't absent (`INST-06`);
+  4. prints the one-time steps left, in order, leaving out what concerns an absent app:
      - add the install folder to `PATH`, if it is missing;
      - approve the Codex hook: run `codex` in a terminal and trust it, or use `/hooks` there;
      - start a new Claude Code session, so it loads the hooks;
-     - sign in to each account once (`SIGNIN`).
+     - sign in to each account once (`SIGNIN`), naming `hotswap <app> login` for each app that isn't
+       absent.
 - **INST-02** A hook's command is `<install path> hook <app> <event>`, with the path quoted for the shell
   when it needs quoting. The events are `stop-failure`
   and `stop` for Claude Code, `remote-stop-failure` and `remote-stop` in the remote config
@@ -1898,19 +1946,22 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   it. The logins the apps use now stay as they are.
 - **INST-05** `hotswap doctor` prints sections with `✓`, `!`, and `✗` lines, and exits 1 when any check
   fails. It never starts the daemon, which judges each app's setup (`APP-02`), so without a running
-  daemon an app's setup and accounts are unknown. A missing desktop app, a missing service, and fewer
+  daemon an app's setup and accounts are unknown. An absent app (`INST-06`), a missing service, and fewer
   than two saved logins are warnings; an active login that isn't saved is a failure.
   - **hotswap section:**
     - the OS;
     - the install path, and whether it is on `PATH`;
     - whether the daemon runs, whether it speaks this build's API version with every capability the
       CLI needs (`API-15`), and whether it is this build;
-    - whether the background service is installed;
+    - whether the background service is installed, and for this home: one installed for another home
+      warns;
     - the last log line;
     - whether debug logging or any debug override is on.
-  - **One section per app:**
+  - **One section per app.** An absent app's section is one warning that says why: the setup problem
+    (`not available on this OS`, `not installed at <path>`), or `couldn't find the codex command;
+    install it to use codex with hotswap`. Otherwise:
     - its setup problem;
-    - the app's version (`claude --version`, `codex --version`);
+    - the app's version (`claude --version`, `codex --version`). A missing `claude` command warns;
     - whether the hooks are present and current. A hook is current when it has the same command,
       matcher, `asyncRewake`, and timeout as `install` writes. Missing or outdated events are named.
       `disableAllHooks` in Claude Code's settings fails;
@@ -1935,6 +1986,17 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 
     The daemon reports the sign-in and the orchestrator (`API-68`). Without it, they are unknown, which
     warns.
+
+- **INST-06** An app is **absent** when hotswap can't use it here at all, and it has nothing to set up,
+  check, or sign in to:
+  - its setup problem (`APP-02`) is that this OS lacks it or it is not installed where the settings say:
+    the desktop app on Linux and Windows (`PLAT-03`), or on macOS without the app;
+  - or it needs its command and the command isn't found where the client runs it: `codex`, found as
+    `doctor` finds it for its version (the configured command, `PATH`, then the Codex app's own). Claude
+    Code is never absent for want of `claude`, since its IDE extensions run without it.
+
+  `doctor` and `install` judge absence the same way and say no more about an absent app than that
+  (`INST-01`, `INST-05`).
 
 ## Secrets and privacy (`SEC`)
 
@@ -2087,10 +2149,10 @@ These are targets. The latest measurements are in [architecture.md](architecture
   subscribes, sees a switch arrive as events, and gets a verdict for a session that hit a limit. Where
   Node.js isn't installed, the test passes with a note that it was skipped.
 - **TEST-10** Test machines run hotswap for checks by hand and by script: a macOS VM, an Ubuntu VM with a
-  GNOME Wayland desktop, and the Windows VM. A script on the Mac starts and stops each, runs a command in
-  it, copies files in and out, and saves its screen, with no person at the screen. On Windows, a script
-  runs a command in the logged-on console session, where Credential Manager and the logon task work.
-  None of them is the owner's machine.
+  GNOME Wayland desktop, and the Windows VM. A script on the host (macOS, or Linux for the Ubuntu and
+  Windows VMs) starts and stops each, runs a command in it, copies files in and out, and saves its
+  screen, with no person at the screen. On Windows, a script runs a command in the logged-on console
+  session, where Credential Manager and the logon task work. None of them is the owner's machine.
 - **TEST-12** The `claude` stand-in plays what remote needs, only inside a sandbox, keeping its files
   where Claude Code keeps them for the config `CLAUDE_CONFIG_DIR` names (or `~/.claude`): status files
   in `sessions/`, job records in `jobs/<job ID>/state.json`, and its background process in

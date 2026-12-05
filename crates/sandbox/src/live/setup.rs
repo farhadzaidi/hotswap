@@ -10,10 +10,15 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hotswap_core::paths::{CODEX_HOME_VAR, HOTSWAP_HOME_VAR, SETTINGS_FILE};
 use jiff::Timestamp;
 use serde_json::json;
 
-use super::root::{Root, runs_in};
+use super::root::{HOME_VAR, PATH_VAR, Root, TMP_FOLDER, runs_in};
+use super::stand_in::{
+    APP_SERVER, CLAUDE_STAND_IN, CODEX_STAND_IN, HOTSWAP_STAND_IN, INSTALL, LISTEN_FLAG, MANAGED_DAEMON_FLAG,
+    NO_SERVICE_FLAG,
+};
 use super::{SandboxError, io_error};
 use crate::guards::guarded_settings;
 use crate::services::{AccountSource, FakeAccounts, FakeServices};
@@ -21,6 +26,13 @@ use crate::services::{AccountSource, FakeAccounts, FakeServices};
 /// How long a background process gets to start or stop.
 const START_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
+
+/// The names the background processes are recorded under.
+const SERVICES_PROCESS: &str = "services";
+const DAEMON_PROCESS: &str = "daemon";
+const CODEX_DAEMON_PROCESS: &str = "codex-daemon";
+/// The variable that names the user's shell.
+const SHELL_VAR: &str = "SHELL";
 
 /// Starts a sandbox: its folders and settings, the fake services, the stand-ins, `install --no-service`,
 /// and the daemon. Whatever started is stopped again when a later step fails.
@@ -47,7 +59,7 @@ fn start(root: &Root, me: &Path, hotswap: &Path) -> Result<(), SandboxError> {
         root.codex_home(),
         root.hotswap_home(),
         root.bin(),
-        root.path().join("tmp"),
+        root.path().join(TMP_FOLDER),
         root.sessions(),
         root.work(),
         root.pids(),
@@ -58,7 +70,7 @@ fn start(root: &Root, me: &Path, hotswap: &Path) -> Result<(), SandboxError> {
     #[cfg(target_os = "macos")]
     fs::create_dir_all(crate::guards::desktop_stand_in(&root.apps()))
         .map_err(io_error("create the desktop app's stand-in"))?;
-    for stand_in in ["claude", "codex", "hotswap"] {
+    for stand_in in [CLAUDE_STAND_IN, CODEX_STAND_IN, HOTSWAP_STAND_IN] {
         symlink(me, root.bin().join(stand_in)).map_err(io_error("link the stand-ins"))?;
     }
     symlink(hotswap, root.installed_hotswap()).map_err(io_error("link hotswap"))?;
@@ -71,8 +83,8 @@ fn start(root: &Root, me: &Path, hotswap: &Path) -> Result<(), SandboxError> {
     write_shell_prompts(root)?;
 
     let install = root
-        .command(root.bin().join("hotswap"))
-        .args(["install", "--no-service"])
+        .command(root.bin().join(HOTSWAP_STAND_IN))
+        .args([INSTALL, NO_SERVICE_FLAG])
         .output()
         .map_err(io_error("run hotswap install"))?;
     fs::write(root.path().join("install.out"), &install.stdout).map_err(io_error("save install's output"))?;
@@ -92,16 +104,16 @@ fn start_services(root: &Root, me: &Path) -> Result<String, SandboxError> {
     let log = File::create(root.path().join("services.log")).map_err(io_error("create services.log"))?;
     let child = root
         .command(me)
-        .arg("--dir")
+        .arg(super::DIR_OPTION)
         .arg(root.path())
-        .arg("serve")
+        .arg(super::SERVE_COMMAND)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(io_error("open services.log"))?)
         .stderr(log)
         .process_group(0)
         .spawn()
         .map_err(io_error("start the fake services"))?;
-    root.record_pid("services", child.id())?;
+    root.record_pid(SERVICES_PROCESS, child.id())?;
     wait_for("the fake services to start", || {
         fs::read_to_string(root.services_url()).ok()
     })
@@ -112,15 +124,15 @@ fn start_services(root: &Root, me: &Path) -> Result<String, SandboxError> {
 fn start_codex_daemon(root: &Root) -> Result<(), SandboxError> {
     let socket = format!("unix://{}", root.codex_daemon_socket().display());
     let child = root
-        .command(root.bin().join("codex"))
-        .args(["app-server", "--listen", &socket, "--managed-daemon"])
+        .command(root.bin().join(CODEX_STAND_IN))
+        .args([APP_SERVER, LISTEN_FLAG, &socket, MANAGED_DAEMON_FLAG])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .map_err(io_error("start the stand-in Codex daemon"))?;
-    root.record_pid("codex-daemon", child.id())
+    root.record_pid(CODEX_DAEMON_PROCESS, child.id())
 }
 
 /// The fake services, in the foreground until they are stopped.
@@ -152,7 +164,7 @@ fn start_daemon(root: &Root) -> Result<(), SandboxError> {
         .process_group(0)
         .spawn()
         .map_err(io_error("start the daemon"))?;
-    root.record_pid("daemon", child.id())?;
+    root.record_pid(DAEMON_PROCESS, child.id())?;
     // It logs this once it listens and watches the login files. Connecting to find out would leave a
     // failed request in the log.
     let started = format!("daemon: started (pid {})", child.id());
@@ -182,13 +194,13 @@ fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> Result<T, Sa
 }
 
 fn write_settings(root: &Root, url: &str) -> Result<(), SandboxError> {
-    let mut settings = guarded_settings(&root.apps(), &root.bin().join("codex"), url);
+    let mut settings = guarded_settings(&root.apps(), &root.bin().join(CODEX_STAND_IN), url);
     // The sandbox logs every step, and shortens the timings so a scenario runs in seconds.
     settings["debug"]["log"] = json!(true);
     settings["debug"]["settle_seconds"] = json!(2);
     settings["debug"]["early_check_minutes"] = json!(0);
     let text = serde_json::to_string_pretty(&settings).map_err(|error| SandboxError::Failed(error.to_string()))?;
-    fs::write(root.hotswap_home().join("settings.json"), text).map_err(io_error("write settings.json"))
+    fs::write(root.hotswap_home().join(SETTINGS_FILE), text).map_err(io_error("write settings.json"))
 }
 
 /// Shells started in the sandbox read their startup files from its home, so these mark the prompt.
@@ -235,9 +247,9 @@ fn shut_down_daemon(root: &Root) {
 
 /// Starts the user's shell in the sandbox, with a prompt that says so.
 pub fn shell(root: &Root) -> Result<ExitCode, SandboxError> {
-    let program = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
+    let program = std::env::var_os(SHELL_VAR).unwrap_or_else(|| "/bin/sh".into());
     let mut command = inside(root, &program);
-    command.env("SHELL", &program);
+    command.env(SHELL_VAR, &program);
     println!("entering the sandbox at {}; exit to leave", root.path().display());
     let status = command.status().map_err(io_error("start the shell"))?;
     println!("left the sandbox");
@@ -255,12 +267,12 @@ pub fn exec(root: &Root, program: &str, args: &[String]) -> SandboxError {
 /// tools still run, and the terminal's settings.
 fn inside(root: &Root, program: impl AsRef<OsStr>) -> Command {
     let mut path = root.bin().into_os_string();
-    if let Some(outer) = std::env::var_os("PATH") {
+    if let Some(outer) = std::env::var_os(PATH_VAR) {
         path.push(":");
         path.push(outer);
     }
     let mut command = root.command(program);
-    command.env("PATH", path);
+    command.env(PATH_VAR, path);
     for name in ["TERM", "COLORTERM", "LANG", "LC_ALL", "LC_CTYPE"] {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
@@ -278,14 +290,14 @@ pub fn describe(root: &Root) -> String {
     let url = fs::read_to_string(root.services_url()).unwrap_or_default();
     let mut text = format!("sandbox {}\n", root.path().display());
     for (label, value) in [
-        ("HOME", root.home().display().to_string()),
-        ("HOTSWAP_HOME", root.hotswap_home().display().to_string()),
-        ("CODEX_HOME", root.codex_home().display().to_string()),
+        (HOME_VAR, root.home().display().to_string()),
+        (HOTSWAP_HOME_VAR, root.hotswap_home().display().to_string()),
+        (CODEX_HOME_VAR, root.codex_home().display().to_string()),
         ("stand-ins", root.bin().display().to_string()),
         ("log", root.log().display().to_string()),
-        ("services", format!("{url} {}", process("services"))),
-        ("daemon", process("daemon")),
-        ("codex daemon", process("codex-daemon")),
+        ("services", format!("{url} {}", process(SERVICES_PROCESS))),
+        ("daemon", process(DAEMON_PROCESS)),
+        ("codex daemon", process(CODEX_DAEMON_PROCESS)),
     ] {
         let _ = writeln!(text, "  {label:<13} {value}");
     }

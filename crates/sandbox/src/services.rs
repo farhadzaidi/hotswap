@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use hotswap_core::model::Service;
+use hotswap_core::service::status;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,8 +20,16 @@ use tiny_http::{Header, Server};
 /// How long a new account's windows run before they reset.
 const FIVE_HOUR_RESET: SignedDuration = SignedDuration::from_hours(2);
 const WEEKLY_RESET: SignedDuration = SignedDuration::from_hours(72);
+/// How long each of ChatGPT's usage windows lasts.
+const FIVE_HOUR_WINDOW: SignedDuration = SignedDuration::from_hours(5);
+const WEEKLY_WINDOW: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// How long renewed tokens last.
 const TOKEN_LIFETIME_SECS: i64 = 8 * 60 * 60;
+/// Anthropic's names for its windows, which a reset names the windows it clears by.
+pub(crate) const FIVE_HOUR_NAME: &str = "five_hour";
+pub(crate) const SEVEN_DAY_NAME: &str = "seven_day";
+/// Anthropic's answer when the account holds none of the reset it was asked to spend.
+pub(crate) const UNAVAILABLE: &str = "unavailable";
 
 /// One account at a fake service.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,7 +71,7 @@ impl FakeReset {
             id: id.to_owned(),
             kind: kind.to_owned(),
             count,
-            clears: vec![String::from("five_hour"), String::from("seven_day")],
+            clears: vec![String::from(FIVE_HOUR_NAME), String::from(SEVEN_DAY_NAME)],
             blocked: None,
             expires_at: None,
         }
@@ -114,7 +123,7 @@ impl FakeAccount {
             .resets
             .iter_mut()
             .find(|reset| reset.id == id && reset.count > 0)
-            .ok_or_else(|| String::from("unavailable"))?;
+            .ok_or_else(|| String::from(UNAVAILABLE))?;
         if let Some(blocked) = &reset.blocked {
             return Err(blocked.clone());
         }
@@ -126,8 +135,8 @@ impl FakeAccount {
                 resets_at: None,
             };
             match window.as_str() {
-                "five_hour" => self.five_hour = unused,
-                "seven_day" => self.weekly = unused,
+                FIVE_HOUR_NAME => self.five_hour = unused,
+                SEVEN_DAY_NAME => self.weekly = unused,
                 _ => {}
             }
         }
@@ -296,7 +305,8 @@ fn respond(mut request: tiny_http::Request, source: &AccountSource) {
     } else {
         source.load().map(|accounts| answer(&call, &accounts, now))
     };
-    let answer = answered.unwrap_or_else(|error| Answer::new(500, json!({"error": error.to_string()})));
+    let answer = answered
+        .unwrap_or_else(|error| Answer::new(status::INTERNAL_SERVER_ERROR, json!({"error": error.to_string()})));
     let mut response = tiny_http::Response::from_string(answer.body.to_string()).with_status_code(answer.status);
     for (name, value) in [("content-type", "application/json".to_owned())]
         .into_iter()
@@ -337,7 +347,7 @@ fn is_spend(path: &str) -> bool {
 
 /// Spends a banked reset as each service does, changing the account.
 fn spend(call: &Call, accounts: &mut FakeAccounts) -> Answer {
-    let refused = Answer::new(401, json!({"error": "unknown or revoked token"}));
+    let refused = Answer::new(status::UNAUTHORIZED, json!({"error": "unknown or revoked token"}));
     let (service, token, prefix, field) = if call.path == CONSUME {
         (Service::OpenAi, call.workspace.as_deref(), "w-", "credit_id")
     } else {
@@ -354,13 +364,12 @@ fn spend(call: &Call, accounts: &mut FakeAccounts) -> Answer {
     let spent = account.spend(&id);
     let left: u32 = account.resets.iter().map(|reset| reset.count).sum();
     match (service, spent) {
-        (Service::Anthropic, Ok(reset)) => Answer::new(
-            200,
-            json!({"result": "reset", "resets_left": left, "cleared": reset.clears}),
-        ),
-        (Service::Anthropic, Err(why)) => Answer::new(200, json!({"result": why, "reason": why, "resets_left": left})),
-        (Service::OpenAi, Ok(_)) => Answer::new(200, json!({"code": "reset", "windows_reset": 2})),
-        (Service::OpenAi, Err(_)) => Answer::new(200, json!({"code": "no_credit"})),
+        (Service::Anthropic, Ok(reset)) => {
+            Answer::ok(json!({"result": "reset", "resets_left": left, "cleared": reset.clears}))
+        }
+        (Service::Anthropic, Err(why)) => Answer::ok(json!({"result": why, "reason": why, "resets_left": left})),
+        (Service::OpenAi, Ok(_)) => Answer::ok(json!({"code": "reset", "windows_reset": 2})),
+        (Service::OpenAi, Err(_)) => Answer::ok(json!({"code": "no_credit"})),
     }
 }
 
@@ -378,6 +387,10 @@ impl Answer {
             retry_after: None,
         }
     }
+
+    fn ok(body: Value) -> Self {
+        Self::new(status::OK, body)
+    }
 }
 
 /// The answer to one call, from the accounts as they are at `now`.
@@ -388,39 +401,33 @@ fn answer(call: &Call, accounts: &FakeAccounts, now: Timestamp) -> Answer {
             .and_then(|handle| accounts.get(service, handle))
     };
     let bearer = call.bearer.as_deref();
-    let refused = Answer::new(401, json!({"error": "unknown or revoked token"}));
-    let bad_grant = Answer::new(400, json!({"error": "invalid_grant"}));
+    let refused = Answer::new(status::UNAUTHORIZED, json!({"error": "unknown or revoked token"}));
+    let bad_grant = Answer::new(status::BAD_REQUEST, json!({"error": "invalid_grant"}));
     let path = call.path.split('?').next().unwrap_or_default();
     match path {
         "/api/oauth/profile" => match usable(find(Service::Anthropic, bearer, "a-")) {
-            Some(account) => Answer::new(
-                200,
-                json!({
-                    "account": {"uuid": format!("u-{}", account.handle), "email": account.email, "display_name": account.handle},
-                    "organization": {"uuid": format!("o-{}", account.handle)},
-                }),
-            ),
+            Some(account) => Answer::ok(json!({
+                "account": {"uuid": format!("u-{}", account.handle), "email": account.email, "display_name": account.handle},
+                "organization": {"uuid": format!("o-{}", account.handle)},
+            })),
             None => refused,
         },
         "/api/oauth/usage" => match usable(find(Service::Anthropic, bearer, "a-")) {
             Some(account) => usage(account, now, |five, week| {
                 json!({
-                    "five_hour": {"utilization": five.used, "resets_at": five.resets_at},
-                    "seven_day": {"utilization": week.used, "resets_at": week.resets_at},
+                    FIVE_HOUR_NAME: {"utilization": five.used, "resets_at": five.resets_at},
+                    SEVEN_DAY_NAME: {"utilization": week.used, "resets_at": week.resets_at},
                     "cedar_ember": {"eligible": true, "grants": grants(account)},
                 })
             }),
             None => refused,
         },
         "/v1/oauth/token" => match usable(find(Service::Anthropic, call.refresh_token().as_deref(), "r-")) {
-            Some(account) => Answer::new(
-                200,
-                json!({
-                    "access_token": format!("a-{}", account.handle),
-                    "refresh_token": format!("r-{}", account.handle),
-                    "expires_in": TOKEN_LIFETIME_SECS,
-                }),
-            ),
+            Some(account) => Answer::ok(json!({
+                "access_token": format!("a-{}", account.handle),
+                "refresh_token": format!("r-{}", account.handle),
+                "expires_in": TOKEN_LIFETIME_SECS,
+            })),
             None => bad_grant,
         },
         "/backend-api/wham/usage" => match usable(find(Service::OpenAi, call.workspace.as_deref(), "w-")) {
@@ -435,8 +442,8 @@ fn answer(call: &Call, accounts: &FakeAccounts, now: Timestamp) -> Answer {
                 let held = account.resets.iter().filter(|reset| reset.count > 0);
                 json!({
                     "rate_limit": {
-                        "primary_window": window(five, 5 * 60 * 60),
-                        "secondary_window": window(week, 7 * 24 * 60 * 60),
+                        "primary_window": window(five, FIVE_HOUR_WINDOW.as_secs()),
+                        "secondary_window": window(week, WEEKLY_WINDOW.as_secs()),
                     },
                     "rate_limit_reset_credits": {
                         "available_count": held.clone().count(),
@@ -448,21 +455,18 @@ fn answer(call: &Call, accounts: &FakeAccounts, now: Timestamp) -> Answer {
         },
         "/backend-api/wham/rate-limit-reset-credits" => {
             match usable(find(Service::OpenAi, call.workspace.as_deref(), "w-")) {
-                Some(account) => Answer::new(200, json!({"credits": credits(account)})),
+                Some(account) => Answer::ok(json!({"credits": credits(account)})),
                 None => refused,
             }
         }
         "/oauth/token" => match usable(find(Service::OpenAi, call.refresh_token().as_deref(), "cr-")) {
-            Some(account) => Answer::new(
-                200,
-                json!({
-                    "access_token": format!("ca-{}", account.handle),
-                    "refresh_token": format!("cr-{}", account.handle),
-                }),
-            ),
+            Some(account) => Answer::ok(json!({
+                "access_token": format!("ca-{}", account.handle),
+                "refresh_token": format!("cr-{}", account.handle),
+            })),
             None => bad_grant,
         },
-        _ => Answer::new(404, json!({"error": "not found"})),
+        _ => Answer::new(status::NOT_FOUND, json!({"error": "not found"})),
     }
 }
 
@@ -514,10 +518,10 @@ fn usage(account: &FakeAccount, now: Timestamp, shape: impl FnOnce(FakeWindow, F
     if let Some(until) = account.rate_limited_until.filter(|&until| until > now) {
         return Answer {
             retry_after: Some(until.duration_since(now).as_secs().max(1)),
-            ..Answer::new(429, json!({"error": "rate limited"}))
+            ..Answer::new(status::TOO_MANY_REQUESTS, json!({"error": "rate limited"}))
         };
     }
-    Answer::new(200, shape(account.five_hour.at(now), account.weekly.at(now)))
+    Answer::ok(shape(account.five_hour.at(now), account.weekly.at(now)))
 }
 
 #[cfg(test)]

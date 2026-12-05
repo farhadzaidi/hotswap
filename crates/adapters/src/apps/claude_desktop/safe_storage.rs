@@ -11,16 +11,18 @@ use sha1::Sha1;
 const PREFIX: &[u8] = b"v10";
 const SALT: &[u8] = b"saltysalt";
 const ITERATIONS: u32 = 1003;
-const IV: [u8; 16] = [b' '; 16];
+/// AES-128's key and block size, in bytes.
+const KEY_LEN: usize = 16;
+const IV: [u8; KEY_LEN] = [b' '; KEY_LEN];
 
 pub(super) struct SafeStorage {
-    key: Secret<[u8; 16]>,
+    key: Secret<[u8; KEY_LEN]>,
 }
 
 impl SafeStorage {
     pub(super) fn from_password(password: &[u8]) -> Self {
         Self {
-            key: Secret::new(pbkdf2::pbkdf2_hmac_array::<Sha1, 16>(password, SALT, ITERATIONS)),
+            key: Secret::new(pbkdf2::pbkdf2_hmac_array::<Sha1, KEY_LEN>(password, SALT, ITERATIONS)),
         }
     }
 

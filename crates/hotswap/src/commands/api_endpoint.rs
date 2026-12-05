@@ -14,8 +14,9 @@ struct Report {
     /// The endpoint is known to be the user's: always for a socket in its private folder, and for a pipe
     /// once a connection passed the owner check.
     owner_checked: bool,
-    /// Whether a background service runs the daemon. A host that bundles its own copy of hotswap mustn't stop
-    /// a daemon the service owns, which the service would start again from the installed copy.
+    /// Whether a background service runs this home's daemon; one installed for another home doesn't. A host
+    /// that bundles its own copy of hotswap mustn't stop a daemon the service owns, which the service would
+    /// start again from the installed copy.
     service: Service,
 }
 

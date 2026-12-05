@@ -36,6 +36,9 @@ pub mod part {
     pub const AUTH: &str = "auth";
 }
 
+/// The key in Claude Code's `oauth` part that holds when its access token expires.
+const EXPIRES_AT: &str = "expiresAt";
+
 /// Why parts don't make a login. Messages never quote the parts, which hold secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum LoginError {
@@ -200,8 +203,8 @@ impl ClaudeCodeLogin {
         oauth.insert("accessToken".into(), tokens.access_token.expose().as_str().into());
         oauth.insert("refreshToken".into(), tokens.refresh_token.expose().as_str().into());
         match tokens.expires_in.and_then(|lasts| now.checked_add(lasts).ok()) {
-            Some(at) => oauth.insert("expiresAt".into(), at.as_millisecond().into()),
-            None => oauth.remove("expiresAt"),
+            Some(at) => oauth.insert(EXPIRES_AT.into(), at.as_millisecond().into()),
+            None => oauth.remove(EXPIRES_AT),
         };
         let mut parts = self.parts.clone();
         parts.insert(part::OAUTH, to_bytes(&oauth));

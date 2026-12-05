@@ -11,13 +11,22 @@ use jiff::SignedDuration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use ureq::Agent;
-use ureq::http::Response;
+use ureq::http::{Response, StatusCode};
 use ureq::tls::{RootCerts, TlsConfig};
 
 /// The time a profile or usage call gets.
 pub(super) const API_TIMEOUT: Duration = Duration::from_secs(10);
 /// The time a token renewal gets.
 pub(super) const TOKEN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The header that carries a call's token.
+pub(super) const AUTHORIZATION: &str = "authorization";
+/// The header that says what a request's body is.
+pub(super) const CONTENT_TYPE: &str = "content-type";
+/// The media type of every body sent and read.
+pub(super) const JSON_MEDIA_TYPE: &str = "application/json";
+/// The OAuth grant that renews tokens with a refresh token.
+pub(super) const REFRESH_GRANT: &str = "refresh_token";
 
 #[derive(Clone)]
 pub(super) struct Http(Agent);
@@ -71,7 +80,7 @@ impl Http {
             .config()
             .timeout_global(Some(timeout))
             .build()
-            .header("content-type", "application/json");
+            .header(CONTENT_TYPE, JSON_MEDIA_TYPE);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
@@ -79,25 +88,38 @@ impl Http {
     }
 }
 
+/// A UUID's size in bytes.
+const UUID_BYTES: usize = 16;
+/// The byte whose high four bits hold the version, and version 4, random.
+const VERSION_BYTE: usize = 6;
+const VERSION_BITS: u8 = 0xf0;
+const VERSION_4: u8 = 0x40;
+/// The byte whose high two bits hold the variant, and the standard variant, `10`.
+const VARIANT_BYTE: usize = 8;
+const VARIANT_BITS: u8 = 0xc0;
+const STANDARD_VARIANT: u8 = 0x80;
+/// How many hex digits each of a UUID's hyphen-separated groups has.
+const UUID_GROUP_DIGITS: [usize; 5] = [8, 4, 4, 4, 12];
+
 /// A new random UUID (version 4), which names a request so the service can tell a repeat of it.
 pub(super) fn request_id() -> Result<String, CallError> {
-    let mut bytes = [0_u8; 16];
+    let mut bytes = [0_u8; UUID_BYTES];
     getrandom::fill(&mut bytes).map_err(|error| CallError::Network(format!("no random bytes: {error}")))?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    bytes[VERSION_BYTE] = (bytes[VERSION_BYTE] & !VERSION_BITS) | VERSION_4;
+    bytes[VARIANT_BYTE] = (bytes[VARIANT_BYTE] & !VARIANT_BITS) | STANDARD_VARIANT;
     let hex = bytes.iter().fold(String::new(), |mut hex, byte| {
         // Writing to a `String` can't fail.
         let _ = write!(hex, "{byte:02x}");
         hex
     });
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    ))
+    let mut groups = Vec::with_capacity(UUID_GROUP_DIGITS.len());
+    let mut rest = hex.as_str();
+    for digits in UUID_GROUP_DIGITS {
+        let (group, after) = rest.split_at(digits);
+        groups.push(group);
+        rest = after;
+    }
+    Ok(groups.join("-"))
 }
 
 /// Runs a blocking call on tokio's blocking pool.
@@ -142,19 +164,18 @@ impl TokenAnswer {
 
 fn answer<T: DeserializeOwned>(result: Result<Response<ureq::Body>, ureq::Error>) -> Result<T, CallError> {
     let mut response = result.map_err(call_error)?;
-    let status = response.status().as_u16();
-    match status {
-        200..=299 => {}
-        429 => {
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.trim().parse::<i64>().ok())
-                .map(SignedDuration::from_secs);
-            return Err(CallError::RateLimited { retry_after });
-        }
-        _ => return Err(CallError::Status(status)),
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .map(SignedDuration::from_secs);
+        return Err(CallError::RateLimited { retry_after });
+    }
+    if !status.is_success() {
+        return Err(CallError::Status(status.as_u16()));
     }
     let body = Secret::new(response.body_mut().read_to_vec().map_err(call_error)?);
     // serde's messages can quote the body, which holds tokens, so only the position is kept.

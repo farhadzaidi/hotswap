@@ -107,6 +107,13 @@ impl Responder {
     pub(crate) fn is_closed(&self) -> bool {
         self.0.is_closed()
     }
+
+    /// Returns once the client has gone away. It keeps a handle of its own on the channel, so it can be kept
+    /// beside the responder; the connection ends only once both are dropped.
+    pub(crate) fn closed(&self) -> impl Future<Output = ()> + 'static {
+        let sender = self.0.clone();
+        async move { sender.closed().await }
+    }
 }
 
 impl<P: Ports> Engine<P> {
@@ -165,7 +172,7 @@ impl<P: Ports> Engine<P> {
             Request::SettingsGet => Ok(Answer::Settings),
             Request::SettingsSetAutoSwap { app, value } => self.settings_set_auto_swap(app, value),
             Request::SettingsSetDebug { log, early_switch } => self.settings_set_debug(log, early_switch),
-            Request::SessionTurnEnded(turn) => match turn_end(turn) {
+            Request::SessionTurnEnded(turn) => match turn_end(turn).and_then(|turn| self.waits_if_held(turn)) {
                 // The verdict may wait for hours, so the handler sends it itself.
                 Ok(turn) => return self.turn_ended(turn, responder).await,
                 Err(rejection) => Err(rejection),

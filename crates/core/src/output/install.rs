@@ -3,8 +3,9 @@
 
 use hotswap_protocol::accounts::{ActiveAccount, AppEntry};
 
-use crate::output::app_name;
+use crate::model::App;
 use crate::output::messages::approve_codex_hook;
+use crate::output::{absence, app_name};
 
 /// What `install` did and found.
 pub struct Installed<'a> {
@@ -14,11 +15,30 @@ pub struct Installed<'a> {
     pub service: bool,
     /// It turned the auto-swap default off.
     pub auto_swap_off: bool,
-    /// Each app's active login, which it saved when it could.
+    /// Each app's active login, which it saved when it could, and its setup problem.
     pub apps: &'a [AppEntry],
+    /// The apps whose command it looked for and didn't find.
+    pub commands_not_found: Vec<App>,
     /// The install folder, as shown, when it isn't on `PATH`.
     pub missing_from_path: Option<String>,
     pub codex_hook_approved: bool,
+}
+
+impl Installed<'_> {
+    /// The apps hotswap can use here, in display order. The others have nothing to set up or sign in to.
+    fn present(&self) -> Vec<App> {
+        App::ALL
+            .into_iter()
+            .filter(|&app| {
+                let problem = self
+                    .apps
+                    .iter()
+                    .find(|entry| App::try_from(entry.app).is_ok_and(|known| known == app))
+                    .and_then(|entry| entry.setup_problem.as_ref());
+                absence(app, problem, !self.commands_not_found.contains(&app)).is_none()
+            })
+            .collect()
+    }
 }
 
 /// What `uninstall` did.
@@ -51,10 +71,12 @@ pub fn installed(installed: &Installed) -> Vec<String> {
     if installed.auto_swap_off {
         lines.push(String::from("auto-swap is off; turn it on with hotswap auto on"));
     }
+    let present = installed.present();
     lines.extend(
         installed
             .apps
             .iter()
+            .filter(|entry| App::try_from(entry.app).ok().is_none_or(|app| present.contains(&app)))
             .map(|entry| active_login(entry.app, &entry.active)),
     );
     lines.push(String::new());
@@ -62,6 +84,7 @@ pub fn installed(installed: &Installed) -> Vec<String> {
     lines.extend(steps(
         installed.missing_from_path.as_deref(),
         installed.codex_hook_approved,
+        &present,
     ));
     lines
 }
@@ -106,23 +129,26 @@ fn active_login(app: hotswap_protocol::accounts::App, active: &ActiveAccount) ->
     }
 }
 
-/// The one-time steps left after `install`, in order. `missing_from_path` is the install folder when it
-/// isn't on `PATH`.
-fn steps(missing_from_path: Option<&str>, codex_hook_approved: bool) -> Vec<String> {
+/// The one-time steps left after `install`, in order, for the `present` apps only. `missing_from_path`
+/// is the install folder when it isn't on `PATH`.
+fn steps(missing_from_path: Option<&str>, codex_hook_approved: bool, present: &[App]) -> Vec<String> {
     let mut steps = Vec::new();
     if let Some(folder) = missing_from_path {
         steps.push(format!("Add {folder} to PATH."));
     }
-    if !codex_hook_approved {
+    if !codex_hook_approved && present.contains(&App::Codex) {
         steps.push(format!(
             "Codex runs a hook only once you approve it; {}.",
             approve_codex_hook()
         ));
     }
-    steps.push(String::from("Start a new Claude Code session, so it loads the hooks."));
-    steps.push(String::from(
-        "Sign in to each of your accounts once: hotswap claude-code login, hotswap claude-desktop login, hotswap codex login.",
-    ));
+    if present.contains(&App::ClaudeCode) {
+        steps.push(String::from("Start a new Claude Code session, so it loads the hooks."));
+    }
+    if !present.is_empty() {
+        let logins: Vec<String> = present.iter().map(|app| format!("hotswap {app} login")).collect();
+        steps.push(format!("Sign in to each of your accounts once: {}.", logins.join(", ")));
+    }
     steps
         .into_iter()
         .enumerate()
@@ -163,15 +189,113 @@ mod tests {
 
     #[test]
     fn install_lists_only_the_steps_left_in_order() {
-        let all = steps(Some("~/.local/bin"), false);
-        assert_eq!(all.len(), 4);
-        assert_eq!(all[0], "  1. Add ~/.local/bin to PATH.");
-        assert!(all[1].starts_with("  2. Codex runs a hook only once you approve it"));
-        assert!(all[2].starts_with("  3. Start a new Claude Code session"));
-        assert!(all[3].starts_with("  4. Sign in to each of your accounts once"));
-        let left = steps(None, true);
+        let all = steps(Some("~/.local/bin"), false, &App::ALL);
+        assert_eq!(
+            all,
+            [
+                "  1. Add ~/.local/bin to PATH.",
+                "  2. Codex runs a hook only once you approve it; approve it: run codex in a terminal and trust it, \
+                 or use /hooks there.",
+                "  3. Start a new Claude Code session, so it loads the hooks.",
+                "  4. Sign in to each of your accounts once: hotswap claude-code login, hotswap claude-desktop login, \
+                 hotswap codex login.",
+            ]
+        );
+        let left = steps(None, true, &App::ALL);
         assert_eq!(left.len(), 2);
         assert!(left[0].starts_with("  1. Start a new Claude Code session"));
+    }
+
+    /// Each app's entry, with this setup problem for the desktop app.
+    fn apps(desktop: Option<(api::SetupProblemCode, &str)>) -> Vec<AppEntry> {
+        let mut apps = vec![
+            entry(api::App::ClaudeCode, vec![]),
+            entry(api::App::ClaudeDesktop, vec![]),
+            entry(api::App::Codex, vec![]),
+        ];
+        apps[1].setup_problem = desktop.map(|(code, message)| api::SetupProblem {
+            code,
+            message: message.to_owned(),
+        });
+        for app in &mut apps {
+            app.active = ActiveAccount::None;
+        }
+        apps
+    }
+
+    /// What is left after `install` with these apps, and Codex's hook not approved yet.
+    fn left(apps: &[AppEntry], commands_not_found: Vec<App>) -> Vec<String> {
+        let lines = installed(&Installed {
+            hook_files: vec![],
+            service: true,
+            auto_swap_off: false,
+            apps,
+            commands_not_found,
+            missing_from_path: None,
+            codex_hook_approved: false,
+        });
+        lines[1..].to_vec()
+    }
+
+    #[test]
+    fn install_leaves_out_a_desktop_app_this_os_lacks() {
+        let apps = apps(Some((api::SetupProblemCode::NotAvailable, "not available on this OS")));
+        assert_eq!(
+            left(&apps, vec![]),
+            [
+                "installed the background service, which runs the daemon",
+                "claude-code: not logged in",
+                "codex: not logged in",
+                "",
+                "Left to do, once:",
+                "  1. Codex runs a hook only once you approve it; approve it: run codex in a terminal and trust it, \
+                 or use /hooks there.",
+                "  2. Start a new Claude Code session, so it loads the hooks.",
+                "  3. Sign in to each of your accounts once: hotswap claude-code login, hotswap codex login.",
+            ]
+        );
+    }
+
+    #[test]
+    fn install_leaves_out_codex_when_its_command_is_not_installed() {
+        let apps = apps(Some((api::SetupProblemCode::NotAvailable, "not available on this OS")));
+        assert_eq!(
+            left(&apps, vec![App::Codex]),
+            [
+                "installed the background service, which runs the daemon",
+                "claude-code: not logged in",
+                "",
+                "Left to do, once:",
+                "  1. Start a new Claude Code session, so it loads the hooks.",
+                "  2. Sign in to each of your accounts once: hotswap claude-code login.",
+            ]
+        );
+    }
+
+    #[test]
+    fn install_leaves_out_a_desktop_app_that_is_not_where_the_settings_say() {
+        let apps = apps(Some((
+            api::SetupProblemCode::NotInstalled,
+            "not installed at /Applications/Claude.app",
+        )));
+        let left = left(&apps, vec![]);
+        assert!(!left.iter().any(|line| line.contains("claude-desktop")), "{left:?}");
+    }
+
+    #[test]
+    fn install_keeps_an_app_whose_setup_problem_can_be_fixed() {
+        let mut apps = apps(None);
+        apps[2].setup_problem = Some(api::SetupProblem {
+            code: api::SetupProblemCode::Keyring,
+            message: String::from("CODEX_HOME stores logins in the keyring"),
+        });
+        assert_eq!(
+            left(&apps, vec![]).last().map(String::as_str),
+            Some(
+                "  3. Sign in to each of your accounts once: hotswap claude-code login, hotswap claude-desktop login, \
+                 hotswap codex login."
+            )
+        );
     }
 
     #[test]
@@ -185,6 +309,7 @@ mod tests {
             service: false,
             auto_swap_off: true,
             apps: &apps,
+            commands_not_found: vec![],
             missing_from_path: None,
             codex_hook_approved: true,
         });

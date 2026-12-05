@@ -9,11 +9,12 @@ use std::task::Poll;
 
 use hotswap_core::login::Identity;
 use hotswap_core::model::{AccountKey, App, JobId, Service, SessionId, ThreadId};
+use hotswap_core::paths::CLAUDE_FOLDER;
 use hotswap_core::remote::attach::TerminalKey;
 use hotswap_core::remote::command::{ClaudeCommand, Config};
 use hotswap_core::remote::setup::{LINKED, LinkFacts, LinkState};
 use hotswap_core::secret::Secret;
-use hotswap_core::service::CallError;
+use hotswap_core::service::{CallError, status};
 use hotswap_core::setup::Setup;
 use hotswap_core::usage::UsageReport;
 use hotswap_core::usage::resets::SpendAnswer;
@@ -27,6 +28,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
+use crate::services::{FIVE_HOUR_NAME, SEVEN_DAY_NAME, UNAVAILABLE};
 use crate::world::{Action, CODEX_PROGRAM, CODEX_ROLLOUTS, TOKEN_LIFETIME, World};
 
 /// Every port, faked over one world.
@@ -356,10 +358,10 @@ fn usage(world: &World, service: Service, token: &str) -> Result<UsageReport, Ca
         .filter(|(_, expires_at)| *expires_at > now)
         .map(|(owner, _)| owner.clone())
     else {
-        return Err(CallError::Status(401));
+        return Err(CallError::Status(status::UNAUTHORIZED));
     };
     let Some(person) = fake.people.get_mut(&owner) else {
-        return Err(CallError::Status(401));
+        return Err(CallError::Status(status::UNAUTHORIZED));
     };
     person.usage_calls += 1;
     let usage = person.queued.pop_front().unwrap_or_else(|| person.usage.clone())?;
@@ -386,10 +388,10 @@ fn spend(world: &World, service: Service, token: &str, id: &str) -> Result<Spend
         .filter(|(_, expires_at)| *expires_at > now)
         .map(|(owner, _)| owner.clone())
     else {
-        return Err(CallError::Status(401));
+        return Err(CallError::Status(status::UNAUTHORIZED));
     };
     let Some(person) = fake.people.get_mut(&owner) else {
-        return Err(CallError::Status(401));
+        return Err(CallError::Status(status::UNAUTHORIZED));
     };
     person.spends.push(id.to_owned());
     if let Some(answer) = person.spend_answer.clone() {
@@ -405,7 +407,10 @@ fn spend(world: &World, service: Service, token: &str, id: &str) -> Result<Spend
             // A spend clears the windows the grant names; a Codex credit clears every window.
             let clears = |window: &str| service == Service::OpenAi || grant.clears.iter().any(|name| name == window);
             if let Ok(usage) = &mut person.usage {
-                for (window, name) in [(&mut usage.five_hour, "five_hour"), (&mut usage.weekly, "seven_day")] {
+                for (window, name) in [
+                    (&mut usage.five_hour, FIVE_HOUR_NAME),
+                    (&mut usage.weekly, SEVEN_DAY_NAME),
+                ] {
                     if let Some(window) = window.as_mut().filter(|_| clears(name)) {
                         window.used_percent = 0.0;
                         window.resets_at = None;
@@ -418,7 +423,7 @@ fn spend(world: &World, service: Service, token: &str, id: &str) -> Result<Spend
             }
         }
         None => SpendAnswer::Refused {
-            answer: String::from("unavailable"),
+            answer: String::from(UNAVAILABLE),
             reason: None,
         },
     })
@@ -430,7 +435,7 @@ fn renew(world: &World, service: Service, refresh: &str) -> Result<RenewedTokens
         return Err(CallError::Network("unreachable".into()));
     }
     let Some(owner) = fake.refresh.get(refresh).cloned() else {
-        return Err(CallError::Status(400));
+        return Err(CallError::Status(status::BAD_REQUEST));
     };
     if let Some(failure) = fake.people.get(&owner).and_then(|person| person.renewal.clone()) {
         return Err(failure);
@@ -466,7 +471,7 @@ impl Anthropic for FakeAnthropic {
             .filter(|(_, expires_at)| *expires_at > now)
             .and_then(|(owner, _)| fake.people.get(owner))
             .map(|person| person.identity.clone())
-            .ok_or(CallError::Status(401))
+            .ok_or(CallError::Status(status::UNAUTHORIZED))
     }
 
     async fn usage(&self, access_token: &Secret<String>) -> Result<UsageReport, CallError> {
@@ -609,7 +614,7 @@ impl RemoteConfig for FakeRemoteConfig {
     }
 
     fn yours(&self) -> PathBuf {
-        PathBuf::from(HOME).join(".claude")
+        PathBuf::from(HOME).join(CLAUDE_FOLDER)
     }
 
     async fn is_folder(&self, path: &Path) -> bool {

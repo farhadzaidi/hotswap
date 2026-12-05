@@ -11,6 +11,7 @@ mod events;
 mod headless;
 mod holds;
 mod limits;
+mod new_logins;
 mod remote;
 mod resets;
 mod saved_logins;

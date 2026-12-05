@@ -40,6 +40,11 @@ fn an_account_at_ninety_percent_switches_early_without_a_wake() {
 }
 
 #[test]
+fn signing_in_to_an_out_account_switches_to_one_with_room() {
+    passes("signin-out-account");
+}
+
+#[test]
 fn with_every_account_out_the_hook_waits_for_the_first_one_back() {
     passes("every-account-out");
 }
@@ -87,6 +92,7 @@ fn every_shipped_scenario_has_a_test() {
         "headless-handoff",
         "limit-switch",
         "reset",
+        "signin-out-account",
     ];
     let mut shipped: Vec<String> = std::fs::read_dir(scenarios())
         .unwrap()

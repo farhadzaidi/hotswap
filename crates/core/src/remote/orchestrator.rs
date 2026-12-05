@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use super::command::{BACKGROUND_FLAG, NAME_FLAG, PERMISSION_MODE_FLAG, REMOTE_CONTROL_FLAG, RESUME_FLAG};
 use super::setup::{PermissionMode, RemoteSettings};
 use crate::model::{JobId, SessionId};
 use crate::time::shift;
@@ -61,10 +62,12 @@ pub const LIMIT_MESSAGE: &str = "[hotswap] The usage limit on this account has r
 /// A short, stable hash of the job text, kept with the conversation: FNV-1a, which needs no crate and gives
 /// the same value on every build and OS.
 pub fn job_hash(job: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = FNV_OFFSET_BASIS;
     for byte in job.bytes() {
         hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        hash = hash.wrapping_mul(FNV_PRIME);
     }
     format!("{hash:016x}")
 }
@@ -105,13 +108,15 @@ pub fn start_args(settings: &RemoteSettings) -> Vec<String> {
 /// The arguments that wake the conversation `id` with `message`. With no other flag, Claude Code keeps the
 /// session's own saved flags; any flag would start a copy under a new ID.
 pub fn wake_args(id: &SessionId, message: &str) -> Vec<String> {
-    ["--bg", "--resume", id.as_str(), message].map(str::to_owned).to_vec()
+    [BACKGROUND_FLAG, RESUME_FLAG, id.as_str(), message]
+        .map(str::to_owned)
+        .to_vec()
 }
 
 /// The arguments that resume the conversation `id` with new flags, once its job record is removed.
 pub fn reflag_args(id: &SessionId, settings: &RemoteSettings, message: &str) -> Vec<String> {
     let mut args = flagged(settings);
-    args.splice(1..1, ["--resume".to_owned(), id.to_string()]);
+    args.splice(1..1, [RESUME_FLAG.to_owned(), id.to_string()]);
     args.push(message.to_owned());
     args
 }
@@ -119,12 +124,12 @@ pub fn reflag_args(id: &SessionId, settings: &RemoteSettings, message: &str) -> 
 fn flagged(settings: &RemoteSettings) -> Vec<String> {
     let title = settings.title.as_str();
     [
-        "--bg",
-        "--remote-control",
+        BACKGROUND_FLAG,
+        REMOTE_CONTROL_FLAG,
         title,
-        "--name",
+        NAME_FLAG,
         title,
-        "--permission-mode",
+        PERMISSION_MODE_FLAG,
         settings.mode.as_str(),
     ]
     .map(str::to_owned)
@@ -401,9 +406,9 @@ pub fn restart_due(record: &OrchestratorRecord) -> Option<Timestamp> {
 
 /// 10 seconds after a run ends, doubling for each quick run before it, up to 5 minutes.
 fn delay(quick_runs: u32) -> SignedDuration {
-    let doublings = quick_runs.min(8);
+    // Both steps saturate, so any number of quick runs ends at the longest delay.
     FIRST_DELAY
-        .saturating_mul(2_i32.saturating_pow(doublings))
+        .saturating_mul(2_i32.saturating_pow(quick_runs))
         .min(LONGEST_DELAY)
 }
 
@@ -559,6 +564,17 @@ mod tests {
         assert_eq!(restart, None, "a second one waits 40 seconds");
         let (_, restart) = check(&record, NONE, at(1180));
         assert_eq!(restart, Some(RestartReason::Gone));
+    }
+
+    #[test]
+    fn the_restart_delay_stops_doubling_at_five_minutes() {
+        assert_eq!(
+            delay(5),
+            SignedDuration::from_mins(5),
+            "320 seconds, cut to five minutes"
+        );
+        assert_eq!(delay(40), SignedDuration::from_mins(5));
+        assert_eq!(delay(u32::MAX), SignedDuration::from_mins(5));
     }
 
     #[test]

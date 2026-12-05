@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Lints the workspace for Windows on this Mac, cross-builds its tests for Windows on ARM, and runs them in
-# the Windows test VM, which must be running (tools/windows/start.sh). With `--build`, it stops after the
-# lints and the build. A test name filter, if given, is passed to every test program.
+# Lints the workspace for Windows, cross-builds its tests for Windows on this host's architecture (ARM64
+# or x64), and runs them in the Windows test VM, which must be running (tools/windows/start.sh). Works
+# from macOS or Linux. With `--build`, it stops after the lints and the build. A test name filter, if
+# given, is passed to every test program.
 #
 #   tools/windows/check.sh [--build] [filter]
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
+# shellcheck source=common.sh
 source "$here/common.sh"
 build_only=false
 if [[ "${1:-}" == --build ]]; then

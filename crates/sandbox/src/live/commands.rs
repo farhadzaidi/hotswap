@@ -10,6 +10,7 @@ use std::process::{ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use hotswap_core::model::{App, Service};
+use hotswap_core::paths::CLAUDE_FOLDER;
 use hotswap_core::session::hook::SESSION_ID_VAR;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -17,9 +18,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::root::Root;
+use super::stand_in::{CLAUDE_STAND_IN, HEADLESS_FLAG, HOTSWAP_STAND_IN};
 use super::{SandboxError, io_error};
 use crate::services::{FakeAccount, FakeAccounts, FakeReset, FakeWindow};
-use crate::world::codex_limit_line;
+use crate::world::{RATE_LIMIT_REACHED, codex_limit_line};
+
+const MILLIS_PER_MINUTE: f64 = 60_000.0;
+
+/// The hook events a session's turn ends with: as it should, or at a usage limit.
+const STOP_EVENT: &str = "stop";
+const STOP_FAILURE_EVENT: &str = "stop-failure";
+/// The variable that says how Claude Code was started, and what it says in a headless session.
+const ENTRYPOINT_VAR: &str = "CLAUDE_CODE_ENTRYPOINT";
+const HEADLESS_ENTRYPOINT: &str = "sdk-cli";
 
 /// What a command did: the text to show, and for a hook, how it ended.
 pub struct Outcome {
@@ -94,9 +105,9 @@ pub fn execute(root: &Root, args: &[String]) -> Result<Outcome, SandboxError> {
             if options.contains(&"--note") {
                 append_line(&session.transcript, &limit_note(id, &session.transcript))?;
             }
-            claude_hook(root, id, &session, "stop")
+            claude_hook(root, id, &session, STOP_EVENT)
         }
-        ["session", "fail", id] => claude_hook(root, id, &Session::load_or_start(root, id)?, "stop-failure"),
+        ["session", "fail", id] => claude_hook(root, id, &Session::load_or_start(root, id)?, STOP_FAILURE_EVENT),
         ["session", "end", id] => {
             root.stop(&headless_pid_name(id));
             Ok(Outcome::text(format!("headless session {id} ended\n")))
@@ -105,7 +116,7 @@ pub fn execute(root: &Root, args: &[String]) -> Result<Outcome, SandboxError> {
         ["codex", "limit", thread] => {
             append_line(
                 &rollout(root, thread)?,
-                &codex_limit_line(Timestamp::now(), "rate_limit_reached"),
+                &codex_limit_line(Timestamp::now(), RATE_LIMIT_REACHED),
             )?;
             Ok(Outcome::text(format!(
                 "Codex recorded a usage limit in thread {thread}'s rollout and ran no hook\n"
@@ -202,7 +213,7 @@ fn set_usage(root: &Root, name: &str, changes: &[&str]) -> Result<Outcome, Sandb
                 .and_then(|m| m.parse().ok())
                 .ok_or_else(|| usage_error(usage))?;
             #[expect(clippy::cast_possible_truncation, reason = "milliseconds are fine enough")]
-            let millis = (minutes * 60_000.0).round() as i64;
+            let millis = (minutes * MILLIS_PER_MINUTE).round() as i64;
             reset = Some(SignedDuration::from_millis(millis));
         } else {
             return Err(usage_error(usage));
@@ -307,12 +318,17 @@ pub fn account_line(account: &FakeAccount, now: Timestamp) -> String {
     line
 }
 
+/// A span in its largest unit that still shows at least two of it: `90s`, `5m`, `3h`.
 fn short_duration(span: SignedDuration) -> String {
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 60 * MINUTE;
+    const TWO_MINUTES: i64 = 2 * MINUTE;
+    const TWO_HOURS: i64 = 2 * HOUR;
     let seconds = span.as_secs();
     match seconds {
-        ..120 => format!("{seconds}s"),
-        120..7200 => format!("{}m", seconds / 60),
-        _ => format!("{}h", seconds / 3600),
+        ..TWO_MINUTES => format!("{seconds}s"),
+        TWO_MINUTES..TWO_HOURS => format!("{}m", seconds / MINUTE),
+        _ => format!("{}h", seconds / HOUR),
     }
 }
 
@@ -385,7 +401,7 @@ impl Session {
                 "a session id is letters, digits, `-`, and `_`".into(),
             ));
         }
-        let projects = root.home().join(".claude/projects/sandbox");
+        let projects = root.home().join(CLAUDE_FOLDER).join("projects/sandbox");
         fs::create_dir_all(&projects).map_err(io_error("create the transcripts folder"))?;
         let session = Self {
             transcript: projects.join(format!("{id}.jsonl")),
@@ -414,10 +430,10 @@ fn start_session(root: &Root, id: &str, options: &[&str]) -> Result<Outcome, San
     };
     // A headless Claude Code process starts with the starting session's id in its environment.
     let child = root
-        .command(root.bin().join("claude"))
-        .args(["-p", "--session-id", id])
+        .command(root.bin().join(CLAUDE_STAND_IN))
+        .args([HEADLESS_FLAG, "--session-id", id])
         .env(SESSION_ID_VAR, starter)
-        .env("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+        .env(ENTRYPOINT_VAR, HEADLESS_ENTRYPOINT)
         .current_dir(root.work())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -461,7 +477,7 @@ fn claude_hook(root: &Root, id: &str, session: &Session, event: &str) -> Result<
             .pid(&headless_pid_name(id))
             .ok_or_else(|| SandboxError::Usage(format!("headless session {id} has no process")))?;
         env.extend([
-            ("CLAUDE_CODE_ENTRYPOINT", "sdk-cli".to_owned()),
+            (ENTRYPOINT_VAR, HEADLESS_ENTRYPOINT.to_owned()),
             ("CLAUDE_PID", pid.to_string()),
         ]);
     }
@@ -469,7 +485,7 @@ fn claude_hook(root: &Root, id: &str, session: &Session, event: &str) -> Result<
         "session_id": id,
         "transcript_path": session.transcript,
         "cwd": root.work(),
-        "hook_event_name": if event == "stop" { "Stop" } else { "StopFailure" },
+        "hook_event_name": if event == STOP_EVENT { "Stop" } else { "StopFailure" },
     });
     run_hook(root, &["claude-code", event], &input, &env)
 }
@@ -477,7 +493,7 @@ fn claude_hook(root: &Root, id: &str, session: &Session, event: &str) -> Result<
 fn codex_turn_end(root: &Root, thread: &str, limit: bool) -> Result<Outcome, SandboxError> {
     let transcript = rollout(root, thread)?;
     if limit {
-        append_line(&transcript, &codex_limit_line(Timestamp::now(), "rate_limit_reached"))?;
+        append_line(&transcript, &codex_limit_line(Timestamp::now(), RATE_LIMIT_REACHED))?;
     }
     append_line(
         &transcript,
@@ -489,7 +505,7 @@ fn codex_turn_end(root: &Root, thread: &str, limit: bool) -> Result<Outcome, San
         "cwd": root.work(),
         "hook_event_name": "Stop",
     });
-    run_hook(root, &["codex", "stop"], &input, &[])
+    run_hook(root, &["codex", STOP_EVENT], &input, &[])
 }
 
 /// The thread's rollout, named and placed as Codex does: the one it already writes, else a new one in
@@ -569,7 +585,7 @@ fn run_hook(root: &Root, args: &[&str], input: &Value, env: &[(&str, String)]) -
 /// Runs a hotswap command through the sandbox's guarded `hotswap`.
 fn hotswap(root: &Root, args: &[&str]) -> Result<Outcome, SandboxError> {
     let output = root
-        .command(root.bin().join("hotswap"))
+        .command(root.bin().join(HOTSWAP_STAND_IN))
         .args(args)
         .current_dir(root.work())
         .stdin(Stdio::null())

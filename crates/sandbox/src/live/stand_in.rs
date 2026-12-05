@@ -12,27 +12,41 @@ use std::io::Write as _;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::thread;
-use std::time::Duration;
 
 use hotswap_core::model::Service;
+use hotswap_core::paths::{CODEX_HOME_VAR, HOTSWAP_HOME_VAR};
+use hotswap_core::remote::command::CONFIG_VARIABLE;
 
 use super::commands::find_account;
 use super::remote;
-use super::root::{ROOT_VAR, Root};
+use super::root::{HOME_VAR, ROOT_VAR, Root};
 use super::{SandboxError, io_error};
 use crate::logins::AppHomes;
 
 /// The exit code for a command a stand-in doesn't play.
 const UNSUPPORTED: u8 = 64;
 
+/// The stand-ins' names in the sandbox's `bin` folder.
+pub(super) const CLAUDE_STAND_IN: &str = "claude";
+pub(super) const CODEX_STAND_IN: &str = "codex";
+pub(super) const HOTSWAP_STAND_IN: &str = "hotswap";
+/// The flag that runs `claude` headless.
+pub(super) const HEADLESS_FLAG: &str = "-p";
+/// Codex's background daemon runs as `codex app-server --listen <socket> --managed-daemon`.
+pub(super) const APP_SERVER: &str = "app-server";
+pub(super) const LISTEN_FLAG: &str = "--listen";
+pub(super) const MANAGED_DAEMON_FLAG: &str = "--managed-daemon";
+/// The only `install` the sandbox runs: one that sets up no background service.
+pub(super) const INSTALL: &str = "install";
+pub(super) const NO_SERVICE_FLAG: &str = "--no-service";
+
 /// Runs the stand-in that `program` names, or `None` when it names none.
 pub fn run_as(program: &Path, args: &[String]) -> Option<ExitCode> {
     let name = program.file_name()?.to_str()?;
     let play: fn(&Root, &[&str]) -> Result<ExitCode, SandboxError> = match name {
-        "claude" => claude,
-        "codex" => codex,
-        "hotswap" => hotswap,
+        CLAUDE_STAND_IN => claude,
+        CODEX_STAND_IN => codex,
+        HOTSWAP_STAND_IN => hotswap,
         _ => return None,
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -50,7 +64,7 @@ fn claude(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
     match args {
         ["--version"] => println!("2.1.0 (Claude Code)"),
         // Another config folder keeps a login of its own, as the remote config does.
-        ["auth", "login", ..] if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() => {
+        ["auth", "login", ..] if std::env::var_os(CONFIG_VARIABLE).is_some() => {
             let (name, email) = signing_in_as(root, Service::Anthropic)?;
             remote::signs_in(root, &name, &email)?;
             println!("Signed in as {email}");
@@ -64,19 +78,17 @@ fn claude(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
         }
         ["auth", "logout"] => return remote::signs_out(root),
         ["--bg", rest @ ..] => return remote::start_background(root, rest),
-        ["background", id, job, name, connected] => {
-            return remote::background(root, id, job, name, *connected == "connected");
+        [remote::BACKGROUND_COMMAND, id, job, name, connected] => {
+            return remote::background(root, id, job, name, *connected == remote::CONNECTED);
         }
-        ["daemon-stand-in"] => return Ok(remote::daemon(root)),
+        [remote::DAEMON_COMMAND] => return Ok(remote::daemon(root)),
         ["stop", job] => return remote::stop(root, job),
         ["rm", job] => return remote::remove(root, job),
         ["agents", "--json"] => return remote::agents(root),
         ["attach", job] => return Ok(remote::attach(root, job)),
         ["session", name] => return remote::session(root, name),
         // A headless session's process, which lives until it is stopped.
-        ["-p", ..] => loop {
-            thread::sleep(Duration::from_secs(3600));
-        },
+        [HEADLESS_FLAG, ..] => super::until_stopped(),
         _ => {
             eprintln!("the sandbox's claude plays only sign-in, headless runs, and what remote needs");
             return Ok(ExitCode::from(UNSUPPORTED));
@@ -86,10 +98,8 @@ fn claude(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
 }
 
 fn codex(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
-    if let ["app-server", "--listen", _, "--managed-daemon"] = args {
-        loop {
-            thread::sleep(Duration::from_secs(3600));
-        }
+    if let [APP_SERVER, LISTEN_FLAG, _, MANAGED_DAEMON_FLAG] = args {
+        super::until_stopped();
     }
     let mut calls = fs::OpenOptions::new()
         .create(true)
@@ -98,7 +108,7 @@ fn codex(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
         .map_err(io_error("record the call"))?;
     writeln!(calls, "{}", args.join(" ")).map_err(io_error("record the call"))?;
     // `hotswap codex login` points CODEX_HOME at a folder of its own.
-    let codex_home = std::env::var_os("CODEX_HOME").map_or_else(|| root.codex_home(), PathBuf::from);
+    let codex_home = std::env::var_os(CODEX_HOME_VAR).map_or_else(|| root.codex_home(), PathBuf::from);
     let homes = AppHomes {
         codex_home,
         ..root.app_homes()
@@ -113,7 +123,7 @@ fn codex(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
             println!("Successfully logged in");
         }
         ["logout"] => homes.codex_signs_out().map_err(io_error("remove the login"))?,
-        ["app-server", "daemon", "restart"] | ["queue", ..] => {}
+        [APP_SERVER, "daemon", "restart"] | ["queue", ..] => {}
         _ => {
             eprintln!("the sandbox's codex plays only login, logout, app-server daemon restart, queue, and --version");
             return Ok(ExitCode::from(UNSUPPORTED));
@@ -143,7 +153,7 @@ fn hotswap(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
                 "the sandbox never runs uninstall: it would stop the real background service".into(),
             ));
         }
-        ["install", options @ ..] if !options.contains(&"--no-service") => {
+        [INSTALL, options @ ..] if !options.contains(&NO_SERVICE_FLAG) => {
             return Err(SandboxError::Usage(
                 "the sandbox runs install only with --no-service: the background service would replace the real one"
                     .into(),
@@ -151,12 +161,12 @@ fn hotswap(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
         }
         _ => {}
     }
-    for name in ["HOME", "HOTSWAP_HOME", "CODEX_HOME"] {
+    for name in [HOME_VAR, HOTSWAP_HOME_VAR, CODEX_HOME_VAR] {
         let folder = std::env::var_os(name).map(PathBuf::from);
         // Without HOTSWAP_HOME or CODEX_HOME, hotswap uses folders inside HOME.
         if folder
             .as_ref()
-            .map_or(name == "HOME", |folder| !folder.starts_with(root.path()))
+            .map_or(name == HOME_VAR, |folder| !folder.starts_with(root.path()))
         {
             return Err(SandboxError::Usage(format!(
                 "{name} must be inside the sandbox at {}",

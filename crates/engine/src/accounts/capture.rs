@@ -10,6 +10,7 @@ use hotswap_core::naming::new_name;
 use hotswap_core::output::messages;
 use hotswap_core::secret::Secret;
 use hotswap_core::service::{PROFILE_RETRY_DELAYS, retries_profile};
+use hotswap_core::switching::new_login::Arrival;
 use hotswap_core::switching::retention::{self, is_kept};
 use hotswap_core::time::shift;
 use jiff::SignedDuration;
@@ -186,8 +187,14 @@ impl<P: Ports> Engine<P> {
 
     /// Handles a login file that changed and settled.
     pub(crate) async fn capture_change(&mut self, app: App) {
+        let before = self.state.app(app).last_active.clone();
         match self.save_active(app, SaveReason::Refresh).await {
             Ok(Active::None) => self.logged_out(app).await,
+            // The app moved to another account by itself, such as by `/login`. hotswap's own switches set
+            // the last active account first, and a sign-in under way checks the account when it finishes.
+            Ok(Active::Known(known)) if before.as_ref() != Some(&known.key) && !self.signing_in(app) => {
+                self.check_new_login(app, &known.key, Arrival::Noticed).await;
+            }
             Ok(Active::Known(_) | Active::Unknown(_)) => {}
             Err(error) => self.log(&format!("{app}: {}", self.describe(&error))),
         }
@@ -415,9 +422,11 @@ impl<P: Ports> Engine<P> {
 
 /// The identity cache's key for a token: its SHA-256 hash, so state holds no token.
 fn token_hash(token: &Secret<String>) -> String {
-    Sha256::digest(token.expose().as_bytes())
+    let digest = Sha256::digest(token.expose().as_bytes());
+    // Two hex digits a byte.
+    digest
         .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
+        .fold(String::with_capacity(digest.len() * 2), |mut hex, byte| {
             // Writing to a `String` can't fail.
             let _ = write!(hex, "{byte:02x}");
             hex

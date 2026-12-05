@@ -18,23 +18,37 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use hotswap_core::paths::{CLAUDE_FOLDER, CLAUDE_JSON_FILE};
+use hotswap_core::remote::command::CONFIG_VARIABLE;
+use hotswap_core::remote::moves::short_id;
 use serde_json::{Value, json};
 
 use super::root::Root;
+use super::stand_in::CLAUDE_STAND_IN;
 use super::{SandboxError, io_error};
-use crate::logins::claude_account;
+use crate::logins::{CLAUDE_ACCOUNT_KEY, claude_account};
+use crate::world::BACKGROUND_KIND;
+
+/// The stand-in's own commands that play a background session and Claude Code's background process, and
+/// what tells a background session it is connected.
+pub(super) const BACKGROUND_COMMAND: &str = "background";
+pub(super) const DAEMON_COMMAND: &str = "daemon-stand-in";
+pub(super) const CONNECTED: &str = "connected";
+/// The config's folders of session status files and of job records.
+const SESSIONS_FOLDER: &str = "sessions";
+const JOBS_FOLDER: &str = "jobs";
 
 /// The config folder `CLAUDE_CONFIG_DIR` names, or your own.
 pub(super) fn config(root: &Root) -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| root.home().join(".claude"), PathBuf::from)
+    std::env::var_os(CONFIG_VARIABLE).map_or_else(|| root.home().join(CLAUDE_FOLDER), PathBuf::from)
 }
 
 /// The config's `.claude.json`: the remote config keeps it inside the folder, your own beside it.
 fn claude_json(root: &Root, config: &Path) -> PathBuf {
-    if config == root.home().join(".claude") {
-        root.home().join(".claude.json")
+    if config == root.home().join(CLAUDE_FOLDER) {
+        root.home().join(CLAUDE_JSON_FILE)
     } else {
-        config.join(".claude.json")
+        config.join(CLAUDE_JSON_FILE)
     }
 }
 
@@ -59,7 +73,7 @@ fn write_json(path: &Path, value: &Value) -> Result<(), SandboxError> {
 pub(super) fn signs_in(root: &Root, handle: &str, email: &str) -> Result<(), SandboxError> {
     let path = claude_json(root, &config(root));
     let mut file = read_json(&path);
-    file["oauthAccount"] = claude_account(handle, email);
+    file[CLAUDE_ACCOUNT_KEY] = claude_account(handle, email);
     write_json(&path, &file)
 }
 
@@ -68,7 +82,7 @@ pub(super) fn signs_out(root: &Root) -> Result<ExitCode, SandboxError> {
     let path = claude_json(root, &config(root));
     let mut file = read_json(&path);
     if let Some(file) = file.as_object_mut() {
-        file.remove("oauthAccount");
+        file.remove(CLAUDE_ACCOUNT_KEY);
     }
     write_json(&path, &file)?;
     Ok(ExitCode::SUCCESS)
@@ -89,8 +103,8 @@ pub(super) fn start_background(root: &Root, args: &[&str]) -> Result<ExitCode, S
         },
         str::to_owned,
     );
-    let job: String = id.chars().take(8).collect();
-    let record = config.join("jobs").join(&job).join("state.json");
+    let job = short_id(&id).to_owned();
+    let record = config.join(JOBS_FOLDER).join(&job).join("state.json");
     let saved = record.exists().then(|| read_json(&record));
     if !flags.is_empty() && saved.is_some() {
         return Err(SandboxError::Usage(format!(
@@ -118,13 +132,19 @@ pub(super) fn start_background(root: &Root, args: &[&str]) -> Result<ExitCode, S
     )?;
     background_process(root, &config)?;
     let connected = if flags.iter().any(|flag| flag == "--remote-control") {
-        "connected"
+        CONNECTED
     } else {
         "local"
     };
-    let child = Command::new(root.bin().join("claude"))
-        .args(["background", &id, &job, name.as_deref().unwrap_or(&job), connected])
-        .env("CLAUDE_CONFIG_DIR", &config)
+    let child = Command::new(root.bin().join(CLAUDE_STAND_IN))
+        .args([
+            BACKGROUND_COMMAND,
+            &id,
+            &job,
+            name.as_deref().unwrap_or(&job),
+            connected,
+        ])
+        .env(CONFIG_VARIABLE, &config)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -147,9 +167,9 @@ fn background_process(root: &Root, config: &Path) -> Result<(), SandboxError> {
     if read_json(&status)["supervisorPid"].as_u64().is_some_and(runs) {
         return Ok(());
     }
-    let child = Command::new(root.bin().join("claude"))
-        .arg("daemon-stand-in")
-        .env("CLAUDE_CONFIG_DIR", config)
+    let child = Command::new(root.bin().join(CLAUDE_STAND_IN))
+        .arg(DAEMON_COMMAND)
+        .env(CONFIG_VARIABLE, config)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -170,27 +190,36 @@ pub(super) fn background(
 ) -> Result<ExitCode, SandboxError> {
     let pid = std::process::id();
     let connection = connected.then(|| format!("session_{job}"));
-    write_status(&config(root), pid, id, name, "bg", Some(job), connection.as_deref())?;
+    write_status(
+        &config(root),
+        pid,
+        id,
+        name,
+        BACKGROUND_KIND,
+        Some(job),
+        connection.as_deref(),
+    )?;
     run_until_stopped()
 }
 
 /// How long the background process stays with no background session before it exits. Claude Code's
 /// waits 5 seconds; a shorter wait keeps the tests quick.
 const DAEMON_IDLE: Duration = Duration::from_secs(2);
+/// How often the background process looks for running sessions.
+const DAEMON_POLL: Duration = Duration::from_millis(250);
 
 /// The process that plays Claude Code's background process: it runs until a signal ends it, or until no
 /// background session of its config has run for a while, as Claude Code's exits when idle.
 pub(super) fn daemon(root: &Root) -> ExitCode {
-    let sessions = config(root).join("sessions");
+    let sessions = config(root).join(SESSIONS_FOLDER);
     let mut idle = Duration::ZERO;
-    let poll = Duration::from_millis(250);
     while idle < DAEMON_IDLE {
-        thread::sleep(poll);
+        thread::sleep(DAEMON_POLL);
         let busy = fs::read_dir(&sessions).into_iter().flatten().flatten().any(|entry| {
             let status = read_json(&entry.path());
-            status["kind"] == "bg" && status["pid"].as_u64().is_some_and(runs)
+            status["kind"] == BACKGROUND_KIND && status["pid"].as_u64().is_some_and(runs)
         });
-        idle = if busy { Duration::ZERO } else { idle + poll };
+        idle = if busy { Duration::ZERO } else { idle + DAEMON_POLL };
     }
     ExitCode::SUCCESS
 }
@@ -206,7 +235,7 @@ fn runs(pid: u64) -> bool {
 
 /// `claude stop <job>`: stops the background session and removes its status file.
 pub(super) fn stop(root: &Root, job: &str) -> Result<ExitCode, SandboxError> {
-    let sessions = config(root).join("sessions");
+    let sessions = config(root).join(SESSIONS_FOLDER);
     for entry in fs::read_dir(&sessions).into_iter().flatten().flatten() {
         let status = read_json(&entry.path());
         if status["jobId"] == job {
@@ -223,7 +252,7 @@ pub(super) fn stop(root: &Root, job: &str) -> Result<ExitCode, SandboxError> {
 
 /// `claude rm <job>`: removes the job record; the conversation stays.
 pub(super) fn remove(root: &Root, job: &str) -> Result<ExitCode, SandboxError> {
-    let folder = config(root).join("jobs").join(job);
+    let folder = config(root).join(JOBS_FOLDER).join(job);
     if !folder.exists() {
         return Err(SandboxError::Usage(format!("No job matching '{job}'")));
     }
@@ -249,7 +278,7 @@ pub(super) fn attach(root: &Root, job: &str) -> ExitCode {
 pub(super) fn session(root: &Root, name: &str) -> Result<ExitCode, SandboxError> {
     let pid = std::process::id();
     let id = format!("{pid:08x}-0000-4000-8000-{pid:012x}");
-    let yours = root.home().join(".claude");
+    let yours = root.home().join(CLAUDE_FOLDER);
     let transcript = yours.join("projects").join("-sandbox").join(format!("{id}.jsonl"));
     fs::create_dir_all(transcript.parent().unwrap_or(&yours)).map_err(io_error("create the projects folder"))?;
     fs::write(&transcript, "{}\n").map_err(io_error("write the transcript"))?;
@@ -280,13 +309,11 @@ fn write_status(
     if let Some(connection) = connection {
         status["bridgeSessionId"] = json!(connection);
     }
-    write_json(&config.join("sessions").join(format!("{pid}.json")), &status)
+    write_json(&config.join(SESSIONS_FOLDER).join(format!("{pid}.json")), &status)
 }
 
 /// Runs until a signal ends the process. A status file left behind names a process that is gone, which
 /// hotswap leaves out, as it does for Claude Code's.
 fn run_until_stopped() -> Result<ExitCode, SandboxError> {
-    loop {
-        thread::sleep(Duration::from_secs(3600));
-    }
+    super::until_stopped()
 }

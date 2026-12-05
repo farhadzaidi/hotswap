@@ -246,15 +246,20 @@ impl Request {
     ];
 
     /// The optional request fields added after their request kind, as `<request kind>.<field>`.
-    pub const FIELDS: [&'static str; 2] = ["session.turn_ended.remote", "accounts.reset.kind"];
+    pub const FIELDS: [&'static str; 2] = [Self::TURN_ENDED_REMOTE, Self::RESET_KIND];
+
+    /// A turn end's `remote`.
+    const TURN_ENDED_REMOTE: &'static str = "session.turn_ended.remote";
+    /// A reset's `kind`.
+    const RESET_KIND: &'static str = "accounts.reset.kind";
 
     /// The capabilities a daemon needs to carry the request out as sent: its kind, and each field added later
     /// that it sets. A daemon without a field's capability would ignore the field.
     pub fn needs(&self) -> Vec<&'static str> {
         let mut needs = vec![self.kind()];
         match self {
-            Request::SessionTurnEnded(TurnEnded { remote: true, .. }) => needs.push("session.turn_ended.remote"),
-            Request::AccountsReset { kind: Some(_), .. } => needs.push("accounts.reset.kind"),
+            Request::SessionTurnEnded(TurnEnded { remote: true, .. }) => needs.push(Self::TURN_ENDED_REMOTE),
+            Request::AccountsReset { kind: Some(_), .. } => needs.push(Self::RESET_KIND),
             _ => {}
         }
         needs

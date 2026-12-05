@@ -1,10 +1,12 @@
 //! The real binary on Windows, in a throwaway machine: the daemon on a named pipe of its own, commands and
 //! the hook client reaching it, switching a login, and `install`'s hooks. Every run gets its own profile
 //! folders and fake services, and passes `--no-service` or needs no service, so nothing reaches the real
-//! user's files or Task Scheduler.
+//! user's files or Task Scheduler. The tests in `shared` run here and in `daemon.rs` alike.
 #![cfg(windows)]
 // The machine's setup steps fail their test when they fail.
 #![allow(clippy::unwrap_used)]
+
+mod shared;
 
 use std::fs;
 use std::io::Write;

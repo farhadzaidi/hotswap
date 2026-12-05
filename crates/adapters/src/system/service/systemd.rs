@@ -2,10 +2,11 @@
 
 use std::path::PathBuf;
 
+use hotswap_core::paths::HOTSWAP_HOME_VAR;
 use hotswap_core::setup::ServiceState;
 use hotswap_engine::ports::PortError;
 
-use super::{ARGS, BackgroundService, DESCRIPTION, ServiceSpec, write_file};
+use super::{ARGS, BackgroundService, DESCRIPTION, Installation, ServiceSpec, write_file};
 use crate::env::Env;
 use crate::files;
 use crate::{command, io_error};
@@ -13,31 +14,36 @@ use crate::{command, io_error};
 /// The systemd user unit's name.
 const UNIT: &str = "hotswap.service";
 
+/// The key of a unit line that sets one variable, which the unit writes and reads back.
+const ENVIRONMENT: &str = "Environment=";
+
 /// A systemd user unit in `~/.config/systemd/user`.
 pub struct Systemd {
     unit: PathBuf,
+    /// This home's `HOTSWAP_HOME`, which the unit must record to be this home's.
+    moved_to: Option<PathBuf>,
 }
 
 impl Systemd {
     pub fn new(env: &Env) -> Self {
         Self {
             unit: env.home.join(".config/systemd/user").join(UNIT),
+            moved_to: env.folders.moved_to.clone(),
         }
+    }
+
+    fn installation(&self) -> Installation {
+        Installation::read(&self.unit, self.moved_to.as_deref(), recorded_home)
     }
 }
 
 impl BackgroundService for Systemd {
     fn is_installed(&self) -> bool {
-        self.unit.exists()
+        self.installation() == Installation::ThisHome
     }
 
     fn status(&self) -> ServiceState {
-        if !self.is_installed() {
-            return ServiceState::NotInstalled;
-        }
-        ServiceState::Installed {
-            loaded: systemctl(&["is-enabled", UNIT]).is_ok(),
-        }
+        self.installation().state(|| systemctl(&["is-enabled", UNIT]).is_ok())
     }
 
     fn install(&self, spec: &ServiceSpec) -> Result<(), PortError> {
@@ -50,7 +56,7 @@ impl BackgroundService for Systemd {
 
     fn uninstall(&self) -> Result<(), PortError> {
         // The unit name is per user, not per home: only the home that installed it may stop it.
-        if !self.unit.exists() {
+        if !self.is_installed() {
             return Ok(());
         }
         // Fails only when the unit isn't known, which leaves nothing to stop.
@@ -90,7 +96,7 @@ fn unit(spec: &ServiceSpec) -> String {
     ];
     for (name, value) in &spec.env {
         lines.push(format!(
-            "Environment={}",
+            "{ENVIRONMENT}{}",
             systemd_quote(&format!("{name}={}", value.to_string_lossy()), false)
         ));
     }
@@ -117,9 +123,44 @@ fn systemd_quote(word: &str, command_line: bool) -> String {
     quoted
 }
 
+/// The `HOTSWAP_HOME` a unit records, read back from the `Environment=` lines `unit` writes.
+fn recorded_home(unit: &str) -> Option<String> {
+    unit.lines()
+        .filter_map(|line| line.strip_prefix(ENVIRONMENT))
+        .map(systemd_unquote)
+        .find_map(|assignment| {
+            let (name, value) = assignment.split_once('=')?;
+            (name == HOTSWAP_HOME_VAR).then(|| value.to_owned())
+        })
+}
+
+/// Reverses `systemd_quote` for a word outside a command line.
+fn systemd_unquote(word: &str) -> String {
+    let word = word
+        .strip_prefix('"')
+        .and_then(|word| word.strip_suffix('"'))
+        .unwrap_or(word);
+    let mut unquoted = String::with_capacity(word.len());
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some('n')) => {
+                chars.next();
+                unquoted.push('\n');
+            }
+            ('\\', Some(escaped)) | ('%', Some(escaped @ '%')) => {
+                chars.next();
+                unquoted.push(escaped);
+            }
+            (c, _) => unquoted.push(c),
+        }
+    }
+    unquoted
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{env, spec, with_path};
+    use super::super::testing::{HOMES, env, env_at, spec, with_path};
     use super::*;
 
     #[test]
@@ -174,5 +215,40 @@ mod tests {
             vec!["restart", "hotswap.service"],
         ];
         assert_eq!(install_commands("hotswap.service"), expected);
+    }
+
+    #[test]
+    fn the_unit_reads_back_the_hotswap_home_it_records() {
+        assert_eq!(recorded_home(&unit(&spec())), None);
+        let moved = |home: &str| {
+            let mut env = env(true, "/home/u/.codex");
+            env.folders = crate::env::Folders::moved_to(PathBuf::from(home));
+            recorded_home(&unit(&ServiceSpec::new(PathBuf::from("/x/hotswap"), &env)))
+        };
+        assert_eq!(moved("/tmp/hs & co").as_deref(), Some("/tmp/hs & co"));
+        let odd = "/home/u/50% \"x\"/$y\\z\nw";
+        assert_eq!(moved(odd).as_deref(), Some(odd));
+    }
+
+    #[test]
+    fn the_unit_is_this_homes_only_when_it_records_this_homes_hotswap_home() {
+        for (installed_from, asked_from, expected) in HOMES {
+            let dir = tempfile::tempdir().unwrap();
+            let installer = env_at(dir.path(), installed_from);
+            let systemd = Systemd::new(&installer);
+            write_file(
+                &systemd.unit,
+                &unit(&ServiceSpec::new(PathBuf::from("/x/hotswap"), &installer)),
+            )
+            .unwrap();
+            let asker = Systemd::new(&env_at(dir.path(), asked_from));
+            assert_eq!(asker.installation(), expected, "{installed_from} {asked_from}");
+            assert_eq!(asker.is_installed(), expected == Installation::ThisHome);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            Systemd::new(&env_at(dir.path(), false)).installation(),
+            Installation::Absent
+        );
     }
 }

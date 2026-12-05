@@ -123,7 +123,14 @@ async fn an_entry_that_changes_by_time_alone_goes_out_from_a_timer_at_that_momen
     assert_eq!(events[0].seq, 3);
     assert_eq!(Timestamp::from(events[0].at), switched_at + SETTLE);
     assert_eq!(changed_entry(&events).settling_until, None);
-    assert_eq!(s.engine().next_timer(), None, "nothing else changes by time");
+    // Only the reading taken as personal's login was noticed, two seconds in, changes later: ten minutes
+    // on, it stops counting as recent.
+    let read_at: Timestamp = "2026-11-07T12:00:02Z".parse().unwrap();
+    assert_eq!(
+        s.engine().next_timer(),
+        Some(read_at + mins(10)),
+        "nothing else changes by time"
+    );
 }
 
 #[tokio::test]

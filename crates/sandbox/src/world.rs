@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use hotswap_core::login::Identity;
 use hotswap_core::model::{AccountKey, App, Service};
 use hotswap_core::remote::command::{CONFIG_VARIABLE, ClaudeCommand, Config};
+use hotswap_core::remote::moves::short_id;
 use hotswap_core::remote::setup::LinkState;
 use hotswap_core::service::CallError;
 use hotswap_core::setup::Setup;
@@ -19,6 +20,8 @@ use hotswap_engine::{Event, EventSender};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
+use crate::logins::CLAUDE_ACCOUNT_KEY;
+
 /// How long the fake services' access tokens last.
 pub(crate) const TOKEN_LIFETIME: SignedDuration = SignedDuration::from_hours(8);
 
@@ -26,7 +29,7 @@ pub(crate) const TOKEN_LIFETIME: SignedDuration = SignedDuration::from_hours(8);
 pub const REFRESH_LIFETIME: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 /// The claim OpenAI tokens carry their ChatGPT IDs in.
-const OPENAI_AUTH_CLAIM: &str = "https://api.openai.com/auth";
+pub(crate) const OPENAI_AUTH_CLAIM: &str = "https://api.openai.com/auth";
 
 /// The `codex` a person runs to sign in, as the fake Codex app finds it.
 pub const CODEX_PROGRAM: &str = "/fake/bin/codex";
@@ -36,6 +39,24 @@ pub(crate) const CODEX_ROLLOUTS: &str = "/fake/codex/sessions";
 
 /// Where the fake desktop app is installed.
 const DESKTOP_APP: &str = "/fake/Applications/Claude.app";
+
+/// Claude Code's process name, and the argument its background sessions' processes run with.
+const CLAUDE_COMMAND: &str = "claude";
+const BACKGROUND_SESSION_ARG: &str = "bg-spare";
+/// The kind a background session's status file gives.
+pub(crate) const BACKGROUND_KIND: &str = "bg";
+/// The limit Codex names in a rollout when a turn reaches its usage limit.
+pub(crate) const RATE_LIMIT_REACHED: &str = "rate_limit_reached";
+
+/// The first pid the fake remote processes get, well away from the pids tests pick by hand.
+const FIRST_REMOTE_PID: u32 = 9000;
+/// How many fake terminals the fake remote sessions take turns in.
+const FAKE_TERMINALS: u32 = 100;
+/// The usage a new person starts with, and when its windows reset.
+const NEW_PERSON_FIVE_HOUR_PERCENT: f64 = 10.0;
+const NEW_PERSON_WEEKLY_PERCENT: f64 = 20.0;
+const FIVE_HOUR_RESETS_IN: SignedDuration = SignedDuration::from_hours(1);
+const WEEKLY_RESETS_IN: SignedDuration = SignedDuration::from_hours(72);
 
 /// What a fake service answers a usage call with.
 pub type UsageAnswer = Result<Usage, CallError>;
@@ -247,7 +268,7 @@ impl World {
             issued: Cell::new(0),
             secrets: RefCell::default(),
             remote: RefCell::new(RemoteWorld {
-                next_pid: 9000,
+                next_pid: FIRST_REMOTE_PID,
                 ..RemoteWorld::default()
             }),
         }
@@ -277,7 +298,7 @@ impl World {
                 email: Some(format!("{handle}@example.com")),
                 display_name: Some(display),
             },
-            usage: Ok(self.usage(10.0, 20.0)),
+            usage: Ok(self.usage(NEW_PERSON_FIVE_HOUR_PERCENT, NEW_PERSON_WEEKLY_PERCENT)),
             queued: VecDeque::new(),
             renewal: None,
             usage_calls: 0,
@@ -295,11 +316,11 @@ impl World {
         Usage {
             five_hour: Some(Window {
                 used_percent: five_hour,
-                resets_at: Some(self.now() + SignedDuration::from_hours(1)),
+                resets_at: Some(self.now() + FIVE_HOUR_RESETS_IN),
             }),
             weekly: Some(Window {
                 used_percent: weekly,
-                resets_at: Some(self.now() + SignedDuration::from_hours(72)),
+                resets_at: Some(self.now() + WEEKLY_RESETS_IN),
             }),
         }
     }
@@ -313,6 +334,13 @@ impl World {
     pub fn set_used(&self, service: Service, handle: &str, five_hour: f64, weekly: f64) {
         let usage = self.usage(five_hour, weekly);
         self.set_usage(service, handle, Ok(usage));
+    }
+
+    /// Forgets the usage calls made so far for every account of the service.
+    pub fn forget_usage_calls(&self, service: Service) {
+        for person in self.service(service).people.values_mut() {
+            person.usage_calls = 0;
+        }
     }
 
     /// Answers for the account's next usage calls, before the standing answer.
@@ -753,13 +781,13 @@ impl World {
         self.add_process(
             session.pid,
             ProcessInfo {
-                command: String::from("claude"),
+                command: String::from(CLAUDE_COMMAND),
                 tty: None,
                 parent: None,
             },
             [],
         );
-        self.set_command_line(session.pid, &["claude", "bg-spare"]);
+        self.set_command_line(session.pid, &[CLAUDE_COMMAND, BACKGROUND_SESSION_ARG]);
         self.remote.borrow_mut().sessions.push(session);
     }
 
@@ -768,13 +796,13 @@ impl World {
         self.add_process(
             pid,
             ProcessInfo {
-                command: String::from("claude"),
+                command: String::from(CLAUDE_COMMAND),
                 tty: Some(tty.to_owned()),
                 parent: Some(1),
             },
             [],
         );
-        self.set_command_line(pid, &["claude", "attach", job]);
+        self.set_command_line(pid, &[CLAUDE_COMMAND, "attach", job]);
     }
 
     /// Claude Code's background process for a config dies, as a crash would. Its sessions keep running.
@@ -802,13 +830,13 @@ impl World {
         self.add_process(
             pid,
             ProcessInfo {
-                command: String::from("claude"),
+                command: String::from(CLAUDE_COMMAND),
                 tty: None,
                 parent: Some(1),
             },
             [],
         );
-        self.set_command_line(pid, &["claude", "daemon", "run"]);
+        self.set_command_line(pid, &[CLAUDE_COMMAND, "daemon", "run"]);
         self.remote.borrow_mut().background.insert(config, pid);
         pid
     }
@@ -849,7 +877,11 @@ impl World {
                     Some(pid) => {
                         self.end_session_process(pid);
                         // Claude Code's background process exits once its last session is gone.
-                        if self.sessions_of(config).iter().all(|session| session.kind != "bg") {
+                        if self
+                            .sessions_of(config)
+                            .iter()
+                            .all(|session| session.kind != BACKGROUND_KIND)
+                        {
                             self.kill_background_process(config);
                         }
                         Ok(format!("stopped {job}\n"))
@@ -868,7 +900,7 @@ impl World {
             ["auth", "logout"] => {
                 self.remote(|remote| {
                     if let Some(config) = remote.config.as_object_mut() {
-                        config.remove("oauthAccount");
+                        config.remove(CLAUDE_ACCOUNT_KEY);
                     }
                 });
                 Ok(String::new())
@@ -897,8 +929,7 @@ impl World {
             || format!("{:08x}-0000-4000-8000-000000000000", self.next_pid()),
             str::to_owned,
         );
-        let short = |id: &str| id.chars().take(8).collect::<String>();
-        let saved = self.read_remote(|remote| remote.jobs.get(&(config, short(&id))).cloned());
+        let saved = self.read_remote(|remote| remote.jobs.get(&(config, short_id(&id).to_owned())).cloned());
         if resume.is_some() && ((!flags.is_empty() && saved.is_some()) || open_elsewhere(&id)) {
             self.remote(|remote| remote.copies.push(id.clone()));
             id = format!("c0{:06x}-0000-4000-8000-000000000000", self.next_pid());
@@ -913,7 +944,7 @@ impl World {
             .find(|pair| pair[0] == "--name")
             .map(|pair| pair[1].clone())
             .or_else(|| saved.as_ref().and_then(|job| job.name.clone()));
-        let job = short(&id);
+        let job = short_id(&id).to_owned();
         self.remote(|remote| {
             remote.jobs.insert(
                 (config, job.clone()),
@@ -930,19 +961,19 @@ impl World {
             self.add_process(
                 pid,
                 ProcessInfo {
-                    command: String::from("claude"),
-                    tty: Some(format!("/dev/ttys9{:02}", pid % 100)),
+                    command: String::from(CLAUDE_COMMAND),
+                    tty: Some(format!("/dev/ttys9{:02}", pid % FAKE_TERMINALS)),
                     parent: Some(parent),
                 },
                 [],
             );
-            self.set_command_line(pid, &["claude", "bg-spare"]);
+            self.set_command_line(pid, &[CLAUDE_COMMAND, BACKGROUND_SESSION_ARG]);
             let connects = flags.iter().any(|flag| flag == "--remote-control") && resumed == Resumed::Connects;
             let file = SessionFile {
                 pid,
                 session_id: id.as_str().into(),
                 name: name.clone(),
-                kind: String::from("bg"),
+                kind: String::from(BACKGROUND_KIND),
                 status: String::from("idle"),
                 bridge_session_id: connects.then(|| format!("session_{job}")),
                 cwd: folder,
@@ -994,7 +1025,7 @@ impl World {
 
     /// A turn of the Codex thread reaches a usage limit, which Codex records in the thread's rollout.
     pub fn hit_codex_limit(&self, thread: &str) {
-        self.append_rollout(thread, &codex_limit_line(self.now(), "rate_limit_reached"));
+        self.append_rollout(thread, &codex_limit_line(self.now(), RATE_LIMIT_REACHED));
     }
 
     /// Adds a Claude Code session status file.

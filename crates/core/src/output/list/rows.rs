@@ -180,23 +180,42 @@ impl<'a> Row<'a> {
     }
 }
 
+/// Where an account's row goes in the list, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RowGroup {
+    InUse,
+    Ready,
+    Low,
+    Out,
+    Unknown,
+}
+
+impl RowGroup {
+    fn of(row: &Row<'_>) -> Self {
+        if !row.in_use.is_empty() {
+            return Self::InUse;
+        }
+        match row.reading() {
+            Reading::Usage(_, Status::Ready) => Self::Ready,
+            Reading::Usage(_, Status::Low) => Self::Low,
+            Reading::Usage(_, Status::Out) => Self::Out,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// Accounts in use, then ready and low ones with the most room first, then out ones back soonest first,
 /// then accounts with unknown usage.
 fn row_order(a: &Row<'_>, b: &Row<'_>) -> Ordering {
-    let group = |row: &Row<'_>| match (row.reading(), row.in_use.is_empty()) {
-        (_, false) => 0,
-        (Reading::Usage(_, Status::Ready), true) => 1,
-        (Reading::Usage(_, Status::Low), true) => 2,
-        (Reading::Usage(_, Status::Out), true) => 3,
-        _ => 4,
-    };
-    let (group_a, group_b) = (group(a), group(b));
+    let (group_a, group_b) = (RowGroup::of(a), RowGroup::of(b));
     group_a.cmp(&group_b).then_with(|| match (a.reading(), b.reading()) {
-        (Reading::Usage(a, _), Reading::Usage(b, _)) if group_a == 3 => {
+        (Reading::Usage(a, _), Reading::Usage(b, _)) if group_a == RowGroup::Out => {
             let back = |usage: &KnownUsage| usage.back_at.map_or(Timestamp::MAX, Timestamp::from);
             back(a).cmp(&back(b))
         }
-        (Reading::Usage(a, _), Reading::Usage(b, _)) if group_a != 0 => a.peak_percent.total_cmp(&b.peak_percent),
+        (Reading::Usage(a, _), Reading::Usage(b, _)) if group_a != RowGroup::InUse => {
+            a.peak_percent.total_cmp(&b.peak_percent)
+        }
         _ => Ordering::Equal,
     })
 }

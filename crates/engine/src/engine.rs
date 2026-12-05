@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::output::messages;
+use hotswap_core::paths::{SETTINGS_FILE, STATE_FILE};
 use hotswap_core::refusal::{Refusal, RemoteRefusal};
 use hotswap_core::settings::Settings;
 use hotswap_core::time::shift;
@@ -161,11 +162,11 @@ impl<P: Ports> Engine<P> {
                 .load(file)
                 .map_err(|source| LoadError::Read { file: name, source })
         };
-        let settings = match read(StoreFile::Settings, "settings.json")? {
+        let settings = match read(StoreFile::Settings, SETTINGS_FILE)? {
             Some(bytes) => state::decode_settings(&bytes)?,
             None => Settings::default(),
         };
-        let saved_state = read(StoreFile::State, "state.json")?;
+        let saved_state = read(StoreFile::State, STATE_FILE)?;
         let state = match &saved_state {
             Some(bytes) => state::decode_state(bytes)?,
             None => State::default(),
@@ -236,9 +237,10 @@ impl<P: Ports> Engine<P> {
         }
     }
 
-    /// Handles events, timers, and the ends of tasks until a stop, or until every sender is gone. Its steps
-    /// are public too (`handle`, `next_timer`, `fire_due_timers`, `has_tasks`, and `finish_task`), so a
-    /// caller with a clock of its own can drive the loop one step at a time.
+    /// Handles events, timers, the ends of tasks, and the ends of holds until a stop, or until every sender
+    /// is gone. Its steps are public too (`handle`, `next_timer`, `fire_due_timers`, `has_tasks`,
+    /// `finish_task`, and `finish_closed_hold`), so a caller with a clock of its own can drive the loop one
+    /// step at a time.
     ///
     /// A stop from `stops` doesn't wait its turn behind queued events. The step under way, and the events
     /// queued before the stop, get [`hotswap_core::stop::STEP_GRACE`] between them; a step still waiting
@@ -275,6 +277,7 @@ impl<P: Ports> Engine<P> {
                         None => break,
                     },
                     done = self.tasks.next() => Step::Task(done),
+                    () = self.holds.closing() => Step::HoldsClosed,
                     () = sleep_until(clock, next_timer) => Step::Timers,
                 }
             };
@@ -303,6 +306,7 @@ impl<P: Ports> Engine<P> {
         match step {
             Step::Event(event) => self.handle(event).await,
             Step::Task(done) => self.task_done(done).await,
+            Step::HoldsClosed => self.end_closed_holds(),
             Step::Timers => self.fire_due_timers().await,
         }
     }
@@ -477,10 +481,11 @@ pub fn log_line(clock: &impl Clock, message: &str) -> String {
     format!("{stamp} {message}")
 }
 
-/// One step of the loop: an event, the end of a task, or the timers that are due.
+/// One step of the loop: an event, the end of a task, the end of a hold, or the timers that are due.
 enum Step {
     Event(Event),
     Task(TaskDone),
+    HoldsClosed,
     Timers,
 }
 
@@ -492,6 +497,7 @@ impl Step {
             Step::Event(Event::LoginChanged(app)) => format!("reading {app}'s changed login"),
             Step::Event(Event::RolloutsWritten(_)) => String::from("reading Codex's rollouts"),
             Step::Task(_) => String::from("a background task's result"),
+            Step::HoldsClosed => String::from("the holds whose clients went away"),
             Step::Timers => String::from("the timers due"),
         }
     }

@@ -14,7 +14,7 @@ use crate::remote::{
 };
 use crate::session::DoneReason;
 use crate::settings::SettingsView;
-use crate::sign_in::SignInStep;
+use crate::sign_in::{SignInStep, SignedInOut};
 use crate::time::Time;
 
 /// Every message the daemon sends.
@@ -146,6 +146,9 @@ pub enum Outcome {
         /// hotswap didn't know the account before; signing in to a known one repairs its saved login.
         new_account: bool,
         warnings: Vec<Warning>,
+        /// The account is out, and what auto-swap did about it; `null` when it has room, its usage is
+        /// unknown, or the app doesn't auto-swap.
+        out: Option<SignedInOut>,
     },
     /// The sign-in worked, but the service hasn't confirmed the account yet.
     SignInUnconfirmed {

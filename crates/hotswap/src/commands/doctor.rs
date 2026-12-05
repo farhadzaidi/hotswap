@@ -4,12 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 use hotswap_adapters::service::BackgroundService;
-use hotswap_adapters::{Env, FileVault, Object, SystemClock, codex_commands, read_app_json};
+use hotswap_adapters::{Env, FileVault, Object, SystemClock, read_app_json};
 use hotswap_core::model::App;
 use hotswap_core::output::Printout;
 use hotswap_core::output::doctor::{
@@ -24,7 +23,7 @@ use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::{Environment, Request};
 
 use crate::client::{Client, ClientError, Reply, needed};
-use crate::local::{self, codex_hook_approved, hook_files, on_path, program, remote_hook_file};
+use crate::local::{self, codex_hook_approved, hook_files, on_path, program, remote_hook_file, version};
 use crate::output;
 
 /// The end of the log read for its last line.
@@ -174,37 +173,6 @@ fn daemon(reply: &Reply) -> Daemon {
     } else {
         Daemon::OtherBuild(hello.daemon.version.clone())
     }
-}
-
-/// The first line `--version` prints, from the first of the app's commands that runs.
-fn version(app: App, paths: &hotswap_core::settings::Paths) -> Fact<String> {
-    let (name, commands) = match app {
-        App::ClaudeCode => ("claude", vec![PathBuf::from("claude")]),
-        App::ClaudeDesktop => return Fact::NotApplicable,
-        App::Codex => ("codex", codex_commands(paths)),
-    };
-    for command in commands {
-        let output = Command::new(&command)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        match output {
-            Ok(output) if output.status.success() => {
-                let text = String::from_utf8_lossy(&output.stdout);
-                let line = text
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-                    .unwrap_or(name);
-                return Fact::Known(line.to_owned());
-            }
-            Ok(output) => return Fact::Unknown(format!("{name} --version failed ({})", output.status)),
-            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {}
-            Err(error) => return Fact::Unknown(format!("couldn't run {name} --version: {error}")),
-        }
-    }
-    Fact::Unknown(format!("couldn't find the {name} command"))
 }
 
 fn hook_facts(env: &Env, app: App) -> Fact<HookFacts> {

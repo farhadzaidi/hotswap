@@ -16,9 +16,6 @@ hotswap-core.workspace = true
 hotswap-engine.workspace = true
 # The system time zone, read from the OS's time zone database; Windows has none, so it is bundled there.
 jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
-# Each OS's own store: the Keychain, Credential Manager, or the Secret Service through a pure-Rust D-Bus
-# client with pure-Rust session encryption, so Linux needs neither libdbus nor OpenSSL.
-keyring.workspace = true
 notify.workspace = true
 pbkdf2.workspace = true
 rusqlite.workspace = true
@@ -32,6 +29,17 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 toml.workspace = true
 ureq.workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# The Keychain or Credential Manager.
+keyring.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Secret Service, through a pure-Rust D-Bus client with pure-Rust session encryption, so Linux needs
+# neither libdbus nor OpenSSL. Used directly rather than through keyring, whose store keeps a failed
+# connection for the process's life.
+keyring-core.workspace = true
+zbus-secret-service-keyring-store.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The daemon's named pipe.

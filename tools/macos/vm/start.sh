@@ -4,6 +4,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=common.sh
 source "$here/common.sh"
 
 [[ -f "$ssh_key" ]] || { echo "No SSH key at $ssh_key. Run tools/macos/vm/setup.sh first." >&2; exit 1; }

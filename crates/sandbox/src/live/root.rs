@@ -8,11 +8,18 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hotswap_core::paths::{CODEX_FOLDER, CODEX_HOME_VAR, HOTSWAP_HOME_VAR};
+
 use super::{SandboxError, io_error};
 use crate::logins::AppHomes;
 
 /// The variable that names the sandbox a stand-in runs in.
 pub const ROOT_VAR: &str = "HOTSWAP_SANDBOX";
+/// The variables that name the home folder and where programs are found.
+pub(super) const HOME_VAR: &str = "HOME";
+pub(super) const PATH_VAR: &str = "PATH";
+/// The sandbox's temporary folder, which `TMPDIR` names.
+pub(super) const TMP_FOLDER: &str = "tmp";
 /// The login name inside the sandbox, which names Claude Code's password-store item.
 const USER: &str = "sandbox";
 /// Marks a folder as a sandbox, so nothing else is ever stopped or removed.
@@ -102,7 +109,7 @@ impl Root {
     }
 
     pub fn codex_home(&self) -> PathBuf {
-        self.home().join(".codex")
+        self.home().join(CODEX_FOLDER)
     }
 
     /// The stand-ins: `claude`, `codex`, and a guarded `hotswap`.
@@ -186,13 +193,13 @@ impl Root {
         let mut path = self.bin().into_os_string();
         path.push(":/usr/bin:/bin");
         vec![
-            ("HOME", self.home().into()),
-            ("HOTSWAP_HOME", self.hotswap_home().into()),
-            ("CODEX_HOME", self.codex_home().into()),
-            ("TMPDIR", self.0.join("tmp").into()),
+            (HOME_VAR, self.home().into()),
+            (HOTSWAP_HOME_VAR, self.hotswap_home().into()),
+            (CODEX_HOME_VAR, self.codex_home().into()),
+            ("TMPDIR", self.0.join(TMP_FOLDER).into()),
             ("USER", USER.into()),
             ("LOGNAME", USER.into()),
-            ("PATH", path),
+            (PATH_VAR, path),
             (ROOT_VAR, self.0.clone().into()),
         ]
     }
@@ -237,13 +244,21 @@ fn pointer() -> PathBuf {
     std::env::temp_dir().join("hotswap-sandbox")
 }
 
+/// How many names a new sandbox folder tries before it gives up.
+const FOLDER_NAME_TRIES: u32 = 100;
+/// The random part of a sandbox folder's name: six hex digits.
+const FOLDER_NAME_BITS: u32 = 0xff_ffff;
+/// How long a sandbox process gets to stop on its own before it is killed, and how often it is checked.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+const STOP_POLL: Duration = Duration::from_millis(20);
+
 fn new_tmp_folder() -> Result<PathBuf, SandboxError> {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.subsec_nanos())
         ^ std::process::id();
-    for attempt in 0..100_u32 {
-        let dir = PathBuf::from(format!("/tmp/hs-{:06x}", seed.wrapping_add(attempt) & 0xff_ffff));
+    for attempt in 0..FOLDER_NAME_TRIES {
+        let dir = PathBuf::from(format!("/tmp/hs-{:06x}", seed.wrapping_add(attempt) & FOLDER_NAME_BITS));
         match fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -277,12 +292,12 @@ fn stop_process(pid: u32, root: &Path) {
         let _ = Command::new("kill").args([name, &pid.to_string()]).status();
     };
     signal("-TERM");
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STOP_WAIT;
     while process(pid).is_some() {
         if Instant::now() > deadline {
             signal("-KILL");
             return;
         }
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(STOP_POLL);
     }
 }

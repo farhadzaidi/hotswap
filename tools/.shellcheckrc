@@ -1,0 +1,4 @@
+# The scripts source their shared files by paths built at run time; each names the file it sources with a
+# `# shellcheck source=` line, relative to its own folder.
+source-path=SCRIPTDIR
+external-sources=true

@@ -5,6 +5,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use hotswap_core::model::SessionId;
+use hotswap_core::paths::{CLAUDE_JSON_FILE, CLAUDE_SETTINGS_FILE};
 use hotswap_core::remote::setup::{LINKED, LinkFacts, LinkState};
 use hotswap_engine::ports::{PortError, RemoteConfig, YourFiles};
 use serde_json::Value;
@@ -99,21 +100,21 @@ impl RemoteConfig for RemoteFolders {
     }
 
     async fn settings(&self) -> Result<Value, PortError> {
-        let path = self.config.join("settings.json");
+        let path = self.config.join(CLAUDE_SETTINGS_FILE);
         blocking(move || Ok(object_or_null(json::read_app_json(&path)?))).await
     }
 
     async fn config(&self) -> Result<Value, PortError> {
-        let path = self.config.join(".claude.json");
+        let path = self.config.join(CLAUDE_JSON_FILE);
         blocking(move || Ok(object_or_null(json::read_app_json(&path)?))).await
     }
 
     async fn write_settings(&self, settings: &Value) -> Result<(), PortError> {
-        write(self.config.join("settings.json"), settings.clone()).await
+        write(self.config.join(CLAUDE_SETTINGS_FILE), settings.clone()).await
     }
 
     async fn write_config(&self, config: &Value) -> Result<(), PortError> {
-        write(self.config.join(".claude.json"), config.clone()).await
+        write(self.config.join(CLAUDE_JSON_FILE), config.clone()).await
     }
 
     async fn links(&self) -> Result<Vec<LinkFacts>, PortError> {

@@ -18,11 +18,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::json;
-use crate::services::http::{API_TIMEOUT, Http, TOKEN_TIMEOUT, TokenAnswer, bearer, call, request_id, url};
+use crate::services::http::{
+    API_TIMEOUT, AUTHORIZATION, Http, JSON_MEDIA_TYPE, REFRESH_GRANT, TOKEN_TIMEOUT, TokenAnswer, bearer, call,
+    request_id, url,
+};
 
 /// The time the credit list gets, as Codex gives it.
 const CREDITS_TIMEOUT: Duration = Duration::from_secs(5);
-const ACCEPT: (&str, &str) = ("accept", "application/json");
+const ACCEPT: (&str, &str) = ("accept", JSON_MEDIA_TYPE);
+/// The header that names the ChatGPT workspace a call is for.
+const WORKSPACE: &str = "chatgpt-account-id";
 
 const CHATGPT: &str = "https://chatgpt.com";
 const TOKEN: &str = "https://auth.openai.com";
@@ -75,8 +80,8 @@ impl OpenAiApi {
         );
         call(move || {
             let headers = [
-                ("authorization", authorization.expose().as_str()),
-                ("chatgpt-account-id", workspace.as_str()),
+                (AUTHORIZATION, authorization.expose().as_str()),
+                (WORKSPACE, workspace.as_str()),
                 ACCEPT,
             ];
             http.get(&url, &headers, timeout)
@@ -190,8 +195,8 @@ impl OpenAi for OpenAiApi {
         );
         let answer: ConsumeAnswer = call(move || {
             let headers = [
-                ("authorization", authorization.expose().as_str()),
-                ("chatgpt-account-id", workspace.as_str()),
+                (AUTHORIZATION, authorization.expose().as_str()),
+                (WORKSPACE, workspace.as_str()),
                 ACCEPT,
             ];
             http.post(&url, &headers, &body, API_TIMEOUT)
@@ -212,7 +217,7 @@ impl OpenAi for OpenAiApi {
     async fn renew(&self, refresh_token: &Secret<String>) -> Result<RenewedTokens, CallError> {
         let body = Secret::new(json::to_bytes(&RenewRequest {
             client_id: CLIENT_ID,
-            grant_type: "refresh_token",
+            grant_type: REFRESH_GRANT,
             refresh_token: refresh_token.expose(),
             scope: SCOPE,
         }));

@@ -9,6 +9,7 @@ pub(crate) mod sessions;
 
 use std::path::PathBuf;
 
+use hotswap_core::paths::CLAUDE_CREDENTIALS_FILE;
 use hotswap_core::secret::Secret;
 use hotswap_core::setup::Setup;
 use hotswap_engine::login::part;
@@ -46,7 +47,7 @@ impl ClaudeCodeFiles {
         let credentials = if cfg!(target_os = "macos") {
             Credentials::Item(store.item(KEYCHAIN_SERVICE, keychain_account(env.user.as_deref())))
         } else {
-            Credentials::File(env.claude_dir().join(".credentials.json"))
+            Credentials::File(env.claude_dir().join(CLAUDE_CREDENTIALS_FILE))
         };
         Self {
             credentials,

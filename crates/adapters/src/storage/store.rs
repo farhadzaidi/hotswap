@@ -4,11 +4,15 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use hotswap_core::paths::{SETTINGS_FILE, STATE_FILE};
 use hotswap_engine::ports::{LOG_ROTATE_BYTES, PortError, Store, StoreFile};
 
 use crate::env::Folders;
 use crate::files::{self, Owner};
 use crate::io_error;
+
+/// The extension of the log's previous part, which a full log moves to.
+const ROTATED_LOG_EXTENSION: &str = "log.1";
 
 pub struct FileStore {
     settings: PathBuf,
@@ -19,8 +23,8 @@ pub struct FileStore {
 impl FileStore {
     pub fn new(folders: &Folders) -> Self {
         Self {
-            settings: folders.config.join("settings.json"),
-            state: folders.data.join("state.json"),
+            settings: folders.config.join(SETTINGS_FILE),
+            state: folders.data.join(STATE_FILE),
             log: folders.log(),
         }
     }
@@ -35,7 +39,7 @@ impl FileStore {
             &self.settings,
             &self.state,
             &self.log,
-            &self.log.with_extension("log.1"),
+            &self.log.with_extension(ROTATED_LOG_EXTENSION),
         ] {
             files::remove_optional(path).map_err(io_error("remove a file"))?;
         }
@@ -64,12 +68,13 @@ impl Store for FileStore {
     fn append_log(&self, line: &str) -> Result<(), PortError> {
         create_parent(&self.log)?;
         if fs::metadata(&self.log).is_ok_and(|meta| meta.len() >= LOG_ROTATE_BYTES) {
-            fs::rename(&self.log, self.log.with_extension("log.1")).map_err(io_error("rotate the log"))?;
+            fs::rename(&self.log, self.log.with_extension(ROTATED_LOG_EXTENSION))
+                .map_err(io_error("rotate the log"))?;
         }
         let mut options = OpenOptions::new();
         options.create(true).append(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, files::mode::OWNER_ONLY_FILE);
         let mut log = options.open(&self.log).map_err(io_error("open the log"))?;
         writeln!(log, "{line}").map_err(io_error("write the log"))
     }

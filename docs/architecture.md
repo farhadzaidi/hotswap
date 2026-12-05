@@ -194,7 +194,7 @@ real, and the sandbox implements each one with a fake.
 | `RemoteConfig` | The remote config's `settings.json`, `.claude.json`, and links; your Claude Code files it mirrors; a conversation's transcript, and appending a line to it; the remote config's own login, and the folder itself. | files under the home folder and the state folder, and the password store |
 | `ClaudeCli` | Runs `claude` with the given arguments, folder, and environment, waits for it, and returns what it printed. | a child process |
 | `AttachMarkers` | Creates and removes the files the shell hook looks for, one per queued attach. | files in `<state>/attach/` |
-| `Watcher` | Reports changes to the watched files as events: one watch thread per app; on macOS the login files themselves, on Linux their folders, and on Windows their folders and the folders above them, since a removed folder's watch ends there without an event; a missing folder is watched from its nearest existing parent until it appears. A second kind of watch covers a whole folder tree, Codex's rollouts, and reports the files written in it, gathered for a second. | file watching |
+| `Watcher` | Reports changes to the watched files as events. All watches share one OS watcher, since Linux allows each user few inotify instances (128 by default) across all their programs; the thread that owns it routes each event to the watches it concerns and moves them as folders come and go. A login watch covers, on macOS, the login files themselves, on Linux their folders, and on Windows their folders and the folders above them, since a removed folder's watch ends there without an event; a missing folder is watched from its nearest existing parent until it appears. A second kind of watch covers a whole folder tree, Codex's rollouts, and reports the files written in it, gathered for a second. | file watching |
 | `Transcripts` | Reads the last bytes of a session's transcript, and names the folder Codex writes its rollouts in. | file reads |
 
 A port reports facts, and the engine decides. For example, `LoginSlot::read_active` returns the raw
@@ -350,7 +350,7 @@ included, which closes its connection with no message. The connection tasks get 
 | `accounts.reset` | `spend_reset` (`accounts::reset`), then `room_back` (`autoswap::room`); `api` finds the app when the request names none | `RESET`, `API-66` |
 | `accounts.verify` | `verify` (`accounts::verify`): each saved `claude-code` login whose unexpired token names another account | `INST-05` |
 | `settings.get`, `settings.set_auto_swap`, `settings.set_debug` | the settings commands (`engine::settings`) | `SET` |
-| `session.turn_ended` | `turn_ended` (`autoswap::hook`), by outcome and `waits` | `API-49`–`API-58` |
+| `session.turn_ended` | `turn_ended` (`autoswap::hook`), by outcome and `waits`; `api` first refuses `waits` off for a held session (`waits_if_held`, `api::holds`) | `API-49`–`API-58` |
 | `session.hold` | `hold` (`api::holds`): answers `session_held` and keeps the responder; `autoswap::codex` asks `is_held` before it continues a thread itself | `API-79`–`API-81` |
 | `sign_in.begin`, `sign_in.finish`, `sign_in.cancel` | `sign_in_begin`, `sign_in_finish` (with `confirm_sign_in` for the Claude apps), `sign_in_cancel` (`accounts::signin`) | `API-59`–`API-65` |
 | `events.subscribe` | `subscribe` (`api::events`) | `API-41`–`API-48` |
@@ -458,8 +458,10 @@ simpler and safer than tracking each change where it is made: no handler can for
   Codex's own daemon, which a host's Codex process isn't. Otherwise it answers `done`. A Codex turn
   reported as `usage_limit` counts as a limit without a marker.
 - **Holds.** `session.hold` answers `session_held` and keeps its responder in `api::holds`, beside the
-  subscriptions and in memory only, since a hold lasts as long as its connection. The engine learns that a
-  hold ended through `Responder::is_closed`, and drops ended holds whenever it looks at them. Before the
+  subscriptions and in memory only, since a hold lasts as long as its connection. The loop learns at once that a
+  hold ended: each hold keeps a watch on its connection (`Responder::closed`), which `Holds::closing`
+  polls beside events, tasks, and timers, and `end_closed_holds` then drops and logs every hold whose
+  client went away (`Responder::is_closed`). Shutdown logs the holds it ends. Before the
   engine continues a Codex thread itself (`plan_continuation`, and the `ContinueThread` timer when it
   fires), `continue_input` asks `is_held`, and `core::switching::codex::continues_itself` leaves a held
   thread to its client. A client's own turn end is judged by `continuation_due`, which ignores the hold.
@@ -594,7 +596,9 @@ signed-out reason as a code; loading a version 1 file turns its three reason str
 `hotswap api endpoint` uses the binary's `endpoint` module, which knows each OS's address and,
 on Windows, checks the pipe's owner. With `--start`, it runs `connect_or_start` first. It prints the
 address, whether a daemon answered, whether the owner was checked, and whether the background service is
-installed, from the same `BackgroundService::is_installed` that decides how a command starts the daemon.
+installed for this home, from the same `BackgroundService::is_installed` that decides how a command starts
+the daemon and whether `uninstall` removes the service. A service counts as this home's when the
+`HOTSWAP_HOME` its file records, or its lack of one, matches this home's.
 Hosts don't compute the address themselves; `api.md` lists the defaults only as a reference.
 
 ### Choices and alternatives
@@ -635,7 +639,7 @@ adapters/src/
   storage/
     store.rs           settings.json, state.json, the log (LOG-03)
     vault.rs           encrypted saved logins; the key in the password store or the folder store (SEC-01)
-    password_store.rs  the Keychain, Credential Manager, or Secret Service
+    password_store/    the Keychain, Credential Manager, or Secret Service; the folder store
   system/
     clock.rs           the system clock and time zone
     processes.rs       Processes
@@ -843,8 +847,8 @@ Those are the guards in `TEST-03`. They are normal settings, and the file stores
 Linux uses in production, so shipped code has no test-only branches.
 
 The live sandbox runs on macOS and Linux only: its stand-ins are symbolic links to the sandbox binary, and
-its Codex daemon is on a Unix socket. On Windows, `crates/hotswap/tests/windows.rs` runs the real binary
-and daemon in a throwaway profile instead.
+its Codex daemon is on a Unix socket. On Windows, `crates/hotswap/tests/windows.rs`, with the tests in
+`tests/shared`, runs the real binary and daemon in a throwaway profile instead.
 
 ## Stopping
 
@@ -1090,7 +1094,8 @@ New dependencies need the owner's approval. This is the approved list.
 | `clap` (`derive`) | binary | argument parsing and help |
 | `ureq` (rustls, OS trust store) | adapters | HTTPS. It blocks and is much smaller than an async client, and the calls run off the loop. |
 | `notify` | adapters | file watching on all three OSes |
-| `keyring` | adapters | the password store on all three OSes: the vault key, and Claude Code's Keychain item on macOS |
+| `keyring` | adapters (macOS, Windows) | the Keychain and Credential Manager: the vault key, and Claude Code's Keychain item on macOS |
+| `keyring-core`, `zbus-secret-service-keyring-store` | adapters (Linux) | the Secret Service, reached directly so a connection that failed at login is tried again rather than kept for the daemon's life |
 | `chacha20poly1305`, `getrandom` | adapters | vault encryption, the key, and nonces |
 | `sha2` | engine, adapters | token hashes for the identity cache, and vault file names |
 | `base64` | adapters | decoding JWT payloads |
@@ -1120,8 +1125,8 @@ Considered and left out:
   - a folder module's root is its `mod.rs` (`self_named_module_files`);
   - clippy runs with `-D warnings`;
   - `unsafe` appears only in OS adapters, each use with a `SAFETY:` comment.
-- **Toolchain and scripts:** [development.md](development.md) has the toolchain, the check scripts, the
+- **Toolchain and scripts:** [CONTRIBUTING.md](../CONTRIBUTING.md) has the toolchain, the check scripts, the
   test machines, `tools/install.sh`, and signing.
-- **Docs:** [development.md](development.md) and [testing.md](testing.md) describe working on the code
+- **Docs:** [CONTRIBUTING.md](../CONTRIBUTING.md) and [testing.md](testing.md) describe working on the code
   as it is. `spec.md` stays until the owner retires it. [api.md](api.md) is the reference for host
   authors, and stays: a test reads its examples (`TEST-07`).

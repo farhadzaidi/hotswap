@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use hotswap_core::login::Identity;
 use hotswap_core::model::{Account, AccountKey, AccountName, App, LoginMeta, Service, SessionId, ThreadId};
 use hotswap_core::output::messages;
+use hotswap_core::paths::{SETTINGS_FILE, STATE_FILE};
 use hotswap_core::remote::orchestrator::OrchestratorRecord;
 use hotswap_core::session::hook::HeadlessStop;
 use hotswap_core::session::transcript::NoteId;
@@ -244,14 +245,14 @@ pub(crate) fn encode_state(state: &State) -> serde_json::Result<Vec<u8>> {
 ///
 /// Returns an error when the file is malformed or from a newer hotswap.
 pub(crate) fn decode_state(bytes: &[u8]) -> Result<State, LoadError> {
-    let Version { version } = from_json("state.json", bytes)?;
+    let Version { version } = from_json(STATE_FILE, bytes)?;
     if version > STATE_VERSION {
         return Err(LoadError::TooNew(version));
     }
     if version == STATE_VERSION {
-        return from_json("state.json", bytes);
+        return from_json(STATE_FILE, bytes);
     }
-    let mut state: Value = from_json("state.json", bytes)?;
+    let mut state: Value = from_json(STATE_FILE, bytes)?;
     migrate(&mut state, version);
     serde_json::from_value(state).map_err(|error| LoadError::Migration {
         from: version,
@@ -294,7 +295,7 @@ fn signed_out_reasons_to_codes(state: &mut Value) {
 ///
 /// Returns an error when the file is malformed or breaks a rule.
 pub fn decode_settings(bytes: &[u8]) -> Result<Settings, LoadError> {
-    let settings: Settings = from_json("settings.json", bytes)?;
+    let settings: Settings = from_json(SETTINGS_FILE, bytes)?;
     settings.validate()?;
     Ok(settings)
 }

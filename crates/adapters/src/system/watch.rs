@@ -2,12 +2,12 @@
 //! elsewhere in the home folder. A file or folder whose folder doesn't exist yet is watched from its
 //! nearest existing folder until it appears.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,65 +22,71 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 /// of the first write are reported together, since Codex writes a line at a time while it runs.
 const QUIET: Duration = Duration::from_secs(1);
 
-/// Each watch runs on its own thread, which can move the watch as folders come and go: the OS watcher
-/// can't be changed from inside its own callback.
+/// The name of the thread that owns the OS watcher.
+const THREAD_NAME: &str = "watch files";
+
+/// All watches share one OS watcher, made with the first: on Linux each is an inotify instance, and a
+/// user has few of those (128 by default) for all their programs. The OS watcher can't be changed from
+/// inside its own callback, so the callback forwards events to the thread that owns it, which reports
+/// them for each watch and moves the watches as folders come and go.
 #[derive(Default)]
 pub struct FileWatcher {
-    threads: Mutex<Vec<mpsc::Sender<Message>>>,
+    router: Mutex<Option<Handle>>,
+}
+
+/// How the port reaches the thread that owns the OS watcher.
+struct Handle {
+    sender: mpsc::Sender<Message>,
+    /// What each watch is about, so the callback wakes the thread only for events some watch needs.
+    concerns: Arc<RwLock<Vec<Arc<Paths>>>>,
 }
 
 enum Message {
     Changed(notify::Event),
+    /// A new watch, and where to send the places it needs that couldn't be watched.
+    Start(Watch, mpsc::Sender<Vec<String>>),
     Stop,
 }
 
 impl Watcher for FileWatcher {
     fn watch(&self, app: App, files: &[PathBuf], events: EventSender) -> Result<(), PortError> {
-        self.start(
-            &format!("watch {app}"),
-            Paths::files(files),
-            Report::Login(Relay::new(app, events)),
-        )
+        self.start(Paths::files(files), Report::Login(Relay::new(app, events)))
     }
 
     fn watch_rollouts(&self, folder: &Path, events: EventSender) -> Result<(), PortError> {
-        self.start(
-            "watch rollouts",
-            Paths::tree(folder),
-            Report::Written(Batch::new(events)),
-        )
+        self.start(Paths::tree(folder), Report::Written(Batch::new(events)))
     }
 }
 
 impl FileWatcher {
-    fn start(&self, name: &str, paths: Paths, report: Report) -> Result<(), PortError> {
-        let start_error =
-            |error: &dyn std::fmt::Display| PortError::new(format!("couldn't start watching files: {error}"));
+    fn start(&self, paths: Paths, report: Report) -> Result<(), PortError> {
+        let mut router = self.router.lock().unwrap_or_else(PoisonError::into_inner);
+        let handle = match router.take() {
+            Some(handle) => handle,
+            None => Handle::start()?,
+        };
         let paths = Arc::new(paths);
-        let (sender, receiver) = mpsc::channel();
-        let forward = (sender.clone(), Arc::clone(&paths));
-        let watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-            let (sender, paths) = &forward;
-            if let Ok(event) = result
-                && paths.concern(&event)
-            {
-                // The thread ends only when the port drops, and then no one needs the event.
-                let _ = sender.send(Message::Changed(event));
-            }
-        })
-        .map_err(|error| start_error(&error))?;
-        let mut watch = Watch {
+        handle
+            .concerns
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::clone(&paths));
+        let watch = Watch {
             paths,
-            watcher,
             watched: BTreeSet::new(),
             report,
         };
-        let failed = watch.follow();
-        thread::Builder::new()
-            .name(name.to_owned())
-            .spawn(move || watch.run(&receiver))
-            .map_err(|error| start_error(&error))?;
-        self.threads.lock().unwrap_or_else(PoisonError::into_inner).push(sender);
+        let (reply, replies) = mpsc::channel();
+        let failed = handle
+            .sender
+            .send(Message::Start(watch, reply))
+            .ok()
+            .and_then(|()| replies.recv().ok());
+        // The handle of a thread that stopped is dropped, so the next watch starts another.
+        let Some(failed) = failed else {
+            return Err(start_error(&"the watching thread stopped"));
+        };
+        *router = Some(handle);
         if failed.is_empty() {
             Ok(())
         } else {
@@ -91,11 +97,48 @@ impl FileWatcher {
 
 impl Drop for FileWatcher {
     fn drop(&mut self) {
-        let threads = self.threads.get_mut().unwrap_or_else(PoisonError::into_inner);
-        for thread in threads.iter() {
+        let router = self.router.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if let Some(handle) = router {
             // A thread that already ended has nothing left to stop.
-            let _ = thread.send(Message::Stop);
+            let _ = handle.sender.send(Message::Stop);
         }
+    }
+}
+
+fn start_error(error: &dyn std::fmt::Display) -> PortError {
+    PortError::new(format!("couldn't start watching files: {error}"))
+}
+
+impl Handle {
+    /// Makes the OS watcher and starts the thread that owns it.
+    fn start() -> Result<Self, PortError> {
+        let concerns: Arc<RwLock<Vec<Arc<Paths>>>> = Arc::default();
+        let (sender, receiver) = mpsc::channel();
+        let forward = (sender.clone(), Arc::clone(&concerns));
+        let watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+            let (sender, concerns) = &forward;
+            if let Ok(event) = result
+                && concerns
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .any(|paths| paths.concern(&event))
+            {
+                // The thread ends only when the port drops, and then no one needs the event.
+                let _ = sender.send(Message::Changed(event));
+            }
+        })
+        .map_err(|error| start_error(&error))?;
+        let router = Router {
+            watcher,
+            watches: Vec::new(),
+            watched: BTreeMap::new(),
+        };
+        thread::Builder::new()
+            .name(THREAD_NAME.to_owned())
+            .spawn(move || router.run(&receiver))
+            .map_err(|error| start_error(&error))?;
+        Ok(Self { sender, concerns })
     }
 }
 
@@ -203,43 +246,164 @@ impl Paths {
     }
 }
 
-/// One watch, owned by its thread.
-struct Watch {
-    paths: Arc<Paths>,
+/// The OS watcher and every watch, owned by one thread.
+struct Router {
     watcher: RecommendedWatcher,
-    /// The places watched now.
-    watched: BTreeSet<PathBuf>,
-    report: Report,
+    watches: Vec<Watch>,
+    /// The places the OS watches now, and how.
+    watched: BTreeMap<PathBuf, RecursiveMode>,
 }
 
-impl Watch {
+/// A place the OS couldn't watch, how it was to be watched, and why it couldn't.
+type Failure = (PathBuf, RecursiveMode, String);
+
+impl Router {
     /// Handles changes until the port drops. While nothing changes and no batch waits, the thread sleeps.
     fn run(mut self, receiver: &mpsc::Receiver<Message>) {
         loop {
-            let message = match self.report.due() {
+            let now = Instant::now();
+            for watch in &mut self.watches {
+                watch.report.flush_due(now);
+            }
+            let due = self.watches.iter().filter_map(|watch| watch.report.due()).min();
+            let message = match due {
                 None => receiver.recv().ok(),
-                Some(due) => match receiver.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                    Err(RecvTimeoutError::Timeout) => {
-                        self.report.flush();
-                        continue;
-                    }
+                Some(due) => match receiver.recv_timeout(due.saturating_duration_since(now)) {
+                    Err(RecvTimeoutError::Timeout) => continue,
                     other => other.ok(),
                 },
             };
             match message {
                 Some(Message::Changed(event)) => self.handle(&event, Instant::now()),
+                Some(Message::Start(watch, reply)) => {
+                    // The port waits for the reply, unless it has gone, and then no one needs it.
+                    let _ = reply.send(self.start(watch));
+                }
                 Some(Message::Stop) | None => return,
             }
         }
     }
 
+    /// Places the new watch, and returns the places it needs that couldn't be watched.
+    fn start(&mut self, watch: Watch) -> Vec<String> {
+        self.watches.push(watch);
+        let failed = self.follow();
+        let Some(places) = self.watches.last().map(|watch| watch.paths.places()) else {
+            return Vec::new();
+        };
+        failed
+            .into_iter()
+            .filter(|(failed, mode, _)| places.iter().any(|place| covers(failed, *mode, place)))
+            .map(|(failed, _, error)| format!("{}: {error}", failed.display()))
+            .collect()
+    }
+
     fn handle(&mut self, event: &notify::Event, now: Instant) {
-        let mut moved = false;
-        if event.paths.iter().any(|path| self.paths.on_the_way(path)) {
-            let before = self.watched.clone();
+        let on_the_way = event
+            .paths
+            .iter()
+            .any(|path| self.watches.iter().any(|watch| watch.paths.on_the_way(path)));
+        let before: Vec<BTreeSet<PathBuf>> = self.watches.iter().map(|watch| watch.watched.clone()).collect();
+        if on_the_way {
             self.follow();
-            moved = self.watched != before;
         }
+        for (watch, before) in self.watches.iter_mut().zip(before) {
+            let moved = watch.watched != before;
+            // Another watch's event can move this one; its own event about the move then finds nothing
+            // moved, so a login file already in the new place is checked for now.
+            if moved || watch.paths.concern(event) {
+                watch.handle(event, moved, now);
+            }
+        }
+    }
+
+    /// Watches each place some watch needs, and stops watching places none needs, so a place two watches
+    /// share stays watched while either needs it. It looks again after each change, because a folder made
+    /// just before its parent's watch began made no event. Returns the places that couldn't be watched;
+    /// a later change tries them again.
+    fn follow(&mut self) -> Vec<Failure> {
+        let mut wanted = needed(&self.watches);
+        loop {
+            // Unwatching a tree also ends the watches below it, so places are dropped before any are added.
+            for (place, mode) in self.watched.clone() {
+                if wanted.get(&place) != Some(&mode) {
+                    // The watch on a folder that was removed has already ended.
+                    let _ = self.watcher.unwatch(&place);
+                    self.watched.remove(&place);
+                }
+            }
+            let mut failed = Vec::new();
+            for (place, &mode) in &wanted {
+                if self.watched.contains_key(place) {
+                    continue;
+                }
+                match self.watcher.watch(place, mode) {
+                    Ok(()) => {
+                        self.watched.insert(place.clone(), mode);
+                    }
+                    Err(error) => failed.push((place.clone(), mode, error.to_string())),
+                }
+            }
+            let now = needed(&self.watches);
+            if now == wanted {
+                for watch in &mut self.watches {
+                    watch.watched = watch
+                        .paths
+                        .places()
+                        .into_iter()
+                        .filter(|place| self.watched.iter().any(|(watched, mode)| covers(watched, *mode, place)))
+                        .collect();
+                }
+                return failed;
+            }
+            wanted = now;
+        }
+    }
+}
+
+/// The places the watches need together, and how. A place any watch needs with everything below it is
+/// watched that way, and a place below such a tree needs no watch of its own: on Linux a second watch
+/// there would stop the tree's watch following new folders below it.
+fn needed(watches: &[Watch]) -> BTreeMap<PathBuf, RecursiveMode> {
+    let mut wanted = BTreeMap::new();
+    for paths in watches.iter().map(|watch| &watch.paths) {
+        for place in paths.places() {
+            let mode = paths.mode(&place);
+            let entry = wanted.entry(place).or_insert(mode);
+            if mode == RecursiveMode::Recursive {
+                *entry = mode;
+            }
+        }
+    }
+    let trees: Vec<PathBuf> = wanted
+        .iter()
+        .filter(|(_, mode)| **mode == RecursiveMode::Recursive)
+        .map(|(tree, _)| tree.clone())
+        .collect();
+    wanted.retain(|place, _| {
+        !trees
+            .iter()
+            .any(|tree| tree != place && covers(tree, RecursiveMode::Recursive, place))
+    });
+    wanted
+}
+
+/// Whether a watch on `watched` sees changes at `place`.
+fn covers(watched: &Path, mode: RecursiveMode, place: &Path) -> bool {
+    watched == place || (mode == RecursiveMode::Recursive && place.starts_with(watched))
+}
+
+/// One watch: what it is about, and how it reports.
+struct Watch {
+    paths: Arc<Paths>,
+    /// The places it needs that the OS watches now.
+    watched: BTreeSet<PathBuf>,
+    report: Report,
+}
+
+impl Watch {
+    /// Reports an event that concerns the watch. `moved` says whether the places watched for it changed.
+    fn handle(&mut self, event: &notify::Event, moved: bool, now: Instant) {
         let mut reported = event.paths.iter().filter(|path| self.paths.reported(path));
         match &mut self.report {
             Report::Login(relay) => {
@@ -250,34 +414,6 @@ impl Watch {
             }
             Report::Written(batch) if is_write(event.kind) => batch.add(reported.cloned(), now),
             Report::Written(_) => {}
-        }
-    }
-
-    /// Watches each target's place, and stops watching places no longer needed. It looks again after
-    /// each change, because a folder made just before its parent's watch began made no event. Returns
-    /// the places that couldn't be watched; a later change tries them again.
-    fn follow(&mut self) -> Vec<String> {
-        let mut places = self.paths.places();
-        loop {
-            let mut failed = Vec::new();
-            for place in places.difference(&self.watched).cloned().collect::<Vec<_>>() {
-                match self.watcher.watch(&place, self.paths.mode(&place)) {
-                    Ok(()) => {
-                        self.watched.insert(place);
-                    }
-                    Err(error) => failed.push(format!("{}: {error}", place.display())),
-                }
-            }
-            for place in self.watched.difference(&places).cloned().collect::<Vec<_>>() {
-                // The watch on a folder that was removed has already ended.
-                let _ = self.watcher.unwatch(&place);
-                self.watched.remove(&place);
-            }
-            let now = self.paths.places();
-            if now == places {
-                return failed;
-            }
-            places = now;
         }
     }
 }
@@ -305,8 +441,11 @@ impl Report {
         }
     }
 
-    fn flush(&mut self) {
-        if let Report::Written(batch) = self {
+    /// Sends the changes gathered so far, if they are due.
+    fn flush_due(&mut self, now: Instant) {
+        if let Report::Written(batch) = self
+            && batch.due().is_some_and(|due| due <= now)
+        {
             batch.flush();
         }
     }
@@ -491,6 +630,81 @@ mod tests {
         assert_eq!(paths.places(), places);
     }
 
+    #[test]
+    fn a_place_below_a_watched_tree_has_no_watch_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        fs::create_dir_all(sessions.join("2026")).unwrap();
+        let (sender, _events) = hotswap_engine::channel();
+        let watch = |paths, report| Watch {
+            paths: Arc::new(paths),
+            watched: BTreeSet::new(),
+            report,
+        };
+        let watches = [
+            watch(Paths::tree(&sessions), Report::Written(Batch::new(sender.clone()))),
+            watch(
+                Paths::files(&[sessions.join("2026/auth.json")]),
+                Report::Login(Relay::new(App::Codex, sender)),
+            ),
+        ];
+        let mut places = BTreeMap::from([(resolve(&sessions), RecursiveMode::Recursive)]);
+        if cfg!(windows) {
+            places.insert(resolve(dir.path()), RecursiveMode::NonRecursive);
+        }
+        assert_eq!(needed(&watches), places);
+    }
+
+    /// How many inotify instances in this process watch any of these folders. Other tests watch their own
+    /// folders at the same time, so an instance is told apart by the folders it watches.
+    #[cfg(target_os = "linux")]
+    fn inotify_instances_watching(folders: &[&Path]) -> usize {
+        use std::os::unix::fs::MetadataExt as _;
+        let inodes: Vec<String> = folders
+            .iter()
+            .map(|folder| format!("ino:{:x}", fs::metadata(folder).unwrap().ino()))
+            .collect();
+        fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|fd| fs::read_link(fd.path()).is_ok_and(|link| link == Path::new("anon_inode:inotify")))
+            // A test may close its instance while this one reads.
+            .filter_map(|fd| fs::read_to_string(Path::new("/proc/self/fdinfo").join(fd.file_name())).ok())
+            .filter(|info| {
+                info.lines()
+                    .filter(|line| line.starts_with("inotify "))
+                    .flat_map(str::split_whitespace)
+                    .any(|word| inodes.iter().any(|inode| inode == word))
+            })
+            .count()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn several_watches_share_one_os_watcher() {
+        let (codex, claude, sessions) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let (sender, _events) = hotswap_engine::channel();
+        let watcher = FileWatcher::default();
+        watcher
+            .watch(App::Codex, &[codex.path().join("auth.json")], sender.clone())
+            .unwrap();
+        watcher
+            .watch(
+                App::ClaudeCode,
+                &[claude.path().join(".credentials.json")],
+                sender.clone(),
+            )
+            .unwrap();
+        watcher.watch_rollouts(sessions.path(), sender).unwrap();
+
+        let folders = [codex.path(), claude.path(), sessions.path()];
+        assert_eq!(inotify_instances_watching(&folders), 1);
+    }
+
     /// Waits for the engine to hear that the app's login changed.
     async fn changed(events: &mut hotswap_engine::EventReceiver) -> bool {
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv()).await;
@@ -536,6 +750,52 @@ mod tests {
         crate::files::write_atomic(&file, b"{\"new\":1}", crate::files::Owner::Private).unwrap();
 
         assert!(changed(&mut events).await);
+    }
+
+    #[tokio::test]
+    async fn two_watches_on_one_folder_both_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let (codex, claude) = (dir.path().join("auth.json"), dir.path().join(".credentials.json"));
+        let (codex_sender, mut codex_events) = hotswap_engine::channel();
+        let (claude_sender, mut claude_events) = hotswap_engine::channel();
+        let watcher = FileWatcher::default();
+        watcher
+            .watch(App::Codex, std::slice::from_ref(&codex), codex_sender)
+            .unwrap();
+        watcher
+            .watch(App::ClaudeCode, std::slice::from_ref(&claude), claude_sender)
+            .unwrap();
+        settle().await;
+
+        crate::files::write_atomic(&codex, b"{}", crate::files::Owner::Private).unwrap();
+        crate::files::write_atomic(&claude, b"{}", crate::files::Owner::Private).unwrap();
+
+        assert!(changed(&mut codex_events).await);
+        assert!(changed(&mut claude_events).await);
+    }
+
+    #[tokio::test]
+    async fn a_folder_one_watch_leaves_stays_watched_for_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_folder = dir.path().join(".codex");
+        let claude = dir.path().join(".claude.json");
+        let (codex_sender, _codex_events) = hotswap_engine::channel();
+        let (claude_sender, mut claude_events) = hotswap_engine::channel();
+        let watcher = FileWatcher::default();
+        // Both watch the home folder until Codex's folder appears, and then Codex's watch moves into it.
+        watcher
+            .watch(App::Codex, &[codex_folder.join("auth.json")], codex_sender)
+            .unwrap();
+        watcher
+            .watch(App::ClaudeCode, std::slice::from_ref(&claude), claude_sender)
+            .unwrap();
+        settle().await;
+
+        fs::create_dir(&codex_folder).unwrap();
+        settle().await;
+        crate::files::write_atomic(&claude, b"{}", crate::files::Owner::Private).unwrap();
+
+        assert!(changed(&mut claude_events).await);
     }
 
     #[tokio::test]

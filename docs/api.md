@@ -58,13 +58,16 @@ Run `hotswap api endpoint`. It prints one line of JSON:
 - `owner_checked` says whether the endpoint is known to be the user's: always on macOS and Linux,
   where it sits in a private folder; on Windows, when the running daemon's pipe passed hotswap's owner
   check (see [Security](#security)).
-- `service` says whether hotswap's background service is installed, `installed` or `not_installed`.
-  When it is, the service owns the daemon and starts it again from the installed copy, so a host that
-  ships its own copy of hotswap never stops that daemon ([Versions](#versions-and-compatibility)).
+- `service` says whether hotswap's background service is installed for this home, `installed` or
+  `not_installed`. When it is, the service owns the daemon and starts it again from the installed copy,
+  so a host that ships its own copy of hotswap never stops that daemon
+  ([Versions](#versions-and-compatibility)). There is one service per user, and it runs the daemon of
+  the home it was installed from, so a service installed for another `HOTSWAP_HOME` reads as
+  `not_installed`.
 
 `hotswap api endpoint --start` first starts the daemon if none answers: through the background service
-when it is installed, else directly. It waits until the daemon answers, then prints the same line. It
-exits 1 with `hotswap: <message>` on standard error when the daemon doesn't start.
+when it is installed for this home, else directly. It waits until the daemon answers, then prints the
+same line. It exits 1 with `hotswap: <message>` on standard error when the daemon doesn't start.
 
 Both honour `HOTSWAP_HOME`, so pass it through when you run hotswap in a separate home.
 
@@ -687,7 +690,7 @@ done. While a session runs, the app holds it with `session.hold`, so the daemon 
 | `session.transcript_path` | string, or `null` | The session's transcript. hotswap reads only its last 200 KB, for usage-limit notes and Codex's limit markers, and keeps nothing of it. |
 | `session.cwd` | string, or `null` | Shown in messages. |
 | `outcome` | `completed` or `usage_limit` | `usage_limit` when the turn failed at a usage limit. |
-| `waits` | boolean, default `true` | Hosts leave it on. Off is for the hook client ([below](#how-the-hook-client-uses-it)). |
+| `waits` | boolean, default `true` | Hosts leave it on. Off is for the hook client ([below](#how-the-hook-client-uses-it)); for a session a connection holds, off gets `bad_request` ([Holding a session](#holding-a-session)). |
 | `app_pid` | number, or `null` | From the hook client only. |
 | `environment` | `environment`, or `null` | A session that bypasses the saved login gets `done` at once. |
 | `remote` | boolean, default `false` | The session runs on the remote config ([Remote](#remote)). Check the capability `session.turn_ended.remote` first. |
@@ -767,6 +770,11 @@ The daemon sends nothing more on it. Check the capability `session.hold` first.
   Codex process.
 - **A Claude Code session** is woken only through its own client's verdict, so a hold changes nothing
   for it. Hold it anyway, as every session you run.
+- **Report a held session's turn ends with `waits` on.** With `waits` off, the daemon would follow up
+  the turn itself, which it never does for a held session, so it answers `bad_request` naming `waits`,
+  and the turn end does nothing. That also keeps hotswap's own hooks harmless if they run in a session
+  you hold: the Codex hook and a headless session's failure hook are refused, their hook client exits 0
+  silently, and your own report carries the turn.
 - **When the hold ends**, the daemon treats the session as it treats any other. Ending a hold
   continues nothing by itself.
 - **Holds aren't kept.** When the daemon stops, it closes every hold's connection, with no message
@@ -837,7 +845,8 @@ The hook client that Claude Code and Codex run is one more client of this reques
 With `waits` off, the daemon answers `done` (`handed_off`) at once and follows up itself: a headless
 session's exit code can't wake it, so the daemon leaves the wake for its next turn end and for the
 session that started it; and a switch may quit the Codex app that ran the hook, so the daemon continues
-the thread through Codex's own daemon.
+the thread through Codex's own daemon. A session a connection holds is the exception: its turn end with
+`waits` off gets `bad_request` ([Holding a session](#holding-a-session)).
 
 ## Signing in
 
@@ -907,7 +916,8 @@ nothing), `app_did_not_quit`.
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "new_account": true,
-    "warnings": []
+    "warnings": [],
+    "out": null
   }
 }
 ```
@@ -918,6 +928,40 @@ nothing), `app_did_not_quit`.
 - `claude-desktop`: the daemon saves the app's new login. Call it once the person has signed in.
 - `new_account` says whether hotswap didn't know the account before; signing in to a known account
   repairs its saved login.
+- `out` is set when the account is already out. For `claude-code` and `codex`, the daemon reads the new
+  account's usage as the sign-in finishes, and when it is out and auto-swap is on, switches to the
+  account it would choose at a limit, before a turn fails there. `out` is `null` when the account has
+  room, its usage is unknown, or the app doesn't auto-swap. The account stays saved either way, and
+  `account` is its entry after the check, so `in_use` is `false` when the app moved off it. `warnings`
+  holds what either switch couldn't bring back.
+
+```json daemon
+{
+  "type": "result",
+  "result": {
+    "type": "signed_in",
+    "app": "claude-code",
+    "account": {
+      "key": "user-5e2b/org-41f0", "name": "syed3", "email": "syed3@home.example", "in_use": false,
+      "reserve": false, "expires_at": "2026-12-16T15:20:11Z", "signed_out": null,
+      "usage": {"type": "unknown", "rate_limited_until": null}
+    },
+    "new_account": true,
+    "warnings": [],
+    "out": {
+      "back_at": "2026-11-12T20:40:00Z",
+      "then": {"type": "switched", "to": {"key": "user-7d1c/org-41f0", "name": "work"}},
+      "message": "claude-code: syed3 is out until 3:40 PM, so hotswap switched to work"
+    }
+  }
+}
+```
+
+| `out` field | Meaning |
+| --- | --- |
+| `back_at` | When the account is back: the time its full windows reset; `null` when that is unknown. |
+| `then` | What the daemon did: `switched` (with `to`, the account the app uses now), `auto_swap_off` or `no_account_with_room` (the app stays on the account), or `switch_failed` (with `message`; the app stays). |
+| `message` | All of it in a line, for people. `hotswap <app> login` prints it after the account is saved. |
 - `sign_in_unconfirmed` (with `app`) means the sign-in worked but the service hasn't confirmed the
   account yet; it shows up in `accounts.list` in a moment.
 
@@ -1259,7 +1303,7 @@ Events follow on the same connection, each in an envelope:
 | --- | --- | --- |
 | `app_changed` | `entry` (an app entry) | Anything in the app's entry changed, including by time alone: a window reset, an account came back, the settle time ended, a reading stopped being recent or standing in. |
 | `settings_changed` | `settings` | The settings changed. |
-| `switched` | `app`, `from`, `to`, `trigger` | hotswap switched an app's account, or a sign-in through hotswap left the app on another account. `trigger`: `command` (including the switch after `accounts.reset`), `sign_in`, `usage_limit`, `early_switch`, or `account_back`. `from` is `null` when hotswap didn't know the login before. |
+| `switched` | `app`, `from`, `to`, `trigger` | hotswap switched an app's account, or a sign-in through hotswap left the app on another account. `trigger`: `command` (including the switch after `accounts.reset`), `sign_in`, `usage_limit` (including the switch off a new login that is out, from a sign-in or one made in the app itself), `early_switch`, or `account_back`. `from` is `null` when hotswap didn't know the login before. |
 | `account_saved` | `app`, `account` | hotswap saved an account it didn't know, from any sign-in, including one made in the app itself. |
 | `signed_out` | `app`, `account`, `reason`, `message` | A saved login stopped working. |
 | `account_back` | `app`, `account` | An account that was out has room again: by a new reading, or at its reset time. |

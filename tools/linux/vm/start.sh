@@ -4,6 +4,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=common.sh
 source "$here/common.sh"
 
 [[ -f "$disk" ]] || { echo "No VM disk at $disk. Build it with tools/linux/vm/create.sh." >&2; exit 1; }

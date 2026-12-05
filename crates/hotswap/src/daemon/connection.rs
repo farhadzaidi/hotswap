@@ -10,7 +10,7 @@ use std::time::Duration;
 use hotswap_core::output::messages;
 use hotswap_engine::{Inbox, Responder};
 use hotswap_protocol::error::{ApiError, ErrorCode, ErrorDetails};
-use hotswap_protocol::frame::{FrameError, body_length, decode, encode};
+use hotswap_protocol::frame::{FrameError, PREFIX_BYTES, body_length, decode, encode};
 use hotswap_protocol::hello::{API_VERSION, ClientHello};
 use hotswap_protocol::reply::{DaemonMessage, Outcome};
 use hotswap_protocol::request::Request;
@@ -23,6 +23,8 @@ use super::Log;
 
 /// How long a client gets to send its hello and its request after connecting.
 const REQUEST_WAIT: Duration = Duration::from_secs(10);
+/// The field a request names its kind in.
+const KIND_FIELD: &str = "type";
 
 /// How a connection ended before its request reached the engine.
 enum Opening {
@@ -132,7 +134,7 @@ async fn opening<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Request, Openin
 /// The request in a message, or the error for one this daemon can't take: `unknown_request` for a kind it
 /// doesn't know, `bad_request` for a known kind that doesn't parse.
 fn request(message: &Value) -> Result<Request, ApiError> {
-    match message.get("type").and_then(Value::as_str) {
+    match message.get(KIND_FIELD).and_then(Value::as_str) {
         Some(kind) if Request::KINDS.contains(&kind) => {
             Request::deserialize(message).map_err(|error| malformed(message, &error))
         }
@@ -141,7 +143,7 @@ fn request(message: &Value) -> Result<Request, ApiError> {
             message: messages::unknown_request(kind),
             details: None,
         }),
-        None => Err(bad_request("type", "a request names its kind in type")),
+        None => Err(bad_request(KIND_FIELD, "a request names its kind in type")),
     }
 }
 
@@ -152,7 +154,7 @@ fn malformed(message: &Value, error: &serde_json::Error) -> ApiError {
     let field = missing_field(&problem)
         .map(str::to_owned)
         .or_else(|| culprit(message))
-        .unwrap_or_else(|| String::from("type"));
+        .unwrap_or_else(|| String::from(KIND_FIELD));
     bad_request(&field, &problem)
 }
 
@@ -171,7 +173,7 @@ fn culprit(message: &Value) -> Option<String> {
         rest.remove(field);
         Request::deserialize(&Value::Object(rest))
     };
-    let mut candidates = fields.keys().filter(|&field| field != "type");
+    let mut candidates = fields.keys().filter(|&field| field != KIND_FIELD);
     let parses_without = candidates.clone().find(|field| without(field).is_ok());
     parses_without
         .or_else(|| {
@@ -211,7 +213,7 @@ fn object(body: &[u8]) -> Result<Value, Opening> {
 
 /// Reads one message's bytes, refusing a length over the limit before reading the body.
 async fn read<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Vec<u8>, FrameError> {
-    let mut prefix = [0; 4];
+    let mut prefix = [0; PREFIX_BYTES];
     reader.read_exact(&mut prefix).await?;
     let mut body = vec![0; body_length(prefix)?];
     reader.read_exact(&mut body).await?;

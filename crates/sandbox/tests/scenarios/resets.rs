@@ -47,6 +47,9 @@ fn credit(id: &str) -> Grant {
 /// No spend was asked for.
 const NONE: [&str; 0] = [];
 
+/// A thread ID as Codex names one, which a rollout's file name carries, so the rollout watch finds its limit.
+const ROLLOUT_THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+
 fn resets(grants: Vec<Grant>) -> Resets {
     Resets {
         grants,
@@ -616,11 +619,13 @@ async fn a_spend_continues_codex_threads_that_stopped_with_no_account_to_continu
 #[tokio::test]
 async fn a_spend_neither_continues_a_thread_a_client_holds_nor_counts_it() {
     let mut s = codex_every_account_out().await;
-    let held = s.hold(App::Codex, "t1").await;
-    for thread in ["t1", "t2"] {
-        s.world.hit_codex_limit(thread);
-        s.hook(codex_stop(thread)).await;
-    }
+    // The rollout watch finds the held thread's limit: its host waits for its verdicts, and a hook's report
+    // that doesn't wait would be refused.
+    let held = s.hold(App::Codex, ROLLOUT_THREAD).await;
+    s.world.hit_codex_limit(ROLLOUT_THREAD);
+    s.watchers_report().await;
+    s.world.hit_codex_limit("t2");
+    s.hook(codex_stop("t2")).await;
     s.advance(secs(60)).await;
 
     let reply = s.request(reset(Some(App::Codex), "work", None)).await;

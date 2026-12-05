@@ -1,0 +1,18 @@
+# Signing in to an account that is already out: hotswap saves it, reads its usage at once, and switches to
+# the account with the most room before a turn fails there. Nothing is woken, since no turn failed.
+
+account add anthropic work
+account add anthropic personal
+account add anthropic spare
+signin claude-code work
+expect log contains claude-code: saved work
+usage personal 5h=50
+signin claude-code personal
+expect log contains claude-code: saved personal
+
+usage spare 5h=100 --reset 60
+login-as spare
+hotswap claude-code login
+expect log contains claude-code: saved spare
+expect log contains claude-code: signed in, the active account is out (5h 100%, 7d 0%): spare -> work
+expect list contains ● work (code)

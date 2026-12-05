@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use hotswap_engine::ports::{LoginParts, PortError, SignInHomes};
 
 use crate::apps::AppFiles;
-use crate::apps::codex::CodexFiles;
+use crate::apps::codex::{CONFIG_FILE, CodexFiles};
 use crate::env::Folders;
 use crate::files::{self, Owner};
 use crate::{hex, io_error};
@@ -15,6 +15,9 @@ use crate::{hex, io_error};
 /// A sign-in folder's `config.toml`: Codex keeps the new login in `auth.json`, where hotswap reads it,
 /// instead of in the password store.
 const CONFIG: &str = "cli_auth_credentials_store = \"file\"\n";
+
+/// How many random bytes name a sign-in folder, in hex.
+const FOLDER_NAME_BYTES: usize = 8;
 
 /// The sign-in folders, each named by random bytes so no two sign-ins share one.
 pub struct CodexSignInHomes {
@@ -41,7 +44,7 @@ impl CodexSignInHomes {
 impl SignInHomes for CodexSignInHomes {
     fn create(&self) -> Result<PathBuf, PortError> {
         files::create_private_dir(&self.base).map_err(io_error("create the sign-in folders"))?;
-        let mut name = [0; 8];
+        let mut name = [0; FOLDER_NAME_BYTES];
         getrandom::fill(&mut name)
             .map_err(|error| PortError::new(format!("couldn't name a sign-in folder: {error}")))?;
         let home = self.base.join(hex(&name));
@@ -49,9 +52,9 @@ impl SignInHomes for CodexSignInHomes {
         // A new folder only, readable by the user alone.
         builder.recursive(false);
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, files::mode::OWNER_ONLY_FOLDER);
         builder.create(&home).map_err(io_error("create a sign-in folder"))?;
-        files::write_atomic(&home.join("config.toml"), CONFIG.as_bytes(), Owner::Private)
+        files::write_atomic(&home.join(CONFIG_FILE), CONFIG.as_bytes(), Owner::Private)
             .map_err(io_error("write the sign-in folder's config.toml"))?;
         Ok(home)
     }

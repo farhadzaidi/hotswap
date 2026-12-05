@@ -1,7 +1,7 @@
 //! `doctor`'s checks: from facts gathered by the command and the daemon to `✓`, `!`, and `✗` lines, and
 //! which of them fail.
 
-use hotswap_protocol::accounts::{AccountId, ActiveAccount, AppEntry, SetupProblem, SetupProblemCode};
+use hotswap_protocol::accounts::{AccountId, ActiveAccount, AppEntry, SetupProblem};
 use hotswap_protocol::remote::{Orchestrator, OrchestratorRestart, OrchestratorState, RemoteAccount, RemoteStatus};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -11,7 +11,7 @@ use crate::model::{self, App};
 use crate::output::checklist::{self, Mark};
 use crate::output::remote::ShellHook;
 use crate::output::style::Style;
-use crate::output::{messages, remote};
+use crate::output::{Absence, absence, messages, remote};
 use crate::settings::DebugSettings;
 use crate::setup::ServiceState;
 use crate::setup::hook_files::HookCheck;
@@ -115,12 +115,23 @@ pub enum Daemon {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppFacts {
     pub app: App,
-    /// The app's `--version` line; not applicable to an app without a command.
-    pub version: Fact<String>,
+    pub version: Version,
     /// The app's hook file; not applicable to an app without hooks.
     pub hooks: Fact<HookFacts>,
     /// The daemon's report, or `None` when no daemon answered.
     pub accounts: Option<AppReport>,
+}
+
+/// The app's `--version` line, as its command gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Version {
+    /// The app has no command to ask, as the desktop app hasn't.
+    NoCommand,
+    /// None of the places the command is looked for has it, so it isn't installed.
+    NotFound,
+    /// The command is there but gave no version, for this reason.
+    Unknown(String),
+    Known(String),
 }
 
 /// Something the command finds out: not applicable to what it asks about, unknown with the reason, or
@@ -190,6 +201,9 @@ pub fn hotswap_section(facts: &HotswapFacts) -> Section {
         ServiceState::NotInstalled => {
             warn("the background service isn't installed, so the daemon won't start at login; run hotswap install")
         }
+        ServiceState::OtherHome => {
+            warn("the background service runs another hotswap home's daemon, so this home's won't start at login")
+        }
         ServiceState::Unsupported => warn("the background service is not supported on this OS yet"),
     });
     // With `file_stores` on, the key is there by choice, and the debug check below says so.
@@ -227,15 +241,33 @@ pub fn hotswap_section(facts: &HotswapFacts) -> Section {
 /// One app's section.
 pub fn app_section(facts: &AppFacts, now: Timestamp, tz: &TimeZone) -> Section {
     let app = facts.app;
+    let problem = facts
+        .accounts
+        .as_ref()
+        .and_then(|report| report.entry.setup_problem.as_ref());
+    // An app that isn't here is no fault, and its hooks and logins don't matter until it is.
+    if let Some(absence) = absence(app, problem, facts.version != Version::NotFound) {
+        let line = match absence {
+            Absence::Setup(problem) => problem.message.clone(),
+            Absence::NoCommand(command) => {
+                format!("{}; install it to use {app} with hotswap", command_not_found(command))
+            }
+        };
+        return Section {
+            title: app.to_string(),
+            checks: vec![warn(line)],
+        };
+    }
     let mut checks = Vec::new();
     // The daemon judges the setup; without a daemon, the warning below says what is unknown.
-    if let Some(report) = &facts.accounts {
-        checks.push(setup_check(report.entry.setup_problem.as_ref()));
+    if facts.accounts.is_some() {
+        checks.push(setup_check(problem));
     }
     match &facts.version {
-        Fact::Known(version) => checks.push(pass(version.clone())),
-        Fact::Unknown(error) => checks.push(warn(error.clone())),
-        Fact::NotApplicable => {}
+        Version::Known(version) => checks.push(pass(version.clone())),
+        Version::NotFound => checks.extend(app.command().map(|command| warn(command_not_found(command)))),
+        Version::Unknown(error) => checks.push(warn(error.clone())),
+        Version::NoCommand => {}
     }
     match &facts.hooks {
         Fact::Known(hooks) => hook_checks(Ok(hooks), INSTALL, &mut checks),
@@ -252,18 +284,13 @@ pub fn app_section(facts: &AppFacts, now: Timestamp, tz: &TimeZone) -> Section {
     }
 }
 
+fn command_not_found(command: &str) -> String {
+    format!("couldn't find the {command} command")
+}
+
 fn setup_check(problem: Option<&SetupProblem>) -> Check {
     match problem {
         None => pass("no setup problem"),
-        // Without the desktop app there is nothing to manage, which is no fault.
-        Some(problem)
-            if matches!(
-                problem.code,
-                SetupProblemCode::NotInstalled | SetupProblemCode::NotAvailable
-            ) =>
-        {
-            warn(problem.message.clone())
-        }
         Some(problem) => fail(problem.message.clone()),
     }
 }
@@ -470,7 +497,7 @@ fn os_name(os: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use hotswap_protocol::accounts::{self as api, AccountEntry, SignedOut, SignedOutReason, Usage};
+    use hotswap_protocol::accounts::{self as api, AccountEntry, SetupProblemCode, SignedOut, SignedOutReason, Usage};
     use hotswap_protocol::remote::LastRestart;
     use jiff::SignedDuration;
 
@@ -540,7 +567,7 @@ mod tests {
     fn app_facts(app: App, report: AppReport) -> AppFacts {
         AppFacts {
             app,
-            version: Fact::NotApplicable,
+            version: Version::NoCommand,
             hooks: Fact::NotApplicable,
             accounts: Some(report),
         }
@@ -606,6 +633,19 @@ mod tests {
     }
 
     #[test]
+    fn a_service_installed_for_another_home_only_warns_and_says_so() {
+        let section = hotswap_section(&HotswapFacts {
+            service: ServiceState::OtherHome,
+            ..healthy()
+        });
+        assert_eq!(
+            texts(&section, Mark::Warn),
+            ["the background service runs another hotswap home's daemon, so this home's won't start at login"]
+        );
+        assert!(passed(&[section]));
+    }
+
+    #[test]
     fn a_vault_key_in_the_folder_store_warns_unless_file_stores_put_it_there() {
         let fallback = hotswap_section(&HotswapFacts {
             key_in_folder_store: true,
@@ -649,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn a_setup_problem_fails_except_a_desktop_app_that_is_not_installed() {
+    fn a_setup_problem_fails_except_a_desktop_app_that_is_not_installed_which_shows_only_that() {
         let with = |app, code, message: &str| {
             let mut report = report(app, ActiveAccount::None, vec![]);
             report.entry.setup_problem = Some(SetupProblem {
@@ -677,8 +717,8 @@ mod tests {
         );
         let section = app_section(&desktop, now(), &TimeZone::UTC);
         assert_eq!(
-            texts(&section, Mark::Warn)[0],
-            "not installed at /Applications/Claude.app"
+            lines(&section),
+            ["claude-desktop", "  ! not installed at /Applications/Claude.app"]
         );
         assert!(passed(&[section]));
     }
@@ -716,14 +756,97 @@ mod tests {
     fn an_unknown_version_warns_an_unreadable_hook_file_fails_and_facts_that_do_not_apply_say_nothing() {
         let mut facts = app_facts(App::Codex, report(App::Codex, ActiveAccount::None, vec![]));
         let quiet = app_section(&facts, now(), &TimeZone::UTC);
-        facts.version = Fact::Unknown("couldn't find the codex command".into());
+        facts.version = Version::Unknown("codex --version failed (exit status: 1)".into());
         facts.hooks = Fact::Unknown("~/.codex/hooks.json: not JSON".into());
         let section = app_section(&facts, now(), &TimeZone::UTC);
         assert_eq!(section.checks.len(), quiet.checks.len() + 2);
-        assert!(texts(&section, Mark::Warn).contains(&"couldn't find the codex command"));
+        assert!(texts(&section, Mark::Warn).contains(&"codex --version failed (exit status: 1)"));
         assert!(texts(&section, Mark::Fail).contains(&"~/.codex/hooks.json: not JSON"));
-        facts.version = Fact::Known("codex-cli 1.0".into());
+        facts.version = Version::Known("codex-cli 1.0".into());
         assert!(texts(&app_section(&facts, now(), &TimeZone::UTC), Mark::Pass).contains(&"codex-cli 1.0"));
+    }
+
+    fn lines(section: &Section) -> Vec<String> {
+        render(std::slice::from_ref(section))
+    }
+
+    /// Codex as the daemon reports it with no login, and with its hook current but not approved.
+    fn codex_unapproved(version: Version) -> AppFacts {
+        AppFacts {
+            version,
+            hooks: Fact::Known(hook_facts(vec![("Stop", EventState::Current)], Some(false))),
+            ..app_facts(App::Codex, report(App::Codex, ActiveAccount::None, vec![]))
+        }
+    }
+
+    #[test]
+    fn a_desktop_app_this_os_lacks_shows_only_that() {
+        let mut report = report(App::ClaudeDesktop, ActiveAccount::None, vec![]);
+        report.entry.setup_problem = Some(SetupProblem {
+            code: SetupProblemCode::NotAvailable,
+            message: String::from("not available on this OS"),
+        });
+        let section = app_section(&app_facts(App::ClaudeDesktop, report), now(), &TimeZone::UTC);
+        assert_eq!(lines(&section), ["claude-desktop", "  ! not available on this OS"]);
+        assert!(passed(&[section]));
+    }
+
+    #[test]
+    fn codex_without_its_command_shows_only_that_with_or_without_a_daemon() {
+        let mut facts = codex_unapproved(Version::NotFound);
+        let expected = [
+            "codex",
+            "  ! couldn't find the codex command; install it to use codex with hotswap",
+        ];
+        let section = app_section(&facts, now(), &TimeZone::UTC);
+        assert_eq!(lines(&section), expected);
+        assert!(passed(&[section]));
+        facts.accounts = None;
+        assert_eq!(lines(&app_section(&facts, now(), &TimeZone::UTC)), expected);
+    }
+
+    #[test]
+    fn codex_with_its_command_and_an_unapproved_hook_shows_every_check() {
+        let section = app_section(
+            &codex_unapproved(Version::Known("codex-cli 0.50.0".into())),
+            now(),
+            &TimeZone::UTC,
+        );
+        assert_eq!(
+            lines(&section),
+            [
+                "codex",
+                "  ✓ no setup problem",
+                "  ✓ codex-cli 0.50.0",
+                "  ✓ the hooks in ~/.codex/hooks.json are current",
+                "  ✗ Codex hasn't approved the hook yet; approve it: run codex in a terminal and trust it, or use \
+                 /hooks there",
+                "  ! not logged in",
+                "  ! fewer than two saved logins, so there is nothing to switch to; add one with hotswap codex login",
+            ]
+        );
+        assert!(!passed(&[section]));
+    }
+
+    #[test]
+    fn claude_code_without_the_claude_command_still_shows_its_accounts() {
+        let facts = AppFacts {
+            version: Version::NotFound,
+            ..app_facts(
+                App::ClaudeCode,
+                report(App::ClaudeCode, saved("work"), vec![login("work"), login("personal")]),
+            )
+        };
+        assert_eq!(
+            lines(&app_section(&facts, now(), &TimeZone::UTC)),
+            [
+                "claude-code",
+                "  ✓ no setup problem",
+                "  ! couldn't find the claude command",
+                "  ✓ active account: work",
+                "  ✓ 2 saved logins",
+            ]
+        );
     }
 
     #[test]

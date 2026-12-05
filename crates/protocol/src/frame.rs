@@ -11,6 +11,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
+/// The length prefix's size: a `u32`, little-endian.
+pub const PREFIX_BYTES: usize = size_of::<u32>();
+
 /// The largest message either side accepts: 8 MB.
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
@@ -41,7 +44,7 @@ pub fn write_frame<W: Write>(writer: &mut W, message: &impl Serialize) -> Result
 ///
 /// Returns an error when the message can't be read, is too large, or isn't the expected JSON.
 pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> Result<T, FrameError> {
-    let mut prefix = [0; 4];
+    let mut prefix = [0; PREFIX_BYTES];
     reader.read_exact(&mut prefix)?;
     let mut body = vec![0; body_length(prefix)?];
     reader.read_exact(&mut body)?;
@@ -59,7 +62,7 @@ pub fn encode(message: &impl Serialize) -> Result<Vec<u8>, FrameError> {
         .ok()
         .filter(|&length| length as usize <= MAX_FRAME_BYTES)
         .ok_or(FrameError::TooLarge(body.len()))?;
-    let mut framed = Vec::with_capacity(4 + body.len());
+    let mut framed = Vec::with_capacity(PREFIX_BYTES + body.len());
     framed.extend_from_slice(&length.to_le_bytes());
     framed.extend_from_slice(&body);
     Ok(framed)
@@ -71,7 +74,7 @@ pub fn encode(message: &impl Serialize) -> Result<Vec<u8>, FrameError> {
 /// # Errors
 ///
 /// Returns [`FrameError::TooLarge`] for a body over the limit.
-pub fn body_length(prefix: [u8; 4]) -> Result<usize, FrameError> {
+pub fn body_length(prefix: [u8; PREFIX_BYTES]) -> Result<usize, FrameError> {
     let length = u32::from_le_bytes(prefix) as usize;
     if length > MAX_FRAME_BYTES {
         return Err(FrameError::TooLarge(length));

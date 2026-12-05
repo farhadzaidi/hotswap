@@ -13,6 +13,7 @@ use crate::service::SpendFailure;
 use crate::session::hook::HeadlessStop;
 use crate::settings::{DebugSettings, EarlySwitch};
 use crate::switching::Restore;
+use crate::switching::new_login::StayReason;
 use crate::time::format_time;
 use crate::usage::resets::{Blocker, Kind, Which};
 
@@ -326,6 +327,37 @@ pub fn signed_in(app: impl Display, name: impl Display, new_account: bool) -> St
     format!("{app}: {verb} {name}")
 }
 
+/// What hotswap did about a sign-in to an account that is out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutFollowUp<'a> {
+    Switched { to: &'a str },
+    Stayed(StayReason),
+    SwitchFailed { message: &'a str },
+}
+
+/// A sign-in landed on an account that is out: when it is back, and what hotswap did about it. Times are
+/// local, and relative to `now`.
+pub fn signed_in_out(
+    app: App,
+    name: impl Display,
+    back_at: Option<Timestamp>,
+    follow_up: OutFollowUp<'_>,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> String {
+    let back = back_at
+        .map(|back| format!(" until {}", format_time(back, now, tz)))
+        .unwrap_or_default();
+    let out = format!("{app}: {name} is out{back}");
+    match follow_up {
+        OutFollowUp::Switched { to } => format!("{out}, so hotswap switched to {to}"),
+        OutFollowUp::Stayed(reason) => format!("{out}, and {reason}, so hotswap stays on it"),
+        OutFollowUp::SwitchFailed { message } => {
+            format!("{out}, and hotswap couldn't switch to another account: {message}")
+        }
+    }
+}
+
 /// A sign-in that worked, whose account the service hasn't confirmed yet.
 pub fn sign_in_unconfirmed(app: impl Display) -> String {
     format!(
@@ -447,6 +479,28 @@ mod tests {
 
     fn refused(refusal: &Refusal) -> String {
         super::refusal(refusal, now(), &TimeZone::UTC)
+    }
+
+    #[test]
+    fn a_sign_in_to_an_out_account_says_when_it_is_back_and_what_hotswap_did() {
+        let back = Some(now() + SignedDuration::from_mins(100));
+        let said = |back, follow_up| signed_in_out(App::ClaudeCode, "syed3", back, follow_up, now(), &TimeZone::UTC);
+        assert_eq!(
+            said(back, OutFollowUp::Switched { to: "work" }),
+            "claude-code: syed3 is out until 1:40 PM, so hotswap switched to work"
+        );
+        assert_eq!(
+            said(back, OutFollowUp::Stayed(StayReason::NoAccountWithRoom)),
+            "claude-code: syed3 is out until 1:40 PM, and no other account has room, so hotswap stays on it"
+        );
+        assert_eq!(
+            said(None, OutFollowUp::Stayed(StayReason::AutoSwapOff)),
+            "claude-code: syed3 is out, and auto-swap is off, so hotswap stays on it"
+        );
+        assert_eq!(
+            said(back, OutFollowUp::SwitchFailed { message: "it broke" }),
+            "claude-code: syed3 is out until 1:40 PM, and hotswap couldn't switch to another account: it broke"
+        );
     }
 
     #[test]

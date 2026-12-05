@@ -1,6 +1,7 @@
 //! Setting remote up: the settings, the remote account's sign-in, the mirror of your Claude Code setup,
 //! and the orchestrator. Also the mirror again when the daemon starts, which an install or update causes.
 
+use hotswap_core::paths::{CLAUDE_JSON_FILE, CLAUDE_SETTINGS_FILE};
 use hotswap_core::refusal::RemoteRefusal;
 use hotswap_core::remote::command::{ClaudeCommand, Config};
 use hotswap_core::remote::moves as move_rules;
@@ -220,7 +221,7 @@ impl<P: Ports> Engine<P> {
                 .write_settings(&wanted)
                 .await
                 .map_err(EngineError::port("write the remote config"))?;
-            changed.push("settings.json".to_owned());
+            changed.push(CLAUDE_SETTINGS_FILE.to_owned());
         }
         let current = config
             .config()
@@ -232,7 +233,7 @@ impl<P: Ports> Engine<P> {
                 .write_config(&wanted)
                 .await
                 .map_err(EngineError::port("write the remote config"))?;
-            changed.push(".claude.json".to_owned());
+            changed.push(CLAUDE_JSON_FILE.to_owned());
         }
         Ok((changed, kept))
     }

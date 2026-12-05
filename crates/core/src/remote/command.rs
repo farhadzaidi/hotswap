@@ -4,19 +4,20 @@
 use std::path::{Path, PathBuf};
 
 use crate::model::JobId;
+use crate::session::hook::{APP_PID_VAR, ENTRYPOINT_VAR, SESSION_ID_VAR};
 
 /// The variables a Claude Code session passes to the processes it starts. A `claude` started with them
 /// takes itself for a child session: it stops saving its transcript, and resume breaks.
 const SESSION_VARIABLES: [&str; 11] = [
     "CLAUDECODE",
     "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_SESSION_ID",
+    SESSION_ID_VAR,
     "CLAUDE_CODE_MESSAGING_SOCKET",
     "CLAUDE_CODE_MESSAGING_TOKEN",
     "CLAUDE_CODE_SESSION_ATTENDED",
-    "CLAUDE_CODE_ENTRYPOINT",
+    ENTRYPOINT_VAR,
     "CLAUDE_CODE_EXECPATH",
-    "CLAUDE_PID",
+    APP_PID_VAR,
     "CLAUDE_CODE_BRIDGE_SESSION_ID",
     "CLAUDE_EFFORT",
 ];
@@ -26,6 +27,21 @@ pub const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 
 /// The program every command runs.
 pub const PROGRAM: &str = "claude";
+
+/// `claude`'s arguments that sign a config in, and that sign it out.
+pub const SIGN_IN_ARGS: [&str; 2] = ["auth", "login"];
+pub const SIGN_OUT_ARGS: [&str; 2] = ["auth", "logout"];
+
+/// Runs the session in the background, as a job of the config's background process.
+pub(super) const BACKGROUND_FLAG: &str = "--bg";
+/// Resumes the conversation whose ID follows.
+pub(super) const RESUME_FLAG: &str = "--resume";
+/// Turns Remote Control on, under the name that follows.
+pub(super) const REMOTE_CONTROL_FLAG: &str = "--remote-control";
+/// Names the session.
+pub(super) const NAME_FLAG: &str = "--name";
+/// Sets the session's permission mode.
+pub(super) const PERMISSION_MODE_FLAG: &str = "--permission-mode";
 
 /// Which Claude Code config folder a command, a session, or a file belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

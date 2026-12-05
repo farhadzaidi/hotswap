@@ -73,12 +73,15 @@ struct Collected {
     done: Receiver<()>,
 }
 
+/// How much of a pipe's output one read takes.
+const READ_CHUNK_BYTES: usize = 4096;
+
 fn collect(mut pipe: impl Read + Send + 'static) -> Collected {
     let read = Arc::new(Mutex::new(Vec::new()));
     let (sender, done) = mpsc::channel();
     let buffer = Arc::clone(&read);
     thread::spawn(move || {
-        let mut chunk = [0_u8; 4096];
+        let mut chunk = [0_u8; READ_CHUNK_BYTES];
         while let Ok(count @ 1..) = pipe.read(&mut chunk) {
             if let Ok(mut buffer) = buffer.lock() {
                 buffer.extend_from_slice(&chunk[..count]);

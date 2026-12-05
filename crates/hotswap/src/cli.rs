@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use hotswap_core::model::{AccountName, App};
 use hotswap_core::output::reset::kind_named;
 use hotswap_core::remote::attach::Shell;
-use hotswap_core::settings::SettingsError;
+use hotswap_core::settings::{EARLY_SWITCH_RANGE, SettingsError};
 use hotswap_protocol::accounts::ResetKind;
 use hotswap_protocol::remote::SessionSelector;
 use hotswap_protocol::request::{AccountRef, Environment, Request};
@@ -411,9 +411,15 @@ fn early_value(value: &str) -> Result<EarlyValue, String> {
         _ => value
             .parse()
             .ok()
-            .filter(|percent| (50..=99).contains(percent))
+            .filter(|percent| EARLY_SWITCH_RANGE.contains(percent))
             .map(|percent| EarlyValue(EarlySwitch::Percent { percent }))
-            .ok_or_else(|| String::from("expected 50 to 99, off, or default")),
+            .ok_or_else(|| {
+                format!(
+                    "expected {} to {}, off, or default",
+                    EARLY_SWITCH_RANGE.start(),
+                    EARLY_SWITCH_RANGE.end()
+                )
+            }),
     }
 }
 

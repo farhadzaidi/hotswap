@@ -1,9 +1,11 @@
 //! The real binary's commands and daemon lifecycle, in a throwaway machine.
-//! Its fakes are shell scripts and its daemon is on a Unix socket; `windows.rs` covers Windows.
+//! Its fakes are shell scripts and its daemon is on a Unix socket; `windows.rs` covers Windows. The tests in
+//! `shared` run here and in `windows.rs` alike.
 #![cfg(unix)]
 // The helpers' steps fail their test when they fail.
 #![allow(clippy::unwrap_used)]
 
+mod shared;
 mod support;
 
 use std::io::{Read, Write};
@@ -473,45 +475,6 @@ fn a_host_reports_a_turn_end_and_gets_progress_then_the_verdict() {
 }
 
 #[test]
-fn a_host_holds_a_session_on_a_connection_that_stays_open_until_the_daemon_stops() {
-    let machine = Machine::new();
-    assert!(machine.run("auto").succeeded());
-    let (mut stream, _) = machine.connect();
-    write_frame(&mut stream, &hello(API_VERSION)).unwrap();
-    write_frame(
-        &mut stream,
-        &json!({"type": "session.hold", "app": "codex", "session": {"id": "host-thread"}}),
-    )
-    .unwrap();
-
-    let held: DaemonMessage = read_frame(&mut stream).unwrap();
-    assert!(
-        matches!(
-            &held,
-            DaemonMessage::Result { result: Outcome::SessionHeld { app: App::Codex, session_id } }
-                if session_id == "host-thread"
-        ),
-        "{held:?}"
-    );
-    stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-    let error = stream.read(&mut [0; 1]).unwrap_err();
-    assert!(
-        matches!(
-            error.kind(),
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-        ),
-        "the connection stays open with nothing more on it: {error:?}"
-    );
-
-    // Set before the daemon stops: macOS refuses a timeout on a socket its peer closed.
-    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    assert!(machine.shut_down_daemon());
-    let mut rest = Vec::new();
-    stream.read_to_end(&mut rest).unwrap();
-    assert_eq!(rest, b"", "the daemon closes it as it stops, sending nothing");
-}
-
-#[test]
 fn a_host_signs_in_by_running_the_step_the_daemon_names_itself() {
     let machine = Machine::new();
     assert!(machine.run("list").succeeded());
@@ -605,4 +568,33 @@ fn api_endpoint_says_where_the_daemon_listens_and_starts_it_when_asked() {
     assert_eq!(started["running"], true);
     assert_eq!(endpoint()["running"], true);
     assert_eq!(machine.daemon_starts(), 1);
+}
+
+/// Writes the unit files by hand, since installing one would reach the real service manager.
+#[cfg(target_os = "linux")]
+#[test]
+fn api_endpoint_counts_the_service_as_installed_only_when_it_runs_this_homes_daemon() {
+    let machine = Machine::new();
+    let service =
+        || -> Value { serde_json::from_str::<Value>(&machine.run("api endpoint").stdout).unwrap()["service"].clone() };
+    let unit = machine.home().join(".config/systemd/user/hotswap.service");
+    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    let daemon = "[Service]\nExecStart=\"/x/hotswap\" daemon\n";
+
+    std::fs::write(&unit, daemon).unwrap();
+    assert_eq!(service(), "not_installed", "the default home's unit");
+    let other = machine.root().join("other home");
+    std::fs::write(
+        &unit,
+        format!("{daemon}Environment=\"HOTSWAP_HOME={}\"\n", other.display()),
+    )
+    .unwrap();
+    assert_eq!(service(), "not_installed", "another moved home's unit");
+    let own = machine.hotswap_home();
+    std::fs::write(
+        &unit,
+        format!("{daemon}Environment=\"HOTSWAP_HOME={}\"\n", own.display()),
+    )
+    .unwrap();
+    assert_eq!(service(), "installed", "this home's unit");
 }

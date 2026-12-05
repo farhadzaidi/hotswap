@@ -90,7 +90,7 @@ fn turn_end(args: &[String], input: &[u8], var: impl Fn(&str) -> Option<OsString
         cwd,
     } = serde_json::from_slice(input).ok()?;
     let text = |name| var(name).and_then(|value| value.into_string().ok());
-    let headless = session::hook::is_headless(text("CLAUDE_CODE_ENTRYPOINT").as_deref());
+    let headless = session::hook::is_headless(text(session::hook::ENTRYPOINT_VAR).as_deref());
     Some(TurnEnded {
         app: app.into(),
         session: Session {
@@ -104,7 +104,7 @@ fn turn_end(args: &[String], input: &[u8], var: impl Fn(&str) -> Option<OsString
             TurnOutcome::Completed
         },
         waits: event.waits(app, headless),
-        app_pid: text("CLAUDE_PID").and_then(|pid| pid.parse().ok()),
+        app_pid: text(session::hook::APP_PID_VAR).and_then(|pid| pid.parse().ok()),
         environment: None,
         remote: event.is_remote(),
     })

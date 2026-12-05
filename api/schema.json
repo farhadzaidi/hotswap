@@ -274,6 +274,72 @@
         }
       ]
     },
+    "AfterSignedInOut": {
+      "description": "What the app did about a sign-in to an account that is out. The account stays saved either way.",
+      "oneOf": [
+        {
+          "description": "The app switched to `to`, the account the usual choice made.",
+          "properties": {
+            "to": {
+              "$ref": "#/$defs/AccountId"
+            },
+            "type": {
+              "const": "switched",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Auto-swap is off for the app, so it stays on the account.",
+          "properties": {
+            "type": {
+              "const": "auto_swap_off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No other account has room, so the app stays on the account.",
+          "properties": {
+            "type": {
+              "const": "no_account_with_room",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The switch failed, and the app stays on the account.",
+          "properties": {
+            "message": {
+              "description": "Why, for people.",
+              "type": "string"
+            },
+            "type": {
+              "const": "switch_failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ApiError": {
       "description": "A request the daemon didn't carry out.",
       "properties": {
@@ -2731,6 +2797,17 @@
               "description": "hotswap didn't know the account before; signing in to a known one repairs its saved login.",
               "type": "boolean"
             },
+            "out": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SignedInOut"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The account is out, and what auto-swap did about it; `null` when it has room, its usage is\nunknown, or the app doesn't auto-swap."
+            },
             "type": {
               "const": "signed_in",
               "type": "string"
@@ -2747,7 +2824,8 @@
             "app",
             "account",
             "new_account",
-            "warnings"
+            "warnings",
+            "out"
           ],
           "type": "object"
         },
@@ -4503,6 +4581,32 @@
           "type": "object"
         }
       ]
+    },
+    "SignedInOut": {
+      "description": "A sign-in that landed on an account that is out, and what auto-swap did about it.",
+      "properties": {
+        "back_at": {
+          "description": "When the account is back; `null` when a full window's reset time is unknown.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What happened, for people.",
+          "type": "string"
+        },
+        "then": {
+          "$ref": "#/$defs/AfterSignedInOut"
+        }
+      },
+      "required": [
+        "back_at",
+        "then",
+        "message"
+      ],
+      "type": "object"
     },
     "SignedOut": {
       "properties": {

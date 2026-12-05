@@ -6,6 +6,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use hotswap_core::paths::{
+    CLAUDE_FOLDER, CLAUDE_JSON_FILE, CLAUDE_SETTINGS_FILE, CODEX_FOLDER, CODEX_HOME_VAR, HOTSWAP_HOME_VAR,
+};
 use hotswap_core::remote::setup::CONFIG_FOLDER;
 use hotswap_engine::ports::{PortError, SignInHomes};
 use sha2::{Digest, Sha256};
@@ -57,19 +60,25 @@ impl Env {
     /// Returns an error when the home folder can't be found.
     pub fn from_process() -> Result<Self, EnvError> {
         let home = std::env::home_dir().ok_or(EnvError::NoHome)?;
-        let folders = match var("HOTSWAP_HOME") {
+        let folders = match var(HOTSWAP_HOME_VAR) {
             Some(dir) => Folders::moved_to(PathBuf::from(dir)),
             None => Folders::defaults(&home),
         };
         Ok(Self {
             user: var(if cfg!(windows) { "USERNAME" } else { "USER" }).and_then(|user| user.into_string().ok()),
-            codex_home: var("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from),
+            codex_home: var(CODEX_HOME_VAR).map_or_else(|| home.join(CODEX_FOLDER), PathBuf::from),
             folders,
-            path: var("PATH"),
+            path: var(PATH_VAR),
             home,
         })
     }
 }
+
+/// The variable that lists the folders programs are found in.
+pub(crate) const PATH_VAR: &str = "PATH";
+
+/// The name of hotswap's folders inside the OS's own app folders.
+pub(crate) const APP_FOLDER: &str = "hotswap";
 
 /// The daemon's lock in the state folder, held while it runs.
 pub const LOCK_FILE: &str = "hotswap.lock";
@@ -83,7 +92,7 @@ impl Env {
         #[cfg(windows)]
         return local_app_data(&self.home)
             .join("Programs")
-            .join("hotswap")
+            .join(APP_FOLDER)
             .join("hotswap.exe");
         #[cfg(not(windows))]
         self.home.join(".local/bin/hotswap")
@@ -91,17 +100,17 @@ impl Env {
 
     /// Claude Code's own folder, `~/.claude`.
     pub fn claude_dir(&self) -> PathBuf {
-        self.home.join(".claude")
+        self.home.join(CLAUDE_FOLDER)
     }
 
     /// Claude Code's `~/.claude.json`, beside its folder.
     pub fn claude_json(&self) -> PathBuf {
-        self.home.join(".claude.json")
+        self.home.join(CLAUDE_JSON_FILE)
     }
 
     /// Claude Code's `settings.json`, which holds its hooks.
     pub fn claude_settings(&self) -> PathBuf {
-        self.claude_dir().join("settings.json")
+        self.claude_dir().join(CLAUDE_SETTINGS_FILE)
     }
 
     /// Codex's `hooks.json`.
@@ -159,8 +168,8 @@ impl Folders {
         let (config, data) = (
             var("APPDATA")
                 .map_or_else(|| home.join("AppData").join("Roaming"), PathBuf::from)
-                .join("hotswap"),
-            local_app_data(home).join("hotswap"),
+                .join(APP_FOLDER),
+            local_app_data(home).join(APP_FOLDER),
         );
         #[cfg(not(any(target_os = "macos", windows)))]
         let (config, data) = (home.join(".config/hotswap"), home.join(".local/share/hotswap"));

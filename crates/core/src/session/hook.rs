@@ -6,12 +6,19 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{App, SessionId};
+use crate::remote::command::CONFIG_VARIABLE;
 
 /// The variable that holds a Claude Code session's ID in the environment of the processes it starts.
 pub const SESSION_ID_VAR: &str = "CLAUDE_CODE_SESSION_ID";
 
 /// The variable a host sets in the sessions it reports itself, so hotswap's hooks don't report them too.
 pub const HOOKS_VAR: &str = "HOTSWAP_HOOKS";
+
+/// The variable that says how a Claude Code session was started, which tells a headless one apart.
+pub const ENTRYPOINT_VAR: &str = "CLAUDE_CODE_ENTRYPOINT";
+
+/// The variable that holds the pid of the Claude Code process a hook runs under.
+pub const APP_PID_VAR: &str = "CLAUDE_PID";
 
 /// What `CLAUDE_CODE_ENTRYPOINT` says in a headless session's hooks.
 const HEADLESS_ENTRYPOINT: &str = "sdk-cli";
@@ -31,7 +38,7 @@ pub fn bypasses_saved_login(app: App, is_set: impl Fn(&str) -> bool) -> bool {
 pub fn overrides(app: App, is_set: impl Fn(&str) -> bool) -> Vec<&'static str> {
     let vars: &[&'static str] = match app {
         App::ClaudeCode => &[
-            "CLAUDE_CONFIG_DIR",
+            CONFIG_VARIABLE,
             "CLAUDE_CODE_OAUTH_TOKEN",
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",

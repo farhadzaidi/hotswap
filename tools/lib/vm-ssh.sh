@@ -2,6 +2,9 @@
 # SSH into a test VM, sourced through each VM's common.sh. The caller sets vm_dir, vm_user, ssh_key,
 # ssh_port, and vm_log, and defines vm_host (where SSH listens) and vm_running. Known hosts live in vm_dir.
 
+# The caller sets the variables above. Commands are meant to expand here, before they go to the VM.
+# shellcheck disable=SC2154,SC2029
+
 known_hosts="$vm_dir/known_hosts"
 
 ssh_options() {

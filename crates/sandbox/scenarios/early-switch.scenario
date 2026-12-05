@@ -3,10 +3,14 @@
 
 account add anthropic work
 account add anthropic personal
+# Auto-swap stays off while the accounts are added, so the daemon doesn't read each new login's
+# usage as it notices it, and the usage set below is what the hook reads.
+hotswap auto off
 signin claude-code work
 expect log contains claude-code: saved work
 signin claude-code personal
 expect log contains claude-code: saved personal
+hotswap auto on
 
 usage personal 5h=92
 session turn-end s1

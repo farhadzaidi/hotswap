@@ -1,18 +1,19 @@
 //! A handler's answer as the API's result.
 
 use hotswap_core::model::{AccountKey, App};
-use hotswap_core::output::messages;
+use hotswap_core::output::messages::{self, OutFollowUp};
 use hotswap_core::settings::EarlySwitch;
 use hotswap_core::switching::Restore;
+use hotswap_core::switching::new_login::StayReason;
 use hotswap_protocol::accounts as api;
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::session as api_session;
 use hotswap_protocol::settings as api_settings;
 use hotswap_protocol::sign_in as api_sign_in;
 
-use crate::answer::{AfterSpent, Answer, DoneReason, SignInStep, Spent, Used};
+use crate::answer::{AfterOut, AfterSpent, Answer, DoneReason, OutAtSignIn, SignInStep, Spent, Used};
 use crate::engine::{Engine, EngineError};
-use crate::ports::Ports;
+use crate::ports::{Clock, Ports};
 
 impl<P: Ports> Engine<P> {
     /// The result for an answer, with each account's entry as it is now.
@@ -61,11 +62,13 @@ impl<P: Ports> Engine<P> {
                 key,
                 new_account,
                 warnings,
+                out,
             } => Outcome::SignedIn {
                 app: app.into(),
                 account: self.entry(app, &key)?,
                 new_account,
                 warnings: api_warnings(app, &warnings),
+                out: out.map(|out| self.signed_in_out(app, out)).transpose()?,
             },
             Answer::SignInUnconfirmed(app) => Outcome::SignInUnconfirmed { app: app.into() },
             Answer::SignInCancelled => Outcome::SignInCancelled,
@@ -111,6 +114,35 @@ impl<P: Ports> Engine<P> {
             active: self.after_reset(app, room_back.active),
             waits_ended: count(room_back.waits_ended),
             threads_continuing: count(room_back.threads_continuing),
+        })
+    }
+
+    /// A sign-in to an account that is out, with what auto-swap did and the message that says so.
+    fn signed_in_out(&self, app: App, out: OutAtSignIn) -> Result<api_sign_in::SignedInOut, EngineError> {
+        use api_sign_in::AfterSignedInOut as Then;
+        let then = match out.then {
+            AfterOut::Switched { to, .. } => Then::Switched {
+                to: self
+                    .account_id(app, &to)
+                    .ok_or_else(|| EngineError::missing("find the account switched to"))?,
+            },
+            AfterOut::Stayed(StayReason::AutoSwapOff) => Then::AutoSwapOff,
+            AfterOut::Stayed(StayReason::NoAccountWithRoom) => Then::NoAccountWithRoom,
+            AfterOut::SwitchFailed { message } => Then::SwitchFailed { message },
+        };
+        let follow_up = match &then {
+            Then::Switched { to } => OutFollowUp::Switched { to: &to.name },
+            Then::AutoSwapOff => OutFollowUp::Stayed(StayReason::AutoSwapOff),
+            Then::SwitchFailed { message } => OutFollowUp::SwitchFailed { message },
+            // Only the kinds above are built here.
+            Then::NoAccountWithRoom | Then::Other => OutFollowUp::Stayed(StayReason::NoAccountWithRoom),
+        };
+        let tz = self.ports.clock().time_zone();
+        let message = messages::signed_in_out(app, self.label(app, &out.key), out.back_at, follow_up, self.now(), &tz);
+        Ok(api_sign_in::SignedInOut {
+            back_at: out.back_at.map(Into::into),
+            then,
+            message,
         })
     }
 

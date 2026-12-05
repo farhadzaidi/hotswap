@@ -18,7 +18,7 @@ use hotswap_core::remote::setup::{self as setup_rules, FolderProblem};
 use hotswap_core::time::shift;
 use jiff::SignedDuration;
 
-use super::{APP, HostAction, OrchestratorChange, Running, link, running};
+use super::{APP, HostAction, INTERACTIVE, OrchestratorChange, Running, link, running};
 use crate::answer::{Answer, RemoteAnswer};
 use crate::api::Responder;
 use crate::engine::{Engine, EngineError};
@@ -109,7 +109,7 @@ impl<P: Ports> Engine<P> {
                 .running(Config::Yours)
                 .await?
                 .into_iter()
-                .filter(|running| running.file.kind == "interactive" || running.is_background())
+                .filter(|running| running.file.kind == INTERACTIVE || running.is_background())
                 .collect();
             let sessions = match &selection {
                 Some(selection) => self.plan_moves(&local, selection, Config::Remote, false).await?,

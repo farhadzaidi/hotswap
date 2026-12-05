@@ -10,13 +10,24 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
 use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockModeEncrypt, KeyIvInit};
+use hotswap_core::paths::{CLAUDE_CREDENTIALS_FILE, CLAUDE_FOLDER, CLAUDE_JSON_FILE, CODEX_AUTH_FILE};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Map, Value, json};
 use sha1::Sha1;
 
+use crate::world::OPENAI_AUTH_CLAIM;
+
 /// Claude Code's password-store service on macOS.
 const CLAUDE_CODE_SERVICE: &str = "Claude Code-credentials";
+/// The folder in hotswap's folder where `file_stores` keeps password-store items.
+const PASSWORD_STORE_FOLDER: &str = "password-store";
+/// Where Claude Code keeps its tokens in its credentials, and its account in `.claude.json`.
+const CLAUDE_OAUTH_KEY: &str = "claudeAiOauth";
+pub(crate) const CLAUDE_ACCOUNT_KEY: &str = "oauthAccount";
+/// The desktop app's settings file, and the start of the names of its token entries in it.
+const DESKTOP_CONFIG_FILE: &str = "config.json";
+const DESKTOP_ENTRY_PREFIX: &str = "oauth:";
 /// The desktop app's safe-storage password-store item, which `file_stores` keeps in hotswap's folder store.
 const SAFE_STORAGE_SERVICE: &str = "Claude Safe Storage";
 const SAFE_STORAGE_ACCOUNT: &str = "Claude Key";
@@ -24,6 +35,21 @@ const SAFE_STORAGE_ACCOUNT: &str = "Claude Key";
 const SAFE_STORAGE_PASSWORD: &[u8] = b"sandbox safe storage";
 /// How long a fresh login's access token lasts.
 const TOKEN_LIFETIME: SignedDuration = SignedDuration::from_hours(8);
+
+/// The desktop app's safe storage on macOS: its format prefix, and its key's derivation and IV.
+const SAFE_STORAGE_PREFIX: &[u8] = b"v10";
+const SAFE_STORAGE_SALT: &[u8] = b"saltysalt";
+const SAFE_STORAGE_ITERATIONS: u32 = 1003;
+/// AES-128's key and block size, in bytes.
+const SAFE_STORAGE_KEY_LEN: usize = 16;
+const SAFE_STORAGE_IV: [u8; SAFE_STORAGE_KEY_LEN] = [b' '; SAFE_STORAGE_KEY_LEN];
+
+/// A file only its owner may read and write.
+#[cfg(unix)]
+const OWNER_ONLY_FILE: u32 = 0o600;
+/// A folder only its owner may open.
+#[cfg(unix)]
+const OWNER_ONLY_FOLDER: u32 = 0o700;
 
 /// Where one throwaway machine's apps keep their logins.
 #[derive(Debug, Clone)]
@@ -41,20 +67,20 @@ impl AppHomes {
     pub fn claude_credentials(&self) -> PathBuf {
         if cfg!(target_os = "macos") {
             self.hotswap_home
-                .join("password-store")
+                .join(PASSWORD_STORE_FOLDER)
                 .join(CLAUDE_CODE_SERVICE)
                 .join(&self.user)
         } else {
-            self.home.join(".claude/.credentials.json")
+            self.home.join(CLAUDE_FOLDER).join(CLAUDE_CREDENTIALS_FILE)
         }
     }
 
     pub fn claude_json(&self) -> PathBuf {
-        self.home.join(".claude.json")
+        self.home.join(CLAUDE_JSON_FILE)
     }
 
     pub fn codex_auth(&self) -> PathBuf {
-        self.codex_home.join("auth.json")
+        self.codex_home.join(CODEX_AUTH_FILE)
     }
 
     /// Claude Code signs in: its tokens go to its credential store and its account to `~/.claude.json`.
@@ -65,10 +91,10 @@ impl AppHomes {
     /// Returns an error when a file can't be read or written.
     pub fn claude_code_signs_in(&self, handle: &str, email: &str) -> io::Result<()> {
         edit_object(&self.claude_credentials(), |credentials| {
-            credentials.insert("claudeAiOauth".into(), claude_oauth(handle));
+            credentials.insert(CLAUDE_OAUTH_KEY.into(), claude_oauth(handle));
         })?;
         edit_object(&self.claude_json(), |config| {
-            config.insert("oauthAccount".into(), claude_account(handle, email));
+            config.insert(CLAUDE_ACCOUNT_KEY.into(), claude_account(handle, email));
         })
     }
 
@@ -79,10 +105,10 @@ impl AppHomes {
     /// Returns an error when a file can't be read or written.
     pub fn claude_code_signs_out(&self) -> io::Result<()> {
         edit_object(&self.claude_credentials(), |credentials| {
-            credentials.remove("claudeAiOauth");
+            credentials.remove(CLAUDE_OAUTH_KEY);
         })?;
         edit_object(&self.claude_json(), |config| {
-            config.remove("oauthAccount");
+            config.remove(CLAUDE_ACCOUNT_KEY);
         })
     }
 
@@ -141,8 +167,8 @@ impl AppHomes {
             .into_iter()
             .map(|(name, value)| (name.to_owned(), Value::String(seal(&password, &value))))
             .collect();
-        edit_object(&self.claude_desktop_data().join("config.json"), |config| {
-            config.retain(|name, _| !name.starts_with("oauth:"));
+        edit_object(&self.claude_desktop_data().join(DESKTOP_CONFIG_FILE), |config| {
+            config.retain(|name, _| !name.starts_with(DESKTOP_ENTRY_PREFIX));
             config.extend(entries.clone());
         })?;
         self.set_chat_session(handle)?;
@@ -164,10 +190,10 @@ impl AppHomes {
 
     /// The desktop app's `oauth:` entries, as its `config.json` holds them.
     pub fn claude_desktop_entries(&self) -> Map<String, Value> {
-        match read_json(&self.claude_desktop_data().join("config.json")) {
+        match read_json(&self.claude_desktop_data().join(DESKTOP_CONFIG_FILE)) {
             Some(Value::Object(config)) => config
                 .into_iter()
-                .filter(|(name, _)| name.starts_with("oauth:"))
+                .filter(|(name, _)| name.starts_with(DESKTOP_ENTRY_PREFIX))
                 .collect(),
             _ => Map::new(),
         }
@@ -191,7 +217,7 @@ impl AppHomes {
     fn safe_storage_password(&self) -> io::Result<Vec<u8>> {
         let item = self
             .hotswap_home
-            .join("password-store")
+            .join(PASSWORD_STORE_FOLDER)
             .join(SAFE_STORAGE_SERVICE)
             .join(SAFE_STORAGE_ACCOUNT);
         match fs::read(&item) {
@@ -223,7 +249,7 @@ impl AppHomes {
     /// The handle of Claude Code's active login, by its access token.
     pub fn claude_code_active(&self) -> Option<String> {
         let credentials = read_json(&self.claude_credentials())?;
-        credentials["claudeAiOauth"]["accessToken"]
+        credentials[CLAUDE_OAUTH_KEY]["accessToken"]
             .as_str()?
             .strip_prefix("a-")
             .map(str::to_owned)
@@ -241,7 +267,7 @@ impl AppHomes {
 
 /// Claude Code's credentials holding only the account's tokens.
 pub fn claude_credentials(handle: &str) -> Value {
-    json!({ "claudeAiOauth": claude_oauth(handle) })
+    json!({ CLAUDE_OAUTH_KEY: claude_oauth(handle) })
 }
 
 fn claude_oauth(handle: &str) -> Value {
@@ -273,7 +299,7 @@ pub fn codex_auth(handle: &str, email: &str) -> Value {
                 "sub": format!("cu-{handle}"),
                 "email": email,
                 "exp": expires,
-                "https://api.openai.com/auth": {
+                OPENAI_AUTH_CLAIM: {
                     "chatgpt_user_id": format!("cu-{handle}"),
                     "chatgpt_account_id": format!("w-{handle}"),
                 },
@@ -294,10 +320,11 @@ fn jwt(claims: &Value) -> String {
 /// A value sealed as the desktop app's safe storage does on macOS: `v10`, then AES-128-CBC with an IV of
 /// 16 spaces under a PBKDF2-HMAC-SHA1 key, in base64.
 fn seal(password: &[u8], value: &Value) -> String {
-    let key = pbkdf2::pbkdf2_hmac_array::<Sha1, 16>(password, b"saltysalt", 1003);
-    let ciphertext = cbc::Encryptor::<Aes128>::new(&key.into(), &[b' '; 16].into())
+    let key =
+        pbkdf2::pbkdf2_hmac_array::<Sha1, SAFE_STORAGE_KEY_LEN>(password, SAFE_STORAGE_SALT, SAFE_STORAGE_ITERATIONS);
+    let ciphertext = cbc::Encryptor::<Aes128>::new(&key.into(), &SAFE_STORAGE_IV.into())
         .encrypt_padded_vec::<Pkcs7>(value.to_string().as_bytes());
-    BASE64.encode([b"v10".as_slice(), &ciphertext].concat())
+    BASE64.encode([SAFE_STORAGE_PREFIX, &ciphertext].concat())
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -323,7 +350,7 @@ fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, OWNER_ONLY_FILE);
     let mut file = options.open(&temp)?;
     io::Write::write_all(&mut file, contents)?;
     fs::rename(temp, path)
@@ -334,7 +361,7 @@ fn private_dir(folder: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, OWNER_ONLY_FOLDER);
     builder.create(folder)
 }
 

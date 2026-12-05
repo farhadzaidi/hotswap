@@ -205,6 +205,12 @@ impl Machine {
         fs::create_dir_all(self.desktop_app()).unwrap();
     }
 
+    /// Takes away the fake `codex`, which is both on `PATH` and where the settings say, so Codex counts
+    /// as not installed.
+    pub fn uninstall_codex(&self) {
+        fs::remove_file(self.bin().join("codex")).unwrap();
+    }
+
     fn write_settings(&self) {
         let settings = guarded_settings(&self.apps(), &self.bin().join("codex"), &self.services.url);
         fs::write(self.hotswap_home().join("settings.json"), settings.to_string()).unwrap();

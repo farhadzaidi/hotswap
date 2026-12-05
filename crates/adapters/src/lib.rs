@@ -29,6 +29,8 @@ pub use apps::codex::{CodexConfig, codex_config};
 pub use apps::{AppLoginSlot, AppProcess};
 pub use env::{Env, EnvError, Folders, LOCK_FILE, SOCKET_FILE};
 pub use files::create_private_dir;
+#[cfg(unix)]
+pub use files::mode;
 pub use json::{Object, read_app_json, write_app_json};
 pub use services::anthropic::AnthropicApi;
 pub use services::openai::OpenAiApi;

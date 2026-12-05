@@ -110,7 +110,7 @@ fn lock(data: &Path) -> Result<Option<File>, DaemonError> {
     let mut options = OpenOptions::new();
     options.create(true).truncate(false).write(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, hotswap_adapters::mode::OWNER_ONLY_FILE);
     let file = options
         .open(data.join(LOCK_FILE))
         .map_err(io_error("open hotswap.lock"))?;

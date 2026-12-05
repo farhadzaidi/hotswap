@@ -1,7 +1,7 @@
 //! The example Node.js client, `docs/examples/node/hotswap.mjs`, run by Node against a live sandbox's
 //! daemon as a host would run it: it finds the daemon through the sandbox's `hotswap`, lists the accounts,
-//! follows a switch as events, gets a verdict for a session that hit a limit, and reports a refusal's
-//! code. Where Node.js isn't on `PATH`, the test says so and passes.
+//! follows a switch as events, holds a session, gets a verdict for a session that hit a limit, and reports
+//! a refusal's code. Where Node.js isn't on `PATH`, the test says so and passes.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use serde_json::Value;
 const WAIT: Duration = Duration::from_secs(30);
 
 #[test]
-fn the_node_example_lists_follows_a_switch_gets_a_verdict_and_reports_a_refusal() {
+fn the_node_example_lists_follows_a_switch_holds_a_session_gets_a_verdict_and_reports_a_refusal() {
     let Some(node) = node_on_path() else {
         eprintln!("skipped: node isn't on PATH, so the example Node.js client can't run");
         return;
@@ -60,6 +60,13 @@ fn the_node_example_lists_follows_a_switch_gets_a_verdict_and_reports_a_refusal(
         line["type"] == "app_changed" && line["entry"]["active"]["name"] == "work"
     });
     drop(subscriber);
+
+    // A hold stays open after its result, which `request` couldn't do.
+    let mut holder = example.hold("codex", "t1");
+    let held = holder.next_where("the hold", |line| line["type"] == "session_held");
+    assert_eq!(held["app"], "codex", "{held}");
+    assert_eq!(held["session_id"], "t1", "{held}");
+    drop(holder);
 
     let refused = example.output(&["request", "accounts.use", r#"{"app": "claude-code", "name": "nobody"}"#]);
     let stderr = String::from_utf8_lossy(&refused.stderr);
@@ -116,9 +123,19 @@ impl Example<'_> {
     }
 
     /// Starts `subscribe` in the background.
-    fn subscribe(&self, app: &str) -> Subscriber {
+    fn subscribe(&self, app: &str) -> Background {
+        self.background(&["subscribe", app])
+    }
+
+    /// Starts `hold` in the background.
+    fn hold(&self, app: &str, session: &str) -> Background {
+        self.background(&["hold", app, session])
+    }
+
+    /// Starts a command that runs until it is stopped, and collects what it prints.
+    fn background(&self, args: &[&str]) -> Background {
         let mut child = self
-            .command(&["subscribe", app])
+            .command(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -127,7 +144,7 @@ impl Example<'_> {
         forward_lines(child.stdout.take().unwrap(), "", sender.clone());
         // Its complaints, such as why it subscribed again, show among the lines when a step fails.
         forward_lines(child.stderr.take().unwrap(), "stderr: ", sender);
-        Subscriber {
+        Background {
             child,
             lines,
             seen: Vec::new(),
@@ -135,14 +152,15 @@ impl Example<'_> {
     }
 }
 
-/// The example's `subscribe`, running until it is dropped, and the lines it printed.
-struct Subscriber {
+/// A command of the example that runs until it is dropped, such as `subscribe` or `hold`, and the lines it
+/// printed.
+struct Background {
     child: Child,
     lines: Receiver<String>,
     seen: Vec<String>,
 }
 
-impl Subscriber {
+impl Background {
     /// The next line of JSON that `wanted` accepts, skipping the others.
     fn next_where(&mut self, what: &str, wanted: impl Fn(&Value) -> bool) -> Value {
         let deadline = Instant::now() + WAIT;
@@ -163,7 +181,7 @@ impl Subscriber {
     }
 }
 
-impl Drop for Subscriber {
+impl Drop for Background {
     fn drop(&mut self) {
         // Stopped before the sandbox goes, or it would start the sandbox's daemon again.
         let _ = self.child.kill();

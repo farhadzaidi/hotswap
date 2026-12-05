@@ -9,13 +9,14 @@ mod task_scheduler;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use hotswap_core::paths::{CODEX_FOLDER, CODEX_HOME_VAR, HOTSWAP_HOME_VAR};
 use hotswap_core::setup::ServiceState;
 use hotswap_engine::ports::PortError;
 
 pub use self::launchd::Launchd;
 pub use self::systemd::Systemd;
 pub use self::task_scheduler::TaskScheduler;
-use crate::env::Env;
+use crate::env::{Env, PATH_VAR};
 use crate::files::{self, Owner};
 use crate::io_error;
 
@@ -38,24 +39,26 @@ impl ServiceSpec {
     pub fn new(program: PathBuf, env: &Env) -> Self {
         let mut vars = Vec::new();
         if let Some(path) = &env.path {
-            vars.push(("PATH", path.clone()));
+            vars.push((PATH_VAR, path.clone()));
         }
         if let Some(home) = &env.folders.moved_to {
-            vars.push(("HOTSWAP_HOME", home.clone().into_os_string()));
+            vars.push((HOTSWAP_HOME_VAR, home.clone().into_os_string()));
         }
-        if env.codex_home != env.home.join(".codex") {
-            vars.push(("CODEX_HOME", env.codex_home.clone().into_os_string()));
+        if env.codex_home != env.home.join(CODEX_FOLDER) {
+            vars.push((CODEX_HOME_VAR, env.codex_home.clone().into_os_string()));
         }
         Self { program, env: vars }
     }
 }
 
-/// The OS's service manager, as far as hotswap uses it.
+/// The OS's service manager, as far as hotswap uses it. The service is per user, not per home, so it
+/// counts as installed only for the home whose daemon it runs.
 pub trait BackgroundService {
-    /// Whether the service's file exists. Runs no command.
+    /// Whether the service's file exists and runs this home's daemon. Runs no command.
     fn is_installed(&self) -> bool;
 
-    /// Whether the service is installed, and whether the service manager has it loaded.
+    /// Whether the service is installed, for this home or another, and whether the service manager has
+    /// this home's loaded.
     fn status(&self) -> ServiceState;
 
     /// Writes the service's file and (re)starts the service, so the daemon runs the program now.
@@ -65,7 +68,7 @@ pub trait BackgroundService {
     /// Returns an error when the file can't be written or the service manager refuses it.
     fn install(&self, spec: &ServiceSpec) -> Result<(), PortError>;
 
-    /// Stops the service and removes its file.
+    /// Stops the service and removes its file, when it is this home's.
     ///
     /// # Errors
     ///
@@ -136,6 +139,55 @@ impl BackgroundService for Unsupported {
     }
 }
 
+/// Whose daemon an installed service runs, as its file says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Installation {
+    Absent,
+    ThisHome,
+    OtherHome,
+}
+
+impl Installation {
+    /// What the service's file at `path` says, with `recorded_home` finding the `HOTSWAP_HOME` it records
+    /// in its contents, compared with `moved_to`, this home's.
+    fn read(path: &Path, moved_to: Option<&Path>, recorded_home: impl FnOnce(&str) -> Option<String>) -> Self {
+        match files::read_optional(path) {
+            Ok(None) => Self::Absent,
+            Ok(Some(contents)) => {
+                if same_home(recorded_home(&String::from_utf8_lossy(&contents)).as_deref(), moved_to) {
+                    Self::ThisHome
+                } else {
+                    Self::OtherHome
+                }
+            }
+            // A file that can't be read can't be shown to be this home's, so it is left alone.
+            Err(_) => Self::OtherHome,
+        }
+    }
+
+    /// The service's state, asking the service manager whether it has it loaded only when it is this
+    /// home's.
+    fn state(self, loaded: impl FnOnce() -> bool) -> ServiceState {
+        match self {
+            Self::Absent => ServiceState::NotInstalled,
+            Self::ThisHome => ServiceState::Installed { loaded: loaded() },
+            Self::OtherHome => ServiceState::OtherHome,
+        }
+    }
+}
+
+/// Whether a service that records `recorded` as its `HOTSWAP_HOME`, or none, runs the daemon of the home
+/// moved to `moved_to`, or of the default home when neither is set. Paths compare by their components,
+/// so a trailing slash doesn't matter.
+fn same_home(recorded: Option<&str>, moved_to: Option<&Path>) -> bool {
+    match (recorded, moved_to) {
+        (None, None) => true,
+        // The service files hold text, so the home is compared as the text they would hold.
+        (Some(recorded), Some(moved_to)) => Path::new(recorded) == Path::new(&*moved_to.to_string_lossy()),
+        _ => false,
+    }
+}
+
 fn write_file(path: &Path, contents: &str) -> Result<(), PortError> {
     if let Some(folder) = path.parent() {
         files::create_private_dir(folder).map_err(io_error("create the service's folder"))?;
@@ -158,12 +210,25 @@ fn xml_escape(text: &str) -> String {
     escaped
 }
 
+/// Reverses `xml_escape`. `&amp;` goes last, so an escaped entity such as `&amp;lt;` stays `&lt;`.
+fn xml_unescape(text: &str) -> String {
+    [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&amp;", "&"),
+    ]
+    .into_iter()
+    .fold(text.to_owned(), |text, (entity, c)| text.replace(entity, c))
+}
+
 /// The environment and spec every backend's tests start from.
 #[cfg(test)]
 mod testing {
     use std::path::{Path, PathBuf};
 
-    use super::ServiceSpec;
+    use super::{Installation, ServiceSpec};
     use crate::env::{Env, Folders};
 
     pub(super) fn env(moved: bool, codex_home: &str) -> Env {
@@ -184,6 +249,23 @@ mod testing {
         Env {
             path: Some(path.into()),
             ..env
+        }
+    }
+
+    /// Which home installed the service, which home asks about it, and whose service it then is: each
+    /// pair of the default home and a moved one.
+    pub(super) const HOMES: [(bool, bool, Installation); 4] = [
+        (false, false, Installation::ThisHome),
+        (true, true, Installation::ThisHome),
+        (false, true, Installation::OtherHome),
+        (true, false, Installation::OtherHome),
+    ];
+
+    /// `env(moved, ..)` with its home folder at `home`, where the service's file goes.
+    pub(super) fn env_at(home: &Path, moved: bool) -> Env {
+        Env {
+            home: home.to_owned(),
+            ..env(moved, "/Users/u/.codex")
         }
     }
 
@@ -215,5 +297,42 @@ mod tests {
                 ("CODEX_HOME", OsString::from("/elsewhere/codex"))
             ]
         );
+    }
+
+    #[test]
+    fn a_service_is_this_homes_when_it_records_the_same_hotswap_home_or_neither_records_one() {
+        let moved = Path::new("/tmp/hs");
+        assert!(same_home(None, None));
+        assert!(same_home(Some("/tmp/hs"), Some(moved)));
+        assert!(same_home(Some("/tmp/hs/"), Some(moved)));
+        assert!(!same_home(Some("/tmp/hs"), None));
+        assert!(!same_home(None, Some(moved)));
+        assert!(!same_home(Some("/tmp/other"), Some(moved)));
+    }
+
+    #[test]
+    fn a_missing_file_is_no_service_and_only_this_homes_is_asked_whether_it_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("service");
+        assert_eq!(Installation::read(&file, None, |_| None), Installation::Absent);
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(Installation::read(&file, None, |_| None), Installation::ThisHome);
+        assert_eq!(
+            Installation::read(&file, Some(Path::new("/tmp/hs")), |_| None),
+            Installation::OtherHome
+        );
+        let unasked = || panic!("asked the service manager about another home's service");
+        assert_eq!(Installation::OtherHome.state(unasked), ServiceState::OtherHome);
+        assert_eq!(Installation::Absent.state(unasked), ServiceState::NotInstalled);
+        assert_eq!(
+            Installation::ThisHome.state(|| true),
+            ServiceState::Installed { loaded: true }
+        );
+    }
+
+    #[test]
+    fn escaped_xml_reads_back_as_the_text_it_escaped() {
+        let text = "/a & b/<c>/\"d\"/it's/&lt;";
+        assert_eq!(xml_unescape(&xml_escape(text)), text);
     }
 }

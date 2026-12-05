@@ -16,6 +16,17 @@ pub const USAGE_RETRY_DELAY: SignedDuration = SignedDuration::from_secs(2);
 /// The pauses between tries of a profile call that couldn't reach the service: three tries in all.
 pub const PROFILE_RETRY_DELAYS: [SignedDuration; 2] = [SignedDuration::from_millis(500), SignedDuration::from_secs(1)];
 
+/// The HTTP statuses hotswap tells apart, and the ones its fake services answer.
+pub mod status {
+    pub const OK: u16 = 200;
+    pub const BAD_REQUEST: u16 = 400;
+    pub const UNAUTHORIZED: u16 = 401;
+    pub const FORBIDDEN: u16 = 403;
+    pub const NOT_FOUND: u16 = 404;
+    pub const TOO_MANY_REQUESTS: u16 = 429;
+    pub const INTERNAL_SERVER_ERROR: u16 = 500;
+}
+
 /// How a call to a service failed. Adapters report it; the rules below say what it means.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CallError {
@@ -32,9 +43,9 @@ pub enum CallError {
 }
 
 impl CallError {
-    /// The service refused the token: a 401 or 403.
+    /// The service refused the token.
     pub fn is_rejection(&self) -> bool {
-        matches!(self, CallError::Status(401 | 403))
+        matches!(self, CallError::Status(status::UNAUTHORIZED | status::FORBIDDEN))
     }
 }
 
@@ -60,7 +71,10 @@ pub fn retries_usage(error: &CallError) -> bool {
 /// Whether a failed renewal means the login has expired. A rate limit, a server error, or a network
 /// failure is temporary and changes nothing.
 pub fn renewal_rejected(error: &CallError) -> bool {
-    matches!(error, CallError::Status(400 | 401 | 403))
+    matches!(
+        error,
+        CallError::Status(status::BAD_REQUEST | status::UNAUTHORIZED | status::FORBIDDEN)
+    )
 }
 
 /// Whether a failed profile call is worth another try: only when the service couldn't be reached. A
@@ -84,7 +98,7 @@ pub enum SpendFailure {
 pub fn spend_failure(error: &CallError) -> SpendFailure {
     match error {
         error if error.is_rejection() => SpendFailure::Rejected,
-        CallError::RateLimited { .. } | CallError::Status(429) => SpendFailure::RateLimited,
+        CallError::RateLimited { .. } | CallError::Status(status::TOO_MANY_REQUESTS) => SpendFailure::RateLimited,
         _ => SpendFailure::Unsure,
     }
 }

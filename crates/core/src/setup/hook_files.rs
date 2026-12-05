@@ -24,6 +24,31 @@ const CLAUDE_CODE_TIMEOUT_SECS: u64 = 6 * 60 * 60;
 /// The program name in hotswap's hook commands, on every OS.
 const PROGRAM_NAMES: [&str; 2] = ["hotswap", "hotswap.exe"];
 
+/// hotswap's command that the hooks run.
+const HOOK_COMMAND: &str = "hook";
+
+/// The key of the file's events, and of each group's list of hooks.
+const HOOKS_KEY: &str = "hooks";
+/// The key of a group's filter, which narrows the event it runs for.
+const MATCHER_KEY: &str = "matcher";
+/// A hook's keys: its type, its command, the arguments it runs without a shell, whether it may wake the
+/// session, and how long it may run.
+const TYPE_KEY: &str = "type";
+const COMMAND_KEY: &str = "command";
+const ARGS_KEY: &str = "args";
+const ASYNC_REWAKE_KEY: &str = "asyncRewake";
+const TIMEOUT_KEY: &str = "timeout";
+
+/// The type of a hook that runs a command, the only type hotswap writes.
+const COMMAND_TYPE: &str = "command";
+
+/// The events hotswap's hooks run for.
+const STOP_EVENT: &str = "Stop";
+const STOP_FAILURE_EVENT: &str = "StopFailure";
+
+/// The matcher that narrows a stop failure to a usage limit.
+const RATE_LIMIT_MATCHER: &str = "rate_limit";
+
 /// The OS whose apps run the hooks, which decides how a hook names hotswap's program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
@@ -71,14 +96,14 @@ struct HookSpec {
 
 const CLAUDE_CODE: [HookSpec; 2] = [
     HookSpec {
-        event: "StopFailure",
+        event: STOP_FAILURE_EVENT,
         kind: HookEvent::StopFailure,
-        matcher: Some("rate_limit"),
+        matcher: Some(RATE_LIMIT_MATCHER),
         async_rewake: true,
         timeout_secs: Some(CLAUDE_CODE_TIMEOUT_SECS),
     },
     HookSpec {
-        event: "Stop",
+        event: STOP_EVENT,
         kind: HookEvent::Stop,
         matcher: None,
         async_rewake: true,
@@ -88,7 +113,7 @@ const CLAUDE_CODE: [HookSpec; 2] = [
 
 /// Codex's hook client answers at once, so it needs neither a wake nor a long timeout.
 const CODEX: [HookSpec; 1] = [HookSpec {
-    event: "Stop",
+    event: STOP_EVENT,
     kind: HookEvent::Stop,
     matcher: None,
     async_rewake: false,
@@ -99,14 +124,14 @@ const CODEX: [HookSpec; 1] = [HookSpec {
 /// once, with neither a wake nor a long timeout.
 const REMOTE: [HookSpec; 2] = [
     HookSpec {
-        event: "StopFailure",
+        event: STOP_FAILURE_EVENT,
         kind: HookEvent::RemoteStopFailure,
-        matcher: Some("rate_limit"),
+        matcher: Some(RATE_LIMIT_MATCHER),
         async_rewake: false,
         timeout_secs: None,
     },
     HookSpec {
-        event: "Stop",
+        event: STOP_EVENT,
         kind: HookEvent::RemoteStop,
         matcher: None,
         async_rewake: false,
@@ -129,18 +154,22 @@ fn invocation(program: Program, app: App, spec: &HookSpec) -> Invocation {
     let shell = |command: String| Invocation { command, args: None };
     match (program.platform, app) {
         (Platform::Unix, _) => shell(format!(
-            "{} hook {app} {}",
+            "{} {HOOK_COMMAND} {app} {}",
             shell_quote(program.path),
             spec.kind.as_arg()
         )),
         (Platform::Windows, App::Codex) => shell(format!(
-            "& {} hook {app} {}",
+            "& {} {HOOK_COMMAND} {app} {}",
             powershell_quote(program.path),
             spec.kind.as_arg()
         )),
         (Platform::Windows, App::ClaudeCode | App::ClaudeDesktop) => Invocation {
             command: program.path.to_owned(),
-            args: Some(vec!["hook".to_owned(), app.to_string(), spec.kind.as_arg().to_owned()]),
+            args: Some(vec![
+                HOOK_COMMAND.to_owned(),
+                app.to_string(),
+                spec.kind.as_arg().to_owned(),
+            ]),
         },
     }
 }
@@ -148,11 +177,11 @@ fn invocation(program: Program, app: App, spec: &HookSpec) -> Invocation {
 /// Whether a hook is hotswap's: its program is named `hotswap` and its first argument is `hook`, whether
 /// it runs in a shell, however the program's path is quoted, or with `args`.
 fn is_hotswap(hook: &Value) -> bool {
-    let Some(command) = hook.get("command").and_then(Value::as_str) else {
+    let Some(command) = hook.get(COMMAND_KEY).and_then(Value::as_str) else {
         return false;
     };
-    match hook.get("args") {
-        Some(args) => is_hotswap_program(command) && args.get(0).and_then(Value::as_str) == Some("hook"),
+    match hook.get(ARGS_KEY) {
+        Some(args) => is_hotswap_program(command) && args.get(0).and_then(Value::as_str) == Some(HOOK_COMMAND),
         None => is_hotswap_command(command),
     }
 }
@@ -169,7 +198,7 @@ fn is_hotswap_command(command: &str) -> bool {
         },
         _ => (program, rest),
     };
-    is_hotswap_program(&program) && rest.split_whitespace().next() == Some("hook")
+    is_hotswap_program(&program) && rest.split_whitespace().next() == Some(HOOK_COMMAND)
 }
 
 fn is_hotswap_program(path: &str) -> bool {
@@ -294,10 +323,10 @@ fn install_specs(
         return Ok(false);
     }
     let hooks = root
-        .entry("hooks")
+        .entry(HOOKS_KEY)
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
-        .ok_or_else(|| ShapeError(String::from("hooks")))?;
+        .ok_or_else(|| ShapeError(String::from(HOOKS_KEY)))?;
     let replaced: Vec<&str> = check
         .events
         .iter()
@@ -329,14 +358,14 @@ pub fn remove(root: &mut Map<String, Value>) -> Result<bool, ShapeError> {
     for (event, groups) in hooks {
         entries(groups, event)?;
     }
-    let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
+    let Some(hooks) = root.get_mut(HOOKS_KEY).and_then(Value::as_object_mut) else {
         return Ok(false);
     };
     if !strip(hooks, |_| true) {
         return Ok(false);
     }
     if hooks.is_empty() {
-        root.retain(|key, _| key != "hooks");
+        root.retain(|key, _| key != HOOKS_KEY);
     }
     Ok(true)
 }
@@ -353,14 +382,14 @@ pub fn codex_approved<'a>(approvals: impl IntoIterator<Item = &'a str>, hooks_fi
         key.strip_prefix(hooks_file)
             .and_then(|rest| rest.strip_prefix(':'))
             .and_then(|rest| rest.split(':').next())
-            .is_some_and(|event| event.eq_ignore_ascii_case("stop"))
+            .is_some_and(|event| event.eq_ignore_ascii_case(STOP_EVENT))
     })
 }
 
 /// The `hooks` object, or `None` when the file has none.
 fn hooks(root: &Map<String, Value>) -> Result<Option<&Map<String, Value>>, ShapeError> {
-    root.get("hooks")
-        .map(|hooks| hooks.as_object().ok_or_else(|| ShapeError(String::from("hooks"))))
+    root.get(HOOKS_KEY)
+        .map(|hooks| hooks.as_object().ok_or_else(|| ShapeError(String::from(HOOKS_KEY))))
         .transpose()
 }
 
@@ -374,7 +403,7 @@ fn entries<'a>(groups: &'a Value, event: &str) -> Result<Vec<Entry<'a>>, ShapeEr
     let mut found = Vec::new();
     for (g, group) in groups.iter().enumerate() {
         let group = group.as_object().ok_or_else(|| shape(format!("[{g}]")))?;
-        let Some(list) = group.get("hooks") else {
+        let Some(list) = group.get(HOOKS_KEY) else {
             continue;
         };
         let list = list.as_array().ok_or_else(|| shape(format!("[{g}].hooks")))?;
@@ -400,13 +429,13 @@ fn event_state(hooks: &Map<String, Value>, spec: &HookSpec, wanted: &Invocation)
 }
 
 fn is_current(group: &Map<String, Value>, hook: &Value, spec: &HookSpec, wanted: &Invocation) -> bool {
-    let matcher = group.get("matcher").and_then(Value::as_str).filter(|m| !m.is_empty());
-    hook["type"] == "command"
-        && hook["command"] == wanted.command.as_str()
-        && hook.get("args") == wanted.args.as_deref().map(Value::from).as_ref()
+    let matcher = group.get(MATCHER_KEY).and_then(Value::as_str).filter(|m| !m.is_empty());
+    hook[TYPE_KEY] == COMMAND_TYPE
+        && hook[COMMAND_KEY] == wanted.command.as_str()
+        && hook.get(ARGS_KEY) == wanted.args.as_deref().map(Value::from).as_ref()
         && matcher == spec.matcher
-        && hook.get("asyncRewake").and_then(Value::as_bool).unwrap_or(false) == spec.async_rewake
-        && hook.get("timeout").and_then(Value::as_u64) == spec.timeout_secs
+        && hook.get(ASYNC_REWAKE_KEY).and_then(Value::as_bool).unwrap_or(false) == spec.async_rewake
+        && hook.get(TIMEOUT_KEY).and_then(Value::as_u64) == spec.timeout_secs
 }
 
 /// Removes hotswap's entries from the events `chosen` picks, dropping the groups and events that leaves
@@ -419,7 +448,7 @@ fn strip(hooks: &mut Map<String, Value>, chosen: impl Fn(&str) -> bool) -> bool 
         };
         let mut removed = false;
         groups.retain_mut(|group| {
-            let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+            let Some(list) = group.get_mut(HOOKS_KEY).and_then(Value::as_array_mut) else {
                 return true;
             };
             let before = list.len();
@@ -438,22 +467,22 @@ fn strip(hooks: &mut Map<String, Value>, chosen: impl Fn(&str) -> bool) -> bool 
 
 fn group(spec: &HookSpec, invocation: Invocation) -> Value {
     let mut hook = Map::new();
-    hook.insert("type".into(), "command".into());
-    hook.insert("command".into(), invocation.command.into());
+    hook.insert(TYPE_KEY.into(), COMMAND_TYPE.into());
+    hook.insert(COMMAND_KEY.into(), invocation.command.into());
     if let Some(args) = invocation.args {
-        hook.insert("args".into(), args.into());
+        hook.insert(ARGS_KEY.into(), args.into());
     }
     if spec.async_rewake {
-        hook.insert("asyncRewake".into(), true.into());
+        hook.insert(ASYNC_REWAKE_KEY.into(), true.into());
     }
     if let Some(timeout) = spec.timeout_secs {
-        hook.insert("timeout".into(), timeout.into());
+        hook.insert(TIMEOUT_KEY.into(), timeout.into());
     }
     let mut group = Map::new();
     if let Some(matcher) = spec.matcher {
-        group.insert("matcher".into(), matcher.into());
+        group.insert(MATCHER_KEY.into(), matcher.into());
     }
-    group.insert("hooks".into(), Value::Array(vec![Value::Object(hook)]));
+    group.insert(HOOKS_KEY.into(), Value::Array(vec![Value::Object(hook)]));
     Value::Object(group)
 }
 

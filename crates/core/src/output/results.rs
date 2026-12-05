@@ -73,10 +73,17 @@ pub fn text(outcome: &Outcome) -> Text {
             account,
             new_account,
             warnings,
-        } => Text::warned(
-            messages::signed_in(app_name(*app), &account.name, *new_account),
-            warnings,
-        ),
+            out,
+        } => {
+            let mut text = Text::warned(
+                messages::signed_in(app_name(*app), &account.name, *new_account),
+                warnings,
+            );
+            if let Some(out) = out {
+                text.lines.push(out.message.clone());
+            }
+            text
+        }
         Outcome::SignInUnconfirmed { app } => Text::line(messages::sign_in_unconfirmed(app_name(*app))),
         // The remote commands print their results in their own view, which knows the command's shell.
         Outcome::RemoteStatus { .. }
@@ -149,6 +156,7 @@ pub fn auto_swap_status(auto_swap: &AutoSwapSettings) -> Vec<String> {
 mod tests {
     use hotswap_protocol::accounts::{AccountId, WarningCode};
     use hotswap_protocol::settings::AppAutoSwap;
+    use hotswap_protocol::sign_in::{AfterSignedInOut, SignedInOut};
 
     use super::*;
     use crate::testing::api::{account, usage};
@@ -271,10 +279,33 @@ mod tests {
                 app: api::App::Codex,
                 account: account("a", usage(1.0, 1.0)),
                 new_account: true,
-                warnings: vec![]
+                warnings: vec![],
+                out: None,
             })
             .lines,
             ["codex: saved a"]
+        );
+    }
+
+    #[test]
+    fn a_sign_in_to_an_out_account_says_what_hotswap_did_after_saving_it() {
+        let outcome = Outcome::SignedIn {
+            app: api::App::ClaudeCode,
+            account: account("syed3", usage(100.0, 1.0)),
+            new_account: true,
+            warnings: vec![],
+            out: Some(SignedInOut {
+                back_at: None,
+                then: AfterSignedInOut::Switched { to: id("work") },
+                message: "claude-code: syed3 is out until 3:40 PM, so hotswap switched to work".into(),
+            }),
+        };
+        assert_eq!(
+            text(&outcome).lines,
+            [
+                "claude-code: saved syed3",
+                "claude-code: syed3 is out until 3:40 PM, so hotswap switched to work"
+            ]
         );
     }
 
