@@ -2,7 +2,6 @@
 //! thread, and the command a person signs in with.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -12,6 +11,7 @@ use sysinfo::{ProcessRefreshKind, UpdateKind};
 
 use crate::apps::AppProgram;
 use crate::apps::bundle::Bundle;
+use crate::command::find_program;
 use crate::io_error;
 use crate::system::processes;
 
@@ -105,21 +105,7 @@ impl Cli {
     /// The first candidate that is there, with a bare name found on `PATH`. When none is, the bare name,
     /// for whoever runs it to find on a `PATH` of its own.
     fn program(&self) -> PathBuf {
-        self.candidates
-            .iter()
-            .find_map(|candidate| self.locate(candidate))
-            .unwrap_or_else(|| PathBuf::from(CODEX_PROGRAM))
-    }
-
-    /// Where the candidate is: itself when it is a path, or the first match on `PATH` for a bare name.
-    fn locate(&self, candidate: &Path) -> Option<PathBuf> {
-        let bare = !candidate.is_absolute() && candidate.components().count() == 1;
-        if !bare {
-            return is_program(candidate).then(|| candidate.to_owned());
-        }
-        std::env::split_paths(self.path.as_ref()?)
-            .map(|folder| folder.join(candidate).with_extension(std::env::consts::EXE_EXTENSION))
-            .find(|path| is_program(path))
+        find_program(&self.candidates, self.path.as_deref()).unwrap_or_else(|| PathBuf::from(CODEX_PROGRAM))
     }
 
     /// Runs `codex <args>` with the first candidate that starts, for the same `CODEX_HOME` hotswap
@@ -154,22 +140,6 @@ impl Cli {
         }
         Err(PortError::new("couldn't find a working codex command"))
     }
-}
-
-/// Whether a program is there that can be run.
-fn is_program(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && may_run(&metadata))
-}
-
-#[cfg(unix)]
-fn may_run(metadata: &fs::Metadata) -> bool {
-    std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & crate::files::mode::EXECUTE_BITS != 0
-}
-
-/// Windows runs any file it can open as a program.
-#[cfg(not(unix))]
-fn may_run(_metadata: &fs::Metadata) -> bool {
-    true
 }
 
 /// Whether Codex's background daemon runs.

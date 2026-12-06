@@ -5,8 +5,6 @@ use std::path::Path;
 
 use hotswap_adapters::service::{BackgroundService, ServiceSpec};
 use hotswap_adapters::{Env, PasswordStore, read_app_json, write_app_json};
-use hotswap_core::model::App;
-use hotswap_core::output::doctor::Version;
 use hotswap_core::output::install::{self as text, DaemonStop, Installed, Uninstalled};
 use hotswap_core::setup::hook_files::{self, Platform, Program, ShapeError};
 use hotswap_engine::ports::PortError;
@@ -19,7 +17,7 @@ use thiserror::Error;
 use crate::cli::InstallOptions;
 use crate::client::{Client, ClientError};
 use crate::local::{
-    self, InstallPathError, codex_hook_approved, hook_files, on_path, program, remote_hook_file, version,
+    self, InstallPathError, codex_hook_approved, commands_not_found, hook_files, on_path, program, remote_hook_file,
 };
 
 #[derive(Debug, Error)]
@@ -105,10 +103,7 @@ pub fn install(
     // The daemon already read the settings, so one that doesn't load now leaves the default paths.
     let paths = local::settings(env).map(|settings| settings.paths).unwrap_or_default();
     // The hooks are written whether or not an app is installed, so they work once it is.
-    let commands_not_found = App::ALL
-        .into_iter()
-        .filter(|&app| app.needs_its_command() && version(app, &paths) == Version::NotFound)
-        .collect();
+    let commands_not_found = commands_not_found(env, &paths);
     Ok(text::installed(&Installed {
         hook_files: files.iter().map(|file| env.tilde(&file.path)).collect(),
         service: !options.no_service,

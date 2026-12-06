@@ -1,11 +1,10 @@
 //! What a command reads from the machine it runs on, outside the daemon: `settings.json` for what is set
 //! up before the engine runs, the variables set where the command runs, `PATH`, and where the hooks go.
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use hotswap_adapters::{Env, FileStore, codex_commands, codex_config};
+use hotswap_adapters::{Env, FileStore, codex_config};
 use hotswap_core::model::App;
 use hotswap_core::output::doctor::Version;
 use hotswap_core::paths::{CLAUDE_SETTINGS_FILE, SETTINGS_FILE};
@@ -104,36 +103,44 @@ pub fn codex_hook_approved(env: &Env) -> bool {
         .is_ok_and(|config| hook_files::codex_approved(config.hook_states.iter().map(String::as_str), file))
 }
 
-/// The first line `--version` prints, from the first of the app's commands that runs. Whether one is found
-/// at all tells whether the app is installed where this command runs it.
-pub fn version(app: App, paths: &Paths) -> Version {
+/// Where the app's command is, on this process's `PATH` and where the settings say: whether the app is
+/// installed where this command runs it. Everything that shows whether an app is installed asks this.
+fn find_command(env: &Env, app: App, paths: &Paths) -> Option<PathBuf> {
+    hotswap_adapters::find_command(app, paths, env.path.as_deref())
+}
+
+/// The apps with a command that isn't found. Which of them that makes absent is `core`'s to say.
+pub fn commands_not_found(env: &Env, paths: &Paths) -> Vec<App> {
+    App::ALL
+        .into_iter()
+        .filter(|&app| app.command().is_some() && find_command(env, app, paths).is_none())
+        .collect()
+}
+
+/// The first line the app's command prints for `--version`.
+pub fn version(env: &Env, app: App, paths: &Paths) -> Version {
     let Some(name) = app.command() else {
         return Version::NoCommand;
     };
-    let commands = match app {
-        App::Codex => codex_commands(paths),
-        App::ClaudeCode | App::ClaudeDesktop => vec![PathBuf::from(name)],
+    let Some(command) = find_command(env, app, paths) else {
+        return Version::NotFound;
     };
-    for command in commands {
-        let output = Command::new(&command)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        match output {
-            Ok(output) if output.status.success() => {
-                let text = String::from_utf8_lossy(&output.stdout);
-                let line = text
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-                    .unwrap_or(name);
-                return Version::Known(line.to_owned());
-            }
-            Ok(output) => return Version::Unknown(format!("{name} --version failed ({})", output.status)),
-            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {}
-            Err(error) => return Version::Unknown(format!("couldn't run {name} --version: {error}")),
+    let output = Command::new(&command)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let line = text
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or(name);
+            Version::Known(line.to_owned())
         }
+        Ok(output) => Version::Unknown(format!("{name} --version failed ({})", output.status)),
+        Err(error) => Version::Unknown(format!("couldn't run {name} --version: {error}")),
     }
-    Version::NotFound
 }

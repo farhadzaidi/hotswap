@@ -66,7 +66,7 @@ pub fn run(env: &Env, client: &Client, service: &impl BackgroundService, environ
     for app in App::ALL {
         let facts = AppFacts {
             app,
-            version: version(app, &paths),
+            version: version(env, app, &paths),
             hooks: hook_facts(env, app),
             accounts: apps.remove(&app),
         };

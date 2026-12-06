@@ -15,6 +15,7 @@ mod services;
 mod storage;
 mod system;
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use hotswap_core::model::App;
@@ -201,6 +202,17 @@ impl Ports for RealPorts {
 /// `PATH`, and the one inside the Codex app.
 pub fn codex_commands(paths: &Paths) -> Vec<PathBuf> {
     apps::codex::commands::candidates(paths.codex.as_deref(), codex_app(paths).as_deref())
+}
+
+/// Where the app's command is, for the paths in the settings and this `PATH`: the first of its commands
+/// that is there to run, found as the daemon finds the command it signs in with. `None` for an app with no
+/// command, or when none is there.
+pub fn find_command(app: App, paths: &Paths, path: Option<&OsStr>) -> Option<PathBuf> {
+    let candidates = match app {
+        App::Codex => codex_commands(paths),
+        App::ClaudeCode | App::ClaudeDesktop => app.command().map(PathBuf::from).into_iter().collect(),
+    };
+    command::find_program(&candidates, path)
 }
 
 /// Where the settings say the Claude desktop app is, or `None` on an OS the app isn't made for.
