@@ -241,10 +241,11 @@ fn commands_for_codex_in_the_keyring_or_a_missing_desktop_app_are_refused() {
         "cli_auth_credentials_store = \"keyring\"\n",
     )
     .unwrap();
-    let codex = "codex: CODEX_HOME stores logins in the keyring";
+    let codex = "codex: CODEX_HOME stores logins in the keyring. hotswap won't manage it until that's fixed.";
+    // The desktop app isn't there, which has nothing to fix, so it is refused as every command calls it.
     let desktop = format!("claude-desktop: not installed at {}", machine.desktop_app().display());
 
-    for (args, problem) in [
+    for (args, refusal) in [
         ("codex use work", codex),
         ("codex login", codex),
         ("claude-desktop next", desktop.as_str()),
@@ -252,11 +253,7 @@ fn commands_for_codex_in_the_keyring_or_a_missing_desktop_app_are_refused() {
     ] {
         let run = machine.run(args);
         assert_eq!(run.code, Some(1), "{args}: {run:?}");
-        assert_eq!(
-            run.stderr,
-            format!("hotswap: {problem}. hotswap won't manage it until that's fixed.\n"),
-            "{args}"
-        );
+        assert_eq!(run.stderr, format!("hotswap: {refusal}\n"), "{args}");
     }
     assert!(!machine.hotswap_home().join("sign-in").exists());
 }

@@ -11,7 +11,7 @@ use crate::model::{self, App};
 use crate::output::checklist::{self, Mark};
 use crate::output::remote::ShellHook;
 use crate::output::style::Style;
-use crate::output::{Absence, absence, messages, remote};
+use crate::output::{absence, messages, no_command, remote};
 use crate::settings::DebugSettings;
 use crate::setup::ServiceState;
 use crate::setup::hook_files::HookCheck;
@@ -247,15 +247,9 @@ pub fn app_section(facts: &AppFacts, now: Timestamp, tz: &TimeZone) -> Section {
         .and_then(|report| report.entry.setup_problem.as_ref());
     // An app that isn't here is no fault, and its hooks and logins don't matter until it is.
     if let Some(absence) = absence(app, problem, facts.version != Version::NotFound) {
-        let line = match absence {
-            Absence::Setup(problem) => problem.message.clone(),
-            Absence::NoCommand(command) => {
-                format!("{}; install it to use {app} with hotswap", command_not_found(command))
-            }
-        };
         return Section {
             title: app.to_string(),
-            checks: vec![warn(line)],
+            checks: vec![warn(absence.line(app))],
         };
     }
     let mut checks = Vec::new();
@@ -265,7 +259,12 @@ pub fn app_section(facts: &AppFacts, now: Timestamp, tz: &TimeZone) -> Section {
     }
     match &facts.version {
         Version::Known(version) => checks.push(pass(version.clone())),
-        Version::NotFound => checks.extend(app.command().map(|command| warn(command_not_found(command)))),
+        // An app that runs without its command, as Claude Code does from its IDE extensions, isn't absent
+        // without it, but signing in runs it.
+        Version::NotFound => checks.extend(
+            app.command()
+                .map(|command| warn(format!("{}; hotswap {app} login needs it", no_command(command)))),
+        ),
         Version::Unknown(error) => checks.push(warn(error.clone())),
         Version::NoCommand => {}
     }
@@ -282,10 +281,6 @@ pub fn app_section(facts: &AppFacts, now: Timestamp, tz: &TimeZone) -> Section {
         title: app.to_string(),
         checks,
     }
-}
-
-fn command_not_found(command: &str) -> String {
-    format!("couldn't find the {command} command")
 }
 
 fn setup_check(problem: Option<&SetupProblem>) -> Check {
@@ -718,7 +713,10 @@ mod tests {
         let section = app_section(&desktop, now(), &TimeZone::UTC);
         assert_eq!(
             lines(&section),
-            ["claude-desktop", "  ! not installed at /Applications/Claude.app"]
+            [
+                "claude-desktop",
+                "  ! claude-desktop: not installed at /Applications/Claude.app"
+            ]
         );
         assert!(passed(&[section]));
     }
@@ -787,7 +785,10 @@ mod tests {
             message: String::from("not available on this OS"),
         });
         let section = app_section(&app_facts(App::ClaudeDesktop, report), now(), &TimeZone::UTC);
-        assert_eq!(lines(&section), ["claude-desktop", "  ! not available on this OS"]);
+        assert_eq!(
+            lines(&section),
+            ["claude-desktop", "  ! claude-desktop: not available on this OS"]
+        );
         assert!(passed(&[section]));
     }
 
@@ -796,7 +797,7 @@ mod tests {
         let mut facts = codex_unapproved(Version::NotFound);
         let expected = [
             "codex",
-            "  ! couldn't find the codex command; install it to use codex with hotswap",
+            "  ! codex isn't installed: there's no codex command on your PATH; install it to use codex with hotswap",
         ];
         let section = app_section(&facts, now(), &TimeZone::UTC);
         assert_eq!(lines(&section), expected);
@@ -842,7 +843,7 @@ mod tests {
             [
                 "claude-code",
                 "  ✓ no setup problem",
-                "  ! couldn't find the claude command",
+                "  ! there's no claude command on your PATH; hotswap claude-code login needs it",
                 "  ✓ active account: work",
                 "  ✓ 2 saved logins",
             ]

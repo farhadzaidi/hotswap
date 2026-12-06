@@ -8,7 +8,8 @@ use std::path::Path;
 use std::process::{Command, ExitStatus};
 
 use hotswap_adapters::interrupt;
-use hotswap_protocol::accounts::App;
+use hotswap_core::model::App;
+use hotswap_core::output::command_not_installed;
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::{Environment, Request};
 use hotswap_protocol::sign_in::{RunCommand, SignInStep};
@@ -22,8 +23,9 @@ pub enum SignInError {
     Client(#[from] ClientError),
     #[error("the daemon asked for a sign-in step this hotswap doesn't know; restart it with hotswap install")]
     UnknownStep,
-    #[error("couldn't find the {0} command")]
-    NotFound(String),
+    /// The app's command isn't there to run, so the app isn't installed here; the app's absence line.
+    #[error("{0}")]
+    NotInstalled(String),
     #[error("couldn't run {program}: {source}")]
     Run {
         program: String,
@@ -42,7 +44,7 @@ pub enum SignInError {
 /// Returns an error when the daemon can't be reached or refuses, or the app's sign-in fails.
 pub fn run(client: &Client, app: App, environment: Environment) -> Result<Reply, SignInError> {
     let started = client.call(&Request::SignInBegin {
-        app,
+        app: app.into(),
         environment: Some(environment),
     })?;
     let Outcome::SignInStarted { sign_in, step, .. } = &started.outcome else {
@@ -50,7 +52,7 @@ pub fn run(client: &Client, app: App, environment: Environment) -> Result<Reply,
     };
     let sign_in = sign_in.clone();
     let outcome = match step {
-        SignInStep::Run(command) => run_interactive(command),
+        SignInStep::Run(command) => run_interactive(app, command),
         // The desktop app signs in in the app, and the result says how to save the account after.
         SignInStep::InApp => return Ok(started),
         SignInStep::Other => Err(SignInError::UnknownStep),
@@ -66,7 +68,10 @@ pub fn run(client: &Client, app: App, environment: Environment) -> Result<Reply,
 
 /// Runs the command in this terminal and waits for it to succeed. Ctrl-C ends the command, and this
 /// process lives on to cancel the sign-in.
-fn run_interactive(command: &RunCommand) -> Result<(), SignInError> {
+///
+/// The daemon names the command, found on its own `PATH`, and this process runs it on the person's.
+/// Running it is what tells whether it is there, so no lookup beforehand can disagree with it.
+fn run_interactive(app: App, command: &RunCommand) -> Result<(), SignInError> {
     let program = program_name(Path::new(&command.program));
     let status = interrupt::outlast(|| {
         Command::new(&command.program)
@@ -77,7 +82,10 @@ fn run_interactive(command: &RunCommand) -> Result<(), SignInError> {
     match status {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(SignInError::Failed { program, status }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(SignInError::NotFound(program)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match command_not_installed(app) {
+            Some(line) => Err(SignInError::NotInstalled(line)),
+            None => Err(SignInError::Run { program, source: error }),
+        },
         Err(source) => Err(SignInError::Run { program, source }),
     }
 }

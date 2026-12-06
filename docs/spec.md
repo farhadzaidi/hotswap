@@ -98,7 +98,8 @@ code or test names.
   passes the names of the variables that are set where it runs (`API-30`). A setup that can't be read
   counts as a problem too.
   - `use`, `next`, `reserve`, `rename`, `remove`, `reset`, and `login` refuse with one line:
-    `<app>: <problem>. hotswap won't manage it until that's fixed.`
+    `<app>: <problem>. hotswap won't manage it until that's fixed.` A problem that makes the app absent
+    has nothing to fix, so they refuse with its absence line instead (`INST-06`).
   - `list` and `doctor` show the problem (`LIST-08`, `INST-05`).
   - A hook judges its session's own environment instead (`LIMIT-05`).
 
@@ -527,7 +528,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **SIGNIN-04** The interactive sign-in runs in the client's own process, because it needs your
   terminal and browser, or a host's window. The daemon saves the outgoing login before it, and reads
   and saves the new login after it, so no login crosses the API (`API-21`). The CLI and hosts use the
-  same steps (`API-59`–`API-65`).
+  same steps (`API-59`–`API-65`). When the program isn't there to run, `login` cancels the sign-in and
+  fails with the app's absence line (`INST-06`), such as `codex isn't installed: …`. That holds for
+  `claude` too, which `claude-code login` runs although Claude Code isn't absent without it.
 - **SIGNIN-05** A sign-in can land on an account that is already out, and the app's next turn would
   then fail at its limit. So when a `claude-code` or `codex` sign-in finishes, hotswap reads the new
   account's usage at once, which may reuse a recent reading (`USAGE-04`, `USAGE-05`). It reads the other
@@ -1318,8 +1321,9 @@ server, the hub, with its own background service and health record. The orchestr
   login, hotswap reads it live. When a login expires within 7 days, the row's second line shows a
   yellow `! expires <date>` in the status column. The date itself is in `list --json` (`LIST-14`).
 - **LIST-08** Notes appear above an app's accounts, indented like the rows and followed by a blank
-  line. An app with a setup problem shows only that problem, judged with the command's environment
-  (`API-30`), as `doctor` does:
+  line. An absent app (`INST-06`) shows only its absence line, as `! <line>` without the short app
+  name, since the line names the app. Otherwise an app with a setup problem shows only that problem,
+  judged with the command's environment (`API-30`), as `doctor` does:
   - its setup problem;
   - `! not logged in`;
   - `! chat is signed out` (`DESK-03`);
@@ -1340,7 +1344,9 @@ server, the hub, with its own background service and health record. The orchestr
   no file watcher (`LOGIN-03`), so this is how its sign-ins get saved. `use` and `next` do the same
   before they switch.
 - **LIST-12** The list is drawn from the API's snapshot of accounts and usage (`API-24`), and only from
-  it. Each rule above is a way of showing the snapshot's values; none reads anything else.
+  it, but for one fact: whether an app's command is installed (`INST-06`), which depends on the `PATH`
+  the command runs with, not the daemon's, so the command finds it out itself. `list --json` is the
+  snapshot alone. Each rule above is a way of showing the snapshot's values; none reads anything else.
 - **LIST-13** The resets line, under the email, shows an account's banked resets by kind, dimmed:
   `↻ 1 full · 3 Fable · next expires Dec 10`.
   - Each kind (`RESET-07`) shows its count and its name: `full`, `5-hour`, `weekly`, or `Fable`.
@@ -1957,11 +1963,11 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
       warns;
     - the last log line;
     - whether debug logging or any debug override is on.
-  - **One section per app.** An absent app's section is one warning that says why: the setup problem
-    (`not available on this OS`, `not installed at <path>`), or `couldn't find the codex command;
-    install it to use codex with hotswap`. Otherwise:
+  - **One section per app.** An absent app's section is one warning: its absence line (`INST-06`).
+    Otherwise:
     - its setup problem;
-    - the app's version (`claude --version`, `codex --version`). A missing `claude` command warns;
+    - the app's version (`claude --version`, `codex --version`). A missing `claude` command warns:
+      `there's no claude command on your PATH; hotswap claude-code login needs it`;
     - whether the hooks are present and current. A hook is current when it has the same command,
       matcher, `asyncRewake`, and timeout as `install` writes. Missing or outdated events are named.
       `disableAllHooks` in Claude Code's settings fails;
@@ -1995,8 +2001,17 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     `doctor` finds it for its version (the configured command, `PATH`, then the Codex app's own). Claude
     Code is never absent for want of `claude`, since its IDE extensions run without it.
 
-  `doctor` and `install` judge absence the same way and say no more about an absent app than that
-  (`INST-01`, `INST-05`).
+  Every command that shows an app's state judges absence this one way and says it in one line, which
+  names the app, says why, and, where something can be done, what:
+  - this OS lacks the app, or it isn't where the settings say: `<app>: <problem>`, such as
+    `claude-desktop: not available on this OS` or `claude-desktop: not installed at <path>`;
+  - its command isn't found: `<app> isn't installed: there's no <command> command on your PATH;
+    install it to use <app> with hotswap`, such as `codex isn't installed: there's no codex command on
+    your PATH; install it to use codex with hotswap`.
+
+  An absent app is never shown as `not logged in`, which would read as a sign-in to make. `list`, `doctor`,
+  `install`, `login`, and the refusals of `APP-02` say no more about an absent app than its line
+  (`LIST-08`, `INST-05`, `INST-01`, `SIGNIN-04`).
 
 ## Secrets and privacy (`SEC`)
 

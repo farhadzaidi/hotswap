@@ -89,7 +89,7 @@ fn send(request: &Request, view: &View) -> Result<(), Error> {
 fn sign_in(app: hotswap_core::model::App, environment: Environment) -> Result<(), Error> {
     let env = hotswap_adapters::Env::from_process()?;
     let client = client::Client::new(&env);
-    let reply = sign_in::run(&client, app.into(), environment)?;
+    let reply = sign_in::run(&client, app, environment)?;
     Ok(output::show(&reply, &View::Result, &env)?)
 }
 

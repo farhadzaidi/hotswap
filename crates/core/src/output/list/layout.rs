@@ -8,7 +8,7 @@ use super::bars::{label, short_usage, status_color};
 use super::rows::{Reading, Row, Section, SectionKind, mark, short_label};
 use super::{Cell, Color, Context, EMAIL_CHARS, INDENT, NAME_GAP, STATUS_GAP, STATUS_WIDTH, Style};
 use crate::login::EXPIRY_WARNING;
-use crate::output::reserve_mark;
+use crate::output::{absence, reserve_mark};
 use crate::time::{format_date, shift};
 
 /// The line of a row the resets line may share with the Fable bar: the third, under the name and the email.
@@ -102,8 +102,9 @@ impl RowLines {
 }
 
 impl Context<'_> {
-    /// The notes above a section's rows, app by app. An app with a setup problem shows only that: the
-    /// other notes would only follow from it, such as "not logged in" for an app that isn't installed.
+    /// The notes above a section's rows, app by app. An absent app, or one with a setup problem, shows only
+    /// that: the other notes would only follow from it, such as "not logged in" for an app that isn't
+    /// installed.
     pub(super) fn notes(&self, section: &Section<'_>) -> Vec<String> {
         let shared = section.entries.len() > 1;
         let mut lines = Vec::new();
@@ -115,6 +116,16 @@ impl Context<'_> {
             };
             let warning = |text: &str| self.cell().paint(&format!("! {scope}{text}"), Color::Yellow).text;
             let quiet = |text: &str| self.cell().paint(&format!("{scope}{text}"), Color::Dim).text;
+            let command_found = !self.commands_not_found.contains(&app);
+            // The line names the app itself, so it needs no scope.
+            if let Some(absence) = absence(app, entry.setup_problem.as_ref(), command_found) {
+                lines.push(
+                    self.cell()
+                        .paint(&format!("! {}", absence.line(app)), Color::Yellow)
+                        .text,
+                );
+                continue;
+            }
             if let Some(problem) = &entry.setup_problem {
                 lines.push(warning(&problem.message));
                 continue;

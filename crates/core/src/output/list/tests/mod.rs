@@ -9,6 +9,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use super::{Style, render, render_resets};
+use crate::model::App;
 use crate::testing::api::{account, entry, known, time, usage};
 use crate::testing::{in_minutes, now};
 
@@ -137,7 +138,7 @@ fn snapshot(apps: Vec<AppEntry>) -> Accounts {
 }
 
 fn lines(apps: Vec<AppEntry>) -> Vec<String> {
-    render(&snapshot(apps), Style::Plain, &TimeZone::UTC)
+    render(&snapshot(apps), &[], Style::Plain, &TimeZone::UTC)
 }
 
 /// The resets line of the only account listed.
@@ -607,7 +608,7 @@ fn a_kind_with_no_usable_reset_is_fainter_than_the_rest() {
         None,
     );
     let accounts = snapshot(vec![codex(vec![account("w", with_resets(weekly(10.0), resets))])]);
-    let colored = render(&accounts, Style::Color, &TimeZone::UTC);
+    let colored = render(&accounts, &[], Style::Color, &TimeZone::UTC);
     assert!(colored[4].contains("\x1b[38;5;245m1 full\x1b[0m"), "{colored:?}");
     assert!(
         colored[4].contains("\x1b[38;5;240m3 Fable (cooldown)\x1b[0m"),
@@ -712,7 +713,7 @@ fn a_setup_problem_replaces_the_apps_other_notes() {
             "CLAUDE   ● code  ○ desktop",
             "",
             "  ! code: not logged in",
-            "  ! desktop: not available on this OS",
+            "  ! claude-desktop: not available on this OS",
             "",
             "    work (code)                    usage unknown",
             "",
@@ -721,6 +722,41 @@ fn a_setup_problem_replaces_the_apps_other_notes() {
             "  ! config.toml isn't valid TOML",
             "",
         ]
+    );
+}
+
+#[test]
+fn codex_without_its_command_says_it_isnt_installed_instead_of_not_logged_in() {
+    let codex = AppEntry {
+        active: ActiveAccount::None,
+        // A setup problem that can be fixed is moot while the app isn't there.
+        setup_problem: Some(problem(
+            SetupProblemCode::Keyring,
+            "CODEX_HOME stores logins in the keyring",
+        )),
+        ..codex(vec![])
+    };
+    assert_eq!(
+        render(&snapshot(vec![codex]), &[App::Codex], Style::Plain, &TimeZone::UTC),
+        [
+            "",
+            "CODEX",
+            "",
+            "  ! codex isn't installed: there's no codex command on your PATH; install it to use codex with hotswap",
+            "",
+        ]
+    );
+}
+
+#[test]
+fn claude_code_without_the_claude_command_keeps_its_notes_since_its_ide_extensions_run_without_it() {
+    let code = AppEntry {
+        active: ActiveAccount::None,
+        ..entry(api::App::ClaudeCode, vec![])
+    };
+    assert_eq!(
+        render(&snapshot(vec![code]), &[App::ClaudeCode], Style::Plain, &TimeZone::UTC),
+        ["", "CLAUDE CODE", "", "  ! not logged in", "  no saved accounts", ""]
     );
 }
 
@@ -747,8 +783,8 @@ fn colors_use_the_fixed_palette_and_keep_columns_aligned() {
         account("work", usage(85.0, 10.0)),
         account("home", usage(10.0, 10.0)),
     ])]);
-    let colored = render(&accounts, Style::Color, &TimeZone::UTC);
-    let plain = render(&accounts, Style::Plain, &TimeZone::UTC);
+    let colored = render(&accounts, &[], Style::Color, &TimeZone::UTC);
+    let plain = render(&accounts, &[], Style::Plain, &TimeZone::UTC);
     assert!(colored.iter().any(|l| l.contains("\x1b[38;5;221mLOW\x1b[0m")));
     assert!(colored.iter().any(|l| l.contains("\x1b[38;5;77mREADY\x1b[0m")));
     assert!(colored.iter().any(|l| l.contains("\x1b[38;5;238m░")));

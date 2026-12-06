@@ -81,7 +81,17 @@ pub fn text(reply: &Reply, view: &View, format: &Format, env: &Env) -> Result<Te
             Ok(lines(vec![json]))
         }
         (View::List { json: false }, Outcome::Accounts { accounts }) => {
-            Ok(lines(list::render(accounts, format.style, &format.tz)))
+            // Whether an app is installed depends on the PATH the person runs it from, which only this
+            // process has: the daemon runs with the service's. So the command adds it here, as `doctor` and
+            // `install` do, and the snapshot, which hosts read too, stays the daemon's alone.
+            let paths = local::settings(env).map(|settings| settings.paths).unwrap_or_default();
+            let commands_not_found = local::commands_not_found(env, &paths);
+            Ok(lines(list::render(
+                accounts,
+                &commands_not_found,
+                format.style,
+                &format.tz,
+            )))
         }
         (View::ResetList { name }, Outcome::Accounts { accounts }) => {
             list::render_resets(accounts, name.as_deref(), format.style, &format.tz)
@@ -267,8 +277,27 @@ mod tests {
     #[test]
     fn the_list_is_drawn_plain_off_a_terminal() {
         let shown = text(&reply(snapshot()), &list(false), &format(), &env()).unwrap();
-        assert!(shown.lines.iter().any(|line| line.contains("not logged in")));
+        assert!(shown.lines.iter().any(|line| line.contains("CODEX")));
         assert!(shown.lines.iter().all(|line| !line.contains('\u{1b}')));
+    }
+
+    #[test]
+    fn the_list_says_an_app_whose_command_isnt_on_this_commands_path_isnt_installed() {
+        // The test's machine has no `PATH`, so no `codex`, whatever the daemon's snapshot says.
+        let shown = text(&reply(snapshot()), &list(false), &format(), &env()).unwrap();
+        assert!(
+            shown
+                .lines
+                .iter()
+                .any(|line| line.starts_with("  ! codex isn't installed: ")),
+            "{:?}",
+            shown.lines
+        );
+        assert!(
+            !shown.lines.iter().any(|line| line.contains("not logged in")),
+            "{:?}",
+            shown.lines
+        );
     }
 
     #[test]

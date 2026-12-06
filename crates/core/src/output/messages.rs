@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::model::{AccountName, App, SignedOutReason};
+use crate::output::Absence;
 use crate::refusal::{Refusal, RemoteRefusal};
 use crate::remote::setup::FolderProblem;
 use crate::service::SpendFailure;
@@ -64,6 +65,10 @@ pub fn headless(stops: &[HeadlessStop], name: &AccountName, now: Timestamp, tz: 
 /// What a refusal says. Times in it are local, and relative to `now`.
 pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
     match refusal {
+        // An app that isn't here has nothing to fix, so it says what every command says of it.
+        Refusal::SetupProblem { app, problem } if problem.means_absent() => {
+            Absence::Setup(&problem.to_string()).line(*app)
+        }
         Refusal::SetupProblem { app, problem } => {
             format!("{app}: {problem}. hotswap won't manage it until that's fixed.")
         }
@@ -541,6 +546,25 @@ mod tests {
         assert_eq!(
             refused(&unreadable),
             "codex: couldn't read config.toml. hotswap won't manage it until that's fixed."
+        );
+    }
+
+    #[test]
+    fn an_app_that_isnt_here_refuses_with_the_line_every_command_says_of_it() {
+        let lacking = Refusal::SetupProblem {
+            app: App::ClaudeDesktop,
+            problem: SetupProblem::NotAvailable,
+        };
+        assert_eq!(refused(&lacking), "claude-desktop: not available on this OS");
+        let elsewhere = Refusal::SetupProblem {
+            app: App::ClaudeDesktop,
+            problem: SetupProblem::NotInstalled {
+                path: "/Applications/Claude.app".into(),
+            },
+        };
+        assert_eq!(
+            refused(&elsewhere),
+            "claude-desktop: not installed at /Applications/Claude.app"
         );
     }
 

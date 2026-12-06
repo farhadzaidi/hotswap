@@ -41,6 +41,15 @@ pub enum SetupProblem {
     Unreadable(String),
 }
 
+impl SetupProblem {
+    /// Whether the problem is that the app isn't here at all, rather than a setup to fix: then the app is
+    /// absent, and every command says so in the same words (`output::Absence`). The API's codes for these
+    /// are `not_installed` and `not_available`.
+    pub fn means_absent(&self) -> bool {
+        matches!(self, SetupProblem::NotInstalled { .. } | SetupProblem::NotAvailable)
+    }
+}
+
 /// The app's setup problem, from what its files say (or why they couldn't be read) and from the names of
 /// the variables set where the client runs it.
 pub fn problem(setup: &Result<Setup, String>, set_variables: &[String]) -> Option<SetupProblem> {

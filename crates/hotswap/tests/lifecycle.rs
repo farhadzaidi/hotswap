@@ -254,11 +254,76 @@ fn without_codex_install_still_writes_its_hook_but_install_and_doctor_say_nothin
     let doctor = machine.run("doctor");
 
     let absent = format!(
-        "\nclaude-desktop\n  ! not installed at {}\n\ncodex\n  ! couldn't find the codex command; install it to use \
-         codex with hotswap\n",
+        "\nclaude-desktop\n  ! claude-desktop: not installed at {}\n\ncodex\n  ! {CODEX_NOT_INSTALLED}\n",
         machine.desktop_app().display()
     );
     assert!(doctor.stdout.ends_with(&absent), "{}", doctor.stdout);
+}
+
+/// What every command says of Codex when there's no `codex` to run.
+const CODEX_NOT_INSTALLED: &str =
+    "codex isn't installed: there's no codex command on your PATH; install it to use codex with hotswap";
+
+#[test]
+fn without_codex_list_login_and_doctor_all_say_it_isnt_installed_in_the_same_words() {
+    let machine = Machine::new();
+    machine.install_binary();
+    machine.uninstall_codex();
+    assert!(machine.run("install --no-service").succeeded());
+
+    for args in ["list", "codex"] {
+        let run = machine.run(args);
+        assert!(run.succeeded(), "{args}: {run:?}");
+        let codex = run.stdout.split("CODEX\n").nth(1).unwrap_or_default();
+        assert_eq!(
+            codex,
+            format!("\n  ! {CODEX_NOT_INSTALLED}\n\n"),
+            "{args}: {}",
+            run.stdout
+        );
+    }
+
+    let login = machine.run("codex login");
+    assert_eq!(login.code, Some(1), "{login:?}");
+    assert_eq!(login.stderr, format!("hotswap: {CODEX_NOT_INSTALLED}\n"));
+    // The sign-in it began is cancelled, so its folder is gone.
+    assert!(!machine.hotswap_home().join("sign-in").exists());
+
+    let doctor = machine.run("doctor");
+    assert!(
+        doctor
+            .stdout
+            .ends_with(&format!("\ncodex\n  ! {CODEX_NOT_INSTALLED}\n")),
+        "{}",
+        doctor.stdout
+    );
+}
+
+#[test]
+fn without_claude_claude_code_login_says_it_isnt_installed_and_doctor_names_the_missing_command() {
+    let machine = Machine::new();
+    machine.install_binary();
+    machine.uninstall_claude();
+    assert!(machine.run("install --no-service").succeeded());
+
+    let login = machine.run("claude-code login");
+    assert_eq!(login.code, Some(1), "{login:?}");
+    assert_eq!(
+        login.stderr,
+        "hotswap: claude-code isn't installed: there's no claude command on your PATH; install it to use \
+         claude-code with hotswap\n"
+    );
+
+    // Claude Code's IDE extensions run without `claude`, so the rest of its section still shows.
+    let doctor = machine.run("doctor");
+    assert!(
+        doctor.stdout.contains(
+            "\nclaude-code\n  ✓ no setup problem\n  ! there's no claude command on your PATH; hotswap claude-code \
+             login needs it\n"
+        ),
+        "{}",
+        doctor.stdout
+    );
 }
 
 #[test]
@@ -277,7 +342,7 @@ fn doctor_passes_a_healthy_setup_and_warns_about_what_is_only_unusual() {
         "\nclaude-code\n  ✓ no setup problem\n  ✓ 2.1.0 (Claude Code)\n",
         "  ✓ the hooks in ~/.claude/settings.json are current\n",
         "  ✓ active account: personal\n  ✓ 2 saved logins\n",
-        "\nclaude-desktop\n  ! not installed at",
+        "\nclaude-desktop\n  ! claude-desktop: not installed at",
         "\ncodex\n  ✓ no setup problem\n  ✓ codex-cli 0.50.0\n",
         "  ✓ the hooks in ~/.codex/hooks.json are current\n  ✓ Codex has approved the hook\n",
         "  ! not logged in\n",

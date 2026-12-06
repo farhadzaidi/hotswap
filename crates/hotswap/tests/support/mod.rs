@@ -211,6 +211,11 @@ impl Machine {
         fs::remove_file(self.bin().join("codex")).unwrap();
     }
 
+    /// Takes away the fake `claude`, the only one on `PATH`, so there is no `claude` command to run.
+    pub fn uninstall_claude(&self) {
+        fs::remove_file(self.bin().join("claude")).unwrap();
+    }
+
     fn write_settings(&self) {
         let settings = guarded_settings(&self.apps(), &self.bin().join("codex"), &self.services.url);
         fs::write(self.hotswap_home().join("settings.json"), settings.to_string()).unwrap();

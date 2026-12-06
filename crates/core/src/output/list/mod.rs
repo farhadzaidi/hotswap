@@ -25,6 +25,7 @@ use self::layout::{RowLines, Widths};
 pub use self::reset_list::render_resets;
 pub(crate) use self::resets::{and_list, clears_names, kind_rows, kind_word};
 use self::rows::{Row, sorted_sections};
+use crate::model::App;
 use crate::output::style::{Cell, Color, Style};
 
 const BAR_CELLS: u32 = 12;
@@ -43,11 +44,12 @@ const STATUS_GAP: usize = 2;
 const EMAIL_CHARS: usize = 30;
 
 /// Lays the snapshot out as lines, with a blank line above and below. Times are relative to the snapshot's
-/// own time.
-pub fn render(accounts: &Accounts, style: Style, tz: &TimeZone) -> Vec<String> {
+/// own time. `commands_not_found` are the apps whose command this client looked for and didn't find.
+pub fn render(accounts: &Accounts, commands_not_found: &[App], style: Style, tz: &TimeZone) -> Vec<String> {
     let sections = sorted_sections(accounts);
     let ctx = Context {
         style,
+        commands_not_found,
         now: Timestamp::from(accounts.as_of),
         tz,
         label_width: sections
@@ -88,6 +90,8 @@ pub fn render(accounts: &Accounts, style: Style, tz: &TimeZone) -> Vec<String> {
 
 struct Context<'a> {
     style: Style,
+    /// The apps whose command this client didn't find, which are absent when they need it.
+    commands_not_found: &'a [App],
     now: Timestamp,
     tz: &'a TimeZone,
     /// Every bar's label is padded to this width, so the bars line up across rows.

@@ -141,7 +141,7 @@ fn list_shows_each_apps_setup_problem_instead_of_its_other_notes() {
         notes,
         [
             "! code: ANTHROPIC_API_KEY is set, so Claude Code bypasses the saved login".to_owned(),
-            format!("! desktop: not installed at {}", machine.desktop_app().display()),
+            format!("! claude-desktop: not installed at {}", machine.desktop_app().display()),
             "! CODEX_HOME stores logins in the keyring".to_owned(),
         ]
     );

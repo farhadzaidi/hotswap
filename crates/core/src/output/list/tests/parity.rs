@@ -261,7 +261,7 @@ fn full_snapshot() -> Value {
 fn drawn(snapshot: &Value) -> Option<Views> {
     let accounts: Accounts = serde_json::from_value(snapshot.clone()).ok()?;
     Some(Views {
-        list: render(&accounts, Style::Plain, &TimeZone::UTC),
+        list: render(&accounts, &[], Style::Plain, &TimeZone::UTC),
         resets: render_resets(&accounts, None, Style::Plain, &TimeZone::UTC).unwrap_or_else(|report| report),
     })
 }
