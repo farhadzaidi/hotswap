@@ -58,7 +58,12 @@ pub fn program_to_run(program: &Path, search: &ProgramSearch) -> PathBuf {
     find_program(&[program.to_owned()], search).unwrap_or_else(|| program.to_owned())
 }
 
-/// The extensions `PATHEXT` lists, in order, or Windows' default ones when it is unset or empty.
+/// The extensions a program can be started by: a `.com` or `.exe` directly, a `.bat` or `.cmd` through
+/// cmd.exe. `PATHEXT` also lists script hosts (`.vbs`, `.js`), which can't start a program as itself.
+const RUNNABLE_EXTENSIONS: [&str; 4] = [".COM", ".EXE", ".BAT", ".CMD"];
+
+/// The extensions `PATHEXT` lists that can be started, in order, or Windows' default ones when it is unset
+/// or empty.
 fn windows_extensions(pathext: Option<&OsStr>) -> Vec<String> {
     let listed = pathext.map(|pathext| pathext.to_string_lossy().into_owned());
     let list = listed
@@ -67,7 +72,11 @@ fn windows_extensions(pathext: Option<&OsStr>) -> Vec<String> {
         .unwrap_or(DEFAULT_PATHEXT);
     list.split(';')
         .map(str::trim)
-        .filter(|extension| !extension.is_empty())
+        .filter(|extension| {
+            RUNNABLE_EXTENSIONS
+                .iter()
+                .any(|runnable| runnable.eq_ignore_ascii_case(extension))
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -136,8 +145,16 @@ mod tests {
             [".EXE", ".CMD", ".BAT"]
         );
         let default = windows_extensions(None);
-        assert_eq!(default[..4], [".COM", ".EXE", ".BAT", ".CMD"]);
+        assert_eq!(default, [".COM", ".EXE", ".BAT", ".CMD"]);
         assert_eq!(windows_extensions(Some(OsStr::new(""))), default);
+    }
+
+    #[test]
+    fn pathext_script_hosts_are_left_out_since_they_cant_start_a_program() {
+        assert_eq!(
+            windows_extensions(Some(OsStr::new(".js;.Cmd;.VBS;.exe;.WSF"))),
+            [".Cmd", ".exe"]
+        );
     }
 
     #[test]

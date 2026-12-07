@@ -2012,7 +2012,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     own). Claude Code's IDE extensions don't count: hotswap needs the `claude` command. On Windows a
     command named without an extension is found as Windows finds it, with each extension in `PATHEXT`
     in turn (Windows' default list when it is unset), so an npm-installed `claude.cmd` or `codex.cmd`
-    counts. hotswap then runs a command from where it found it, which is how a `.cmd` runs at all.
+    counts. Only the extensions a program can be started by count (`.com`, `.exe`, `.bat`, `.cmd`):
+    `PATHEXT`'s script hosts, such as `.vbs` and `.js`, can't start one as itself. hotswap then runs a command from where it found it, which is how a `.cmd` runs at all.
 
   Every command that shows an app's state judges absence this one way and says it in one line, which
   names the app, says why, and, where something can be done, what:
