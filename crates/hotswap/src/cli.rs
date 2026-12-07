@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Parser, Subcommand, ValueEnum};
+use hotswap_core::installed::{self, Guarded, Reach};
 use hotswap_core::model::{AccountName, App};
 use hotswap_core::output::reset::kind_named;
 use hotswap_core::remote::attach::Shell;
@@ -60,6 +61,24 @@ hotswap <app> alone lists that app.
 ";
 
 const APPS: &str = "claude-code, claude-desktop, or codex";
+
+/// What the binary does for its arguments, and the notes it prints first.
+#[derive(Debug)]
+pub struct Parsed {
+    pub action: Action,
+    /// The absent apps a command that acts on every app left out, each as its absence line.
+    pub notes: Vec<String>,
+}
+
+impl From<Action> for Parsed {
+    /// An action with nothing to note first.
+    fn from(action: Action) -> Self {
+        Self {
+            action,
+            notes: Vec::new(),
+        }
+    }
+}
 
 /// What the binary does for its arguments.
 #[derive(Debug)]
@@ -138,21 +157,36 @@ pub enum RemoteAction {
 #[error("{0}")]
 pub struct UsageError(String);
 
+/// Why the arguments run nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum Refused {
+    #[error(transparent)]
+    Usage(#[from] UsageError),
+    /// The command acts on the live login of an app that isn't installed here: each absent app's line.
+    #[error("{}", .0.join("\n"))]
+    NotInstalled(Vec<String>),
+}
+
 /// Reads the arguments, the first being the program's name. `environment` is where the command runs the
-/// apps, which the requests that depend on it carry.
+/// apps, which the requests that depend on it carry. `absence` gives an app's absence line where the command
+/// runs, or `None` when the app is here; only a command that needs its app installed asks it.
 ///
 /// # Errors
 ///
-/// Returns an error when the arguments make no command.
-pub fn parse<I, T>(args: I, environment: &Environment) -> Result<Action, UsageError>
+/// Returns an error when the arguments make no command, or the command needs an app that isn't installed.
+pub fn parse<I, T>(
+    args: I,
+    environment: &Environment,
+    absence: &dyn Fn(App) -> Option<String>,
+) -> Result<Parsed, Refused>
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
     match Args::try_parse_from(args) {
-        Ok(args) => args.action(environment),
-        Err(error) if error.kind() == ErrorKind::DisplayHelp => Ok(Action::Print(error.render().to_string())),
-        Err(error) => Err(UsageError(describe(&error))),
+        Ok(args) => args.action(environment, absence),
+        Err(error) if error.kind() == ErrorKind::DisplayHelp => Ok(Action::Print(error.render().to_string()).into()),
+        Err(error) => Err(UsageError(describe(&error)).into()),
     }
 }
 
@@ -296,6 +330,34 @@ enum Command {
     },
 }
 
+impl Command {
+    /// What the command acts on in its app, which decides whether it runs while the app is absent. This is
+    /// the one place that says which commands need their app installed.
+    fn reach(&self) -> Reach {
+        match self {
+            Command::Reset { name, .. } if name == RESET_LIST => Reach::Records,
+            Command::Use { .. } | Command::Next | Command::Login | Command::Reset { .. } => Reach::LiveLogin,
+            Command::List { .. }
+            | Command::Reserve { .. }
+            | Command::Rename { .. }
+            | Command::Remove { .. }
+            | Command::Auto { .. } => Reach::Records,
+            // `remote` takes only claude-code, and acts through the remote account's own config, not Claude
+            // Code's live login; a hook runs from its app, so the app is there.
+            Command::Debug { .. }
+            | Command::Install { .. }
+            | Command::Uninstall { .. }
+            | Command::Doctor
+            | Command::Remote { .. }
+            | Command::Init { .. }
+            | Command::Help
+            | Command::Daemon
+            | Command::Hook { .. }
+            | Command::Api { .. } => Reach::NoApp,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum RemoteCommand {
     /// Set remote up on a saved account, or change the orchestrator's folder, mode, or title.
@@ -424,7 +486,7 @@ fn early_value(value: &str) -> Result<EarlyValue, String> {
 }
 
 impl Args {
-    fn action(self, environment: &Environment) -> Result<Action, UsageError> {
+    fn action(self, environment: &Environment, absence: &dyn Fn(App) -> Option<String>) -> Result<Parsed, Refused> {
         let app = self.app.and_then(AppArg::app);
         let environment = || Some(environment.clone());
         let send = |request| {
@@ -438,18 +500,26 @@ impl Args {
             view,
         };
         let Some(command) = self.command else {
-            return Ok(match self.app {
+            return Ok(Parsed::from(match self.app {
                 Some(_) => snapshot(View::List { json: false }),
                 None => Action::Print(HELP.to_owned()),
-            });
+            }));
         };
-        let needs_app = |command: &str| app.ok_or_else(|| app_usage(command));
+        // The app a command acts on is resolved here, through one guard, before anything reaches the daemon,
+        // so each command that needs its app installed (`reach`) refuses, or leaves out, an absent one alike.
+        let reach = command.reach();
+        let guard = |apps: &[App]| installed::guard(reach, apps, absence).map_err(Refused::NotInstalled);
+        let needs_app = |command: &str| -> Result<App, Refused> {
+            let app = app.ok_or_else(|| app_usage(command))?;
+            guard(&[app])?;
+            Ok(app)
+        };
         let no_app = |command: &str| match app {
             Some(_) => Err(UsageError(format!("{command} takes no app; run hotswap {command}"))),
             None => Ok(()),
         };
         let account = |name: AccountName| AccountRef::Name(name.to_string());
-        match command {
+        let action = match command {
             Command::List { json } => Ok(snapshot(View::List { json })),
             Command::Use { name } => send(Request::AccountsUse {
                 app: needs_app("use <name>")?.into(),
@@ -477,7 +547,11 @@ impl Args {
                 account: account(name),
                 environment: environment(),
             }),
-            Command::Reset { name, what } => reset(app, &name, what, environment()),
+            Command::Reset { name, what } => {
+                let (app, notes) = reset_app(app, guard)?;
+                let action = reset(app, &name, what, environment())?;
+                return Ok(Parsed { action, notes });
+            }
             Command::Login => Ok(Action::SignIn(needs_app("login")?)),
             Command::Auto { state } => auto(app, state),
             Command::Debug { log, set } => {
@@ -513,7 +587,8 @@ impl Args {
                 no_app("api endpoint")?;
                 Ok(Action::Endpoint { start })
             }
-        }
+        }?;
+        Ok(action.into())
     }
 }
 
@@ -636,6 +711,22 @@ fn reset(
     })
 }
 
+/// The app `reset` acts on, and the absent apps the guard left out, as notes. Without an app the daemon picks
+/// among the apps that spend resets, so an absent one is left out here, and the one left is named so the
+/// daemon can't pick the absent one.
+fn reset_app(
+    app: Option<App>,
+    guard: impl Fn(&[App]) -> Result<Guarded, Refused>,
+) -> Result<(Option<App>, Vec<String>), Refused> {
+    let spenders: Vec<App> = App::ALL.into_iter().filter(|app| app.spends_resets()).collect();
+    let guarded = guard(app.as_ref().map_or(spenders.as_slice(), std::slice::from_ref))?;
+    let app = match (app, guarded.apps.as_slice()) {
+        (None, [only]) if !guarded.skipped.is_empty() => Some(*only),
+        (app, _) => app,
+    };
+    Ok((app, guarded.skipped))
+}
+
 /// What `reset` spends: the kind named, else the reset with that id, else a full reset. The request always
 /// names it, so the daemon never chooses another kind.
 fn reset_named(what: Option<String>) -> (Option<ResetKind>, Option<String>) {
@@ -736,12 +827,24 @@ mod tests {
         std::iter::once("hotswap").chain(line.split_whitespace())
     }
 
+    /// Every app is installed.
+    fn installed(_: App) -> Option<String> {
+        None
+    }
+
+    /// Codex isn't installed; the other apps are.
+    fn without_codex(app: App) -> Option<String> {
+        (app == App::Codex).then(|| String::from("codex isn't installed"))
+    }
+
     fn action(line: &str) -> Action {
-        parse(args(line), &Environment::default()).unwrap()
+        parse(args(line), &Environment::default(), &installed).unwrap().action
     }
 
     fn error(line: &str) -> String {
-        parse(args(line), &Environment::default()).unwrap_err().to_string()
+        parse(args(line), &Environment::default(), &installed)
+            .unwrap_err()
+            .to_string()
     }
 
     fn sent(line: &str) -> (Request, View) {
@@ -991,7 +1094,11 @@ mod tests {
             "claude-code remove work",
             "reset work",
         ] {
-            let Ok(Action::Send { request, .. }) = parse(args(line), &environment) else {
+            let Ok(Parsed {
+                action: Action::Send { request, .. },
+                ..
+            }) = parse(args(line), &environment, &installed)
+            else {
                 panic!("expected a request for {line:?}");
             };
             let carried = match request {
@@ -1071,6 +1178,120 @@ mod tests {
     #[test]
     fn login_signs_in_from_this_process() {
         assert!(matches!(action("codex login"), Action::SignIn(App::Codex)));
+    }
+
+    /// The command a line parses to.
+    fn command(line: &str) -> Command {
+        Args::try_parse_from(args(line)).unwrap().command.unwrap()
+    }
+
+    #[test]
+    fn only_commands_on_the_apps_live_login_need_the_app_installed() {
+        for line in [
+            "codex use work",
+            "codex next",
+            "codex reset work",
+            "reset work fable",
+            "codex login",
+        ] {
+            assert_eq!(command(line).reach(), Reach::LiveLogin, "{line}");
+        }
+        for line in [
+            "list",
+            "codex reserve work",
+            "codex rename work job",
+            "codex remove work",
+            "codex reset list",
+            "reset list work",
+            "codex auto off",
+            "auto",
+        ] {
+            assert_eq!(command(line).reach(), Reach::Records, "{line}");
+        }
+        for line in [
+            "debug",
+            "install",
+            "uninstall",
+            "doctor",
+            "remote",
+            "claude-code remote off",
+            "init zsh",
+            "help",
+            "daemon",
+            "hook codex stop",
+            "api endpoint",
+        ] {
+            assert_eq!(command(line).reach(), Reach::NoApp, "{line}");
+        }
+    }
+
+    fn parsed(line: &str, absence: &dyn Fn(App) -> Option<String>) -> Result<Parsed, Refused> {
+        parse(args(line), &Environment::default(), absence)
+    }
+
+    #[test]
+    fn a_command_on_an_absent_apps_live_login_is_refused_before_it_sends_anything() {
+        for line in ["codex use work", "codex next", "codex reset work", "codex login"] {
+            assert_eq!(
+                parsed(line, &without_codex).unwrap_err(),
+                Refused::NotInstalled(vec![String::from("codex isn't installed")]),
+                "{line}"
+            );
+        }
+        assert!(parsed("claude-code use work", &without_codex).is_ok());
+    }
+
+    #[test]
+    fn a_command_on_an_absent_apps_records_runs() {
+        for line in [
+            "codex reserve work",
+            "codex rename work job",
+            "codex remove work",
+            "codex reset list",
+            "codex auto off",
+            "codex",
+            "codex list",
+        ] {
+            let parsed = parsed(line, &without_codex).unwrap();
+            assert!(matches!(parsed.action, Action::Send { .. }), "{line}");
+            assert!(parsed.notes.is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn reset_without_an_app_leaves_out_an_absent_one_and_names_the_one_left() {
+        let parsed = parsed("reset work", &without_codex).unwrap();
+        assert_eq!(parsed.notes, ["codex isn't installed"]);
+        assert!(matches!(
+            parsed.action,
+            Action::Send {
+                request: Request::AccountsReset {
+                    app: Some(api::App::ClaudeCode),
+                    ..
+                },
+                ..
+            }
+        ));
+
+        let neither = |app: App| Some(format!("{app} isn't installed"));
+        assert_eq!(
+            parse(args("reset work"), &Environment::default(), &neither).unwrap_err(),
+            Refused::NotInstalled(vec![
+                String::from("claude-code isn't installed"),
+                String::from("codex isn't installed"),
+            ])
+        );
+        // The desktop app spends no resets, so its absence changes nothing here.
+        let without_desktop = |app: App| (app == App::ClaudeDesktop).then(|| String::from("not here"));
+        let parsed = parse(args("reset work"), &Environment::default(), &without_desktop).unwrap();
+        assert_eq!(parsed.notes, Vec::<String>::new());
+        assert!(matches!(
+            parsed.action,
+            Action::Send {
+                request: Request::AccountsReset { app: None, .. },
+                ..
+            }
+        ));
     }
 
     #[test]

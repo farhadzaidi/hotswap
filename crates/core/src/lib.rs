@@ -6,6 +6,7 @@
 #![warn(unreachable_pub)]
 
 pub mod contract;
+pub mod installed;
 pub mod login;
 pub mod model;
 pub mod naming;

@@ -99,7 +99,8 @@ code or test names.
   counts as a problem too.
   - `use`, `next`, `reserve`, `rename`, `remove`, `reset`, and `login` refuse with one line:
     `<app>: <problem>. hotswap won't manage it until that's fixed.` A problem that makes the app absent
-    has nothing to fix, so they refuse with its absence line instead (`INST-06`).
+    has nothing to fix, so they refuse with its absence line instead (`INST-06`); `use`, `next`, `reset`,
+    and `login` say it before they ask the daemon.
   - `list` and `doctor` show the problem (`LIST-08`, `INST-05`).
   - A hook judges its session's own environment instead (`LIMIT-05`).
 
@@ -364,6 +365,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
     `{"redeem_request_id": <a new UUID>, "credit_id": <id>}` and `USAGE-02`'s headers;
   - `claude-desktop`: refused. A reset belongs to the account, so the message says to run
     `hotswap claude-code reset <name>` where the account is saved for Claude Code.
+
+  A spend may switch the app (`RESET-15`), so an app that isn't installed here is refused with its
+  absence line (`INST-06`).
 - **RESET-09** A spend names what it takes: a kind, or a reset's id. Without either, the command names
   the full kind, so `hotswap reset <name>` spends only a full reset. A Fable reset, or a reset of any
   other kind, is spent only when the command names it, by its kind (`full`, `5-hour`, `weekly`, or
@@ -401,7 +405,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
   Anthropic says what it cleared; Codex says how many windows it reset (`: reset 2 windows`).
 - **RESET-14** `hotswap reset <name> [<kind|id>]` without an app spends with the app that can spend
   resets and has the account saved: `claude-code` or `codex`. A name saved for both is refused, naming
-  both commands. A name saved only for `claude-desktop` gets `RESET-08`'s refusal.
+  both commands. A name saved only for `claude-desktop` gets `RESET-08`'s refusal. An app of the two
+  that isn't installed here is left out, with its absence line as a note, and the other one spends
+  (`INST-06`).
 - **RESET-15** A spent reset gives the account room, and hotswap follows up as when an account comes back:
   - When the app's active account is out, hotswap switches the app to the account, as `use` does
     (`SWITCH-03`), and says so: `Switched <app> to <name>: <active> was out`. When the active account has
@@ -467,6 +473,7 @@ hotswap shows them in the list and spends one on request. It never spends one on
 
 - **SWITCH-01** `hotswap <app> use <name>` makes the account's saved login the app's active login.
   When the account is already active, hotswap says `<app>: already on <name>` and changes nothing.
+  `use` and `next` refuse an app that isn't installed here with its absence line (`INST-06`).
 - **SWITCH-02** hotswap refuses to switch to a signed-out account. It names the reason and says to run
   `hotswap <app> login` and sign in as that account's email.
 - **SWITCH-03** A switch runs these steps in order:
@@ -528,8 +535,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **SIGNIN-04** The interactive sign-in runs in the client's own process, because it needs your
   terminal and browser, or a host's window. The daemon saves the outgoing login before it, and reads
   and saves the new login after it, so no login crosses the API (`API-21`). The CLI and hosts use the
-  same steps (`API-59`–`API-65`). When the program isn't there to run, `login` cancels the sign-in and
-  fails with the app's absence line (`INST-06`), such as `codex isn't installed: …`.
+  same steps (`API-59`–`API-65`). `login` refuses an app that isn't installed here with its absence
+  line before it begins (`INST-06`), such as `codex isn't installed: …`. When the program the daemon
+  names still isn't there to run, `login` cancels the sign-in and fails with the same line.
 - **SIGNIN-05** A sign-in can land on an account that is already out, and the app's next turn would
   then fail at its limit. So when a `claude-code` or `codex` sign-in finishes, hotswap reads the new
   account's usage at once, which may reuse a recent reading (`USAGE-04`, `USAGE-05`). It reads the other
@@ -2010,6 +2018,22 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   An absent app is never shown as `not logged in`, which would read as a sign-in to make. `list`, `doctor`,
   `install`, `login`, and the refusals of `APP-02` say no more about an absent app than its line
   (`LIST-08`, `INST-05`, `INST-01`, `SIGNIN-04`).
+
+  An absent app has no live login to act on. So the commands that act on it, `use`, `next`, `reset`
+  (spending a banked reset may switch the app), and `login`, refuse an absent app before they send
+  anything to the daemon: `hotswap: <line>`, and exit 1. `reset` says it as that one line too, not as
+  `RESET-16`'s report. The command line judges absence itself, by looking only, without the daemon and
+  without running anything: whether the app's command is found, as above, and whether the desktop app
+  is where the settings say. Without an app, `reset <name>` acts on both apps that spend resets
+  (`RESET-14`): it leaves an absent one out, prints its line on standard error as a note, and goes on
+  with the other; with neither installed, it refuses with both lines.
+
+  The commands that manage only hotswap's own records still run for an app whose command is missing:
+  `reserve`, `rename`, `remove`, and `auto`, so a saved login can be removed after its app is
+  uninstalled. So do `list`, which shows the absence line itself (`LIST-08`), and `reset list`. The
+  desktop app's absence is a setup problem, for which the daemon refuses `reserve`, `rename`, and
+  `remove` too (`APP-02`). `remote` takes only `claude-code` and works through the remote account, not
+  Claude Code's login, so it isn't refused here.
 
 ## Secrets and privacy (`SEC`)
 

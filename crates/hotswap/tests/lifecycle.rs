@@ -9,6 +9,7 @@ mod support;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
+use hotswap_sandbox::services::FakeReset;
 use serde_json::{Value, json};
 use support::{Account, Machine, read_json, set_mode, write_json};
 
@@ -336,6 +337,88 @@ fn without_claude_install_list_login_and_doctor_all_say_claude_code_isnt_install
             .contains(&format!("\nclaude-code\n  ! {CLAUDE_CODE_NOT_INSTALLED}\n\n")),
         "{}",
         doctor.stdout
+    );
+}
+
+/// A machine set up with `install`, with `work`, then `personal`, saved for Codex, `personal` active.
+fn two_codex_accounts() -> Machine {
+    let machine = Machine::new();
+    machine.install_binary();
+    assert!(machine.run("install --no-service").succeeded());
+    for account in [WORK, PERSONAL] {
+        machine.codex_login_waits_for(account);
+        let login = machine.run("codex login");
+        assert!(login.succeeded(), "{login:?}");
+    }
+    machine
+}
+
+#[test]
+fn without_its_command_the_commands_on_an_apps_live_login_refuse_without_asking_the_daemon() {
+    let machine = two_codex_accounts();
+    machine.uninstall_codex();
+    machine.uninstall_claude();
+    assert!(machine.shut_down_daemon());
+    let starts = machine.daemon_starts();
+
+    for (args, line) in [
+        ("codex use work", CODEX_NOT_INSTALLED),
+        ("codex next", CODEX_NOT_INSTALLED),
+        ("codex reset work", CODEX_NOT_INSTALLED),
+        ("codex login", CODEX_NOT_INSTALLED),
+        ("claude-code use work", CLAUDE_CODE_NOT_INSTALLED),
+    ] {
+        let run = machine.run(args);
+        assert_eq!(run.code, Some(1), "{args}: {run:?}");
+        assert_eq!(run.stdout, "", "{args}");
+        assert_eq!(run.stderr, format!("hotswap: {line}\n"), "{args}");
+    }
+    // Any request would have started a daemon again.
+    assert_eq!(machine.daemon_starts(), starts, "{}", machine.log());
+    assert_eq!(machine.codex_active().as_deref(), Some("personal"));
+}
+
+#[test]
+fn without_codex_its_saved_logins_can_still_be_renamed_reserved_and_removed() {
+    let machine = two_codex_accounts();
+    machine.uninstall_codex();
+
+    for (args, out) in [
+        ("codex rename work job", "renamed work to job\n"),
+        (
+            "codex reserve job",
+            "codex: job is a reserve account: hotswap switches to it only when every other account is out\n",
+        ),
+        ("codex remove job", "codex: removed job\n"),
+    ] {
+        let run = machine.run(args);
+        assert!(run.succeeded(), "{args}: {run:?}");
+        assert_eq!(run.stdout, out, "{args}");
+    }
+}
+
+#[test]
+fn reset_without_an_app_leaves_out_an_absent_app_with_a_note_and_spends_with_the_other() {
+    let machine = two_codex_accounts();
+    // `work` is saved for Claude Code too, which would make `reset work` ask which app.
+    machine.claude_code_signs_in(WORK);
+    assert!(machine.run("claude-code list").succeeded());
+    machine.services.set_usage(WORK, 100.0, 30.0);
+    machine
+        .services
+        .set_resets(WORK, &[FakeReset::full("g_full", "full", 1)]);
+    machine.uninstall_codex();
+
+    let run = machine.run("reset work");
+
+    assert!(run.succeeded(), "{run:?}");
+    assert_eq!(run.stderr, format!("{CODEX_NOT_INSTALLED}\n"));
+    // Anthropic says what it cleared, so Claude Code spent it.
+    assert!(
+        run.stdout
+            .starts_with("  ✓ Spent a full reset on work: cleared 5h and weekly\n"),
+        "{}",
+        run.stdout
     );
 }
 

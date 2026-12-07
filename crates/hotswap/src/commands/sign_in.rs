@@ -69,8 +69,9 @@ pub fn run(client: &Client, app: App, environment: Environment) -> Result<Reply,
 /// Runs the command in this terminal and waits for it to succeed. Ctrl-C ends the command, and this
 /// process lives on to cancel the sign-in.
 ///
-/// The daemon names the command, found on its own `PATH`, and this process runs it on the person's.
-/// Running it is what tells whether it is there, so no lookup beforehand can disagree with it.
+/// The daemon names the command, found on its own `PATH`, and this process runs it on the person's. The
+/// command line refused an app whose command it couldn't find, but only running it tells for sure that the
+/// program the daemon named is there.
 fn run_interactive(app: App, command: &RunCommand) -> Result<(), SignInError> {
     let program = program_name(Path::new(&command.program));
     let status = interrupt::outlast(|| {

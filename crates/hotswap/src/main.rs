@@ -21,22 +21,40 @@ use thiserror::Error;
 
 fn main() -> ExitCode {
     let environment = local::environment();
-    let result = match cli::parse(std::env::args_os(), &environment) {
-        Ok(Action::Print(text)) => {
+    // Without an environment to look in, the command goes on, and fails as it would have.
+    let absence = |app| {
+        hotswap_adapters::Env::from_process()
+            .ok()
+            .and_then(|env| local::absence(&env, app))
+    };
+    let parsed = match cli::parse(std::env::args_os(), &environment, &absence) {
+        Ok(parsed) => parsed,
+        Err(cli::Refused::NotInstalled(lines)) => {
+            for line in &lines {
+                eprintln!("hotswap: {line}");
+            }
+            return ExitCode::FAILURE;
+        }
+        Err(error) => return fail(&error),
+    };
+    for note in &parsed.notes {
+        eprintln!("{note}");
+    }
+    let result = match parsed.action {
+        Action::Print(text) => {
             output::print(&text);
             Ok(())
         }
-        Ok(Action::Hook(args)) => return hook::run(&args),
-        Ok(Action::Daemon) => run_daemon(),
-        Ok(Action::Send { request, view }) => send(&request, &view),
-        Ok(Action::SignIn(app)) => sign_in(app, environment),
-        Ok(Action::Install(options)) => install(options),
-        Ok(Action::Uninstall { purge }) => uninstall(purge),
-        Ok(Action::Doctor) => doctor(environment),
-        Ok(Action::Endpoint { start }) => endpoint(start),
-        Ok(Action::Remote(action)) => remote(action),
-        Ok(Action::Init(shell)) => init(shell),
-        Err(error) => return fail(&error),
+        Action::Hook(args) => return hook::run(&args),
+        Action::Daemon => run_daemon(),
+        Action::Send { request, view } => send(&request, &view),
+        Action::SignIn(app) => sign_in(app, environment),
+        Action::Install(options) => install(options),
+        Action::Uninstall { purge } => uninstall(purge),
+        Action::Doctor => doctor(environment),
+        Action::Endpoint { start } => endpoint(start),
+        Action::Remote(action) => remote(action),
+        Action::Init(shell) => init(shell),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

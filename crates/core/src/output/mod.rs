@@ -14,6 +14,7 @@ pub mod style;
 use hotswap_protocol::accounts::{self as api, SetupProblemCode};
 
 use crate::model::App;
+use crate::setup::SetupProblem;
 
 /// A command's lines, and whether the command fails once they are printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,16 +63,32 @@ impl Absence<'_> {
 /// Whether, and why, the app is absent: from its setup problem, and from whether this client found its
 /// command.
 pub(crate) fn absence(app: App, problem: Option<&api::SetupProblem>, command_found: bool) -> Option<Absence<'_>> {
-    match problem {
-        Some(problem)
-            if matches!(
+    let lacking = problem
+        .filter(|problem| {
+            matches!(
                 problem.code,
                 SetupProblemCode::NotInstalled | SetupProblemCode::NotAvailable
-            ) =>
-        {
-            Some(Absence::Setup(&problem.message))
-        }
-        _ => app.command().filter(|_| !command_found).map(Absence::NoCommand),
+            )
+        })
+        .map(|problem| problem.message.as_str());
+    absent(app, lacking, command_found)
+}
+
+/// The app's absence line, judged where this client runs without asking the daemon: from the setup problem
+/// it read itself, which only the desktop app's place can give it, and from whether it found the command.
+pub fn absence_here(app: App, problem: Option<&SetupProblem>, command_found: bool) -> Option<String> {
+    let lacking = problem
+        .filter(|problem| problem.means_absent())
+        .map(ToString::to_string);
+    absent(app, lacking.as_deref(), command_found).map(|absence| absence.line(app))
+}
+
+/// The one judgment both take: a setup that says the app isn't here wins, as it names the reason, and
+/// otherwise an app with a command is absent without it.
+fn absent(app: App, lacking: Option<&str>, command_found: bool) -> Option<Absence<'_>> {
+    match lacking {
+        Some(problem) => Some(Absence::Setup(problem)),
+        None => app.command().filter(|_| !command_found).map(Absence::NoCommand),
     }
 }
 
@@ -131,5 +148,27 @@ mod tests {
     fn a_setup_problem_that_can_be_fixed_is_no_absence() {
         let keyring = problem(SetupProblemCode::Keyring, "CODEX_HOME stores logins in the keyring");
         assert_eq!(absence(App::Codex, Some(&keyring), true), None);
+        assert_eq!(absence_here(App::Codex, Some(&SetupProblem::Keyring), true), None);
+    }
+
+    #[test]
+    fn judged_without_the_daemon_an_absent_app_has_the_same_line_as_in_the_list() {
+        let elsewhere = SetupProblem::NotInstalled {
+            path: String::from("/Applications/Claude.app"),
+        };
+        assert_eq!(
+            absence_here(App::ClaudeDesktop, Some(&elsewhere), true).as_deref(),
+            Some("claude-desktop: not installed at /Applications/Claude.app")
+        );
+        assert_eq!(
+            absence_here(App::ClaudeDesktop, Some(&SetupProblem::NotAvailable), true).as_deref(),
+            Some("claude-desktop: not available on this OS")
+        );
+        assert_eq!(absence_here(App::ClaudeDesktop, None, true), None);
+        assert_eq!(
+            absence_here(App::Codex, None, false).as_deref(),
+            Some("codex isn't installed: there's no codex command on your PATH; install it to use codex with hotswap")
+        );
+        assert_eq!(absence_here(App::Codex, None, true), None);
     }
 }

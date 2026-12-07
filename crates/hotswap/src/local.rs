@@ -6,11 +6,12 @@ use std::process::{Command, Stdio};
 
 use hotswap_adapters::{Env, FileStore, codex_config};
 use hotswap_core::model::App;
+use hotswap_core::output::absence_here;
 use hotswap_core::output::doctor::Version;
 use hotswap_core::paths::{CLAUDE_SETTINGS_FILE, SETTINGS_FILE};
 use hotswap_core::session;
 use hotswap_core::settings::{Paths, Settings};
-use hotswap_core::setup::hook_files;
+use hotswap_core::setup::{self, hook_files};
 use hotswap_engine::ports::{Store, StoreFile};
 use hotswap_engine::state::{self, LoadError};
 use hotswap_protocol::request::Environment;
@@ -115,6 +116,20 @@ pub fn commands_not_found(env: &Env, paths: &Paths) -> Vec<App> {
         .into_iter()
         .filter(|&app| app.command().is_some() && find_command(env, app, paths).is_none())
         .collect()
+}
+
+/// The app's absence line where this command runs, or `None` when it is here, judged without the daemon
+/// and without running anything: whether its command is found, and for the desktop app, whether it is
+/// where the settings say, as the daemon judges its setup.
+pub fn absence(env: &Env, app: App) -> Option<String> {
+    let paths = settings(env).map(|settings| settings.paths).unwrap_or_default();
+    let problem = match app {
+        App::ClaudeDesktop => setup::problem(&Ok(hotswap_adapters::desktop_setup(&paths)), &[]),
+        // Their setups can't make them absent: only their commands can.
+        App::ClaudeCode | App::Codex => None,
+    };
+    let command_found = app.command().is_none() || find_command(env, app, &paths).is_some();
+    absence_here(app, problem.as_ref(), command_found)
 }
 
 /// The first line the app's command prints for `--version`.

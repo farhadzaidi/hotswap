@@ -46,9 +46,17 @@ impl Machine {
             accounts,
             services,
         };
-        for folder in [machine.home(), machine.hotswap_home(), machine.root().join("tmp")] {
+        for folder in [
+            machine.home(),
+            machine.hotswap_home(),
+            machine.root().join("tmp"),
+            machine.bin(),
+        ] {
             fs::create_dir_all(folder).unwrap();
         }
+        // Claude Code counts as installed only with a `claude` on `PATH`. Nothing here runs it, so an empty
+        // file is enough to be found.
+        fs::write(machine.bin().join("claude.exe"), b"").unwrap();
         let nowhere = machine.root().join("no-apps");
         let settings = guarded_settings(&nowhere, &nowhere.join("codex.exe"), &machine.services.url);
         fs::write(machine.hotswap_home().join("settings.json"), settings.to_string()).unwrap();
@@ -65,6 +73,11 @@ impl Machine {
 
     fn hotswap_home(&self) -> PathBuf {
         self.root().join("hs")
+    }
+
+    /// The only folder on `PATH`.
+    fn bin(&self) -> PathBuf {
+        self.root().join("bin")
     }
 
     fn app_homes(&self) -> AppHomes {
@@ -101,6 +114,7 @@ impl Machine {
             .env("CODEX_HOME", home.join(".codex"))
             .env("TEMP", self.root().join("tmp"))
             .env("TMP", self.root().join("tmp"))
+            .env("PATH", self.bin())
             // Windows sockets need it, even for the local fake services.
             .env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
         command
