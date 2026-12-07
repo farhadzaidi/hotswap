@@ -351,7 +351,7 @@ impl<P: Ports> Engine<P> {
             Some(app) => known_app(app)?,
             None => self.spending_app(account)?,
         };
-        if app == App::ClaudeDesktop {
+        if !app.spends_resets() {
             return Err(Refusal::DesktopResets.into());
         }
         self.allows_changes(app, environment).await?;

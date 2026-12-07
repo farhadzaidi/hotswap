@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 use hotswap_core::model::App;
 use hotswap_core::settings::{Paths, Settings};
+use hotswap_core::setup::Setup;
 use hotswap_engine::ports::{PortError, Ports};
 
 pub use apps::claude_code::cli::ClaudeProgram;
@@ -218,6 +219,12 @@ pub fn find_command(app: App, paths: &Paths, path: Option<&OsStr>) -> Option<Pat
 /// Where the settings say the Claude desktop app is, or `None` on an OS the app isn't made for.
 pub fn desktop_app(paths: &Paths) -> Option<PathBuf> {
     paths.claude_desktop.clone().or_else(apps::claude_desktop::default_app)
+}
+
+/// The desktop app's setup for the paths in the settings, as the daemon reads it: whether it is where they
+/// say, or made for this OS at all.
+pub fn desktop_setup(paths: &Paths) -> Setup {
+    apps::claude_desktop::setup(desktop_app(paths).as_deref())
 }
 
 fn codex_app(paths: &Paths) -> Option<PathBuf> {

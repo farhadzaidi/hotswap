@@ -51,6 +51,12 @@ impl App {
         !matches!(self, App::ClaudeDesktop)
     }
 
+    /// Whether the app spends an account's banked resets. The desktop app's resets belong to the account,
+    /// which Claude Code spends.
+    pub const fn spends_resets(self) -> bool {
+        !matches!(self, App::ClaudeDesktop)
+    }
+
     /// The command a person runs the app with; the desktop app has none. An app with a command is installed
     /// only where its command is found.
     pub const fn command(self) -> Option<&'static str> {

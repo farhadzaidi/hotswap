@@ -143,11 +143,7 @@ impl<P: Ports> Engine<P> {
 /// For a request that names no app, the app that spends resets and has the account saved, from the apps it is
 /// saved for. `account` is how the request named it.
 pub(crate) fn reset_app(saved_for: &[App], account: &str) -> Result<App, Refusal> {
-    let spenders: Vec<App> = saved_for
-        .iter()
-        .copied()
-        .filter(|&app| app != App::ClaudeDesktop)
-        .collect();
+    let spenders: Vec<App> = saved_for.iter().copied().filter(|&app| app.spends_resets()).collect();
     match (spenders.as_slice(), saved_for) {
         ([app], _) => Ok(*app),
         ([_, _, ..], _) => Err(Refusal::AmbiguousAccount {

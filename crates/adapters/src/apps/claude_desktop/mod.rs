@@ -144,10 +144,7 @@ impl AppFiles for DesktopFiles {
     }
 
     fn setup(&self) -> Result<Setup, PortError> {
-        Ok(Setup::ClaudeDesktop {
-            path: self.app.as_ref().map(|app| app.display().to_string()),
-            installed: self.app.as_ref().is_some_and(|app| app.exists()),
-        })
+        Ok(setup(self.app.as_deref()))
     }
 
     fn watched_files(&self) -> Vec<PathBuf> {
@@ -198,6 +195,15 @@ fn remove_tokens(config: &mut Object) -> bool {
     let before = config.len();
     config.retain(|name, _| !name.starts_with(OAUTH_PREFIX));
     config.len() != before
+}
+
+/// The app's setup: where the settings say it is, or `None` on an OS it isn't made for, and whether it is
+/// there. Looking needs nothing but the path, so a command judges it as the daemon does.
+pub(crate) fn setup(app: Option<&Path>) -> Setup {
+    Setup::ClaudeDesktop {
+        path: app.map(|app| app.display().to_string()),
+        installed: app.is_some_and(Path::exists),
+    }
 }
 
 /// Where the app is when the settings don't say. Only the macOS app's place is known so far, and the app
