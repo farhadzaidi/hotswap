@@ -529,8 +529,7 @@ hotswap shows them in the list and spends one on request. It never spends one on
   terminal and browser, or a host's window. The daemon saves the outgoing login before it, and reads
   and saves the new login after it, so no login crosses the API (`API-21`). The CLI and hosts use the
   same steps (`API-59`–`API-65`). When the program isn't there to run, `login` cancels the sign-in and
-  fails with the app's absence line (`INST-06`), such as `codex isn't installed: …`. That holds for
-  `claude` too, which `claude-code login` runs although Claude Code isn't absent without it.
+  fails with the app's absence line (`INST-06`), such as `codex isn't installed: …`.
 - **SIGNIN-05** A sign-in can land on an account that is already out, and the app's next turn would
   then fail at its limit. So when a `claude-code` or `codex` sign-in finishes, hotswap reads the new
   account's usage at once, which may reuse a recent reading (`USAGE-04`, `USAGE-05`). It reads the other
@@ -1966,8 +1965,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   - **One section per app.** An absent app's section is one warning: its absence line (`INST-06`).
     Otherwise:
     - its setup problem;
-    - the app's version (`claude --version`, `codex --version`). A missing `claude` command warns:
-      `there's no claude command on your PATH; hotswap claude-code login needs it`;
+    - the app's version (`claude --version`, `codex --version`);
     - whether the hooks are present and current. A hook is current when it has the same command,
       matcher, `asyncRewake`, and timeout as `install` writes. Missing or outdated events are named.
       `disableAllHooks` in Claude Code's settings fails;
@@ -1997,9 +1995,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   check, or sign in to:
   - its setup problem (`APP-02`) is that this OS lacks it or it is not installed where the settings say:
     the desktop app on Linux and Windows (`PLAT-03`), or on macOS without the app;
-  - or it needs its command and the command isn't found where the client runs it: `codex`, found as
-    `doctor` finds it for its version (the configured command, `PATH`, then the Codex app's own). Claude
-    Code is never absent for want of `claude`, since its IDE extensions run without it.
+  - or its command isn't found where the client runs it: `claude` on `PATH` for `claude-code`, and
+    `codex` as `doctor` finds it for its version (the configured command, `PATH`, then the Codex app's
+    own). Claude Code's IDE extensions don't count: hotswap needs the `claude` command.
 
   Every command that shows an app's state judges absence this one way and says it in one line, which
   names the app, says why, and, where something can be done, what:

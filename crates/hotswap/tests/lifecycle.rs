@@ -299,28 +299,41 @@ fn without_codex_list_login_and_doctor_all_say_it_isnt_installed_in_the_same_wor
     );
 }
 
+/// What every command says of Claude Code when there's no `claude` to run.
+const CLAUDE_CODE_NOT_INSTALLED: &str = "claude-code isn't installed: there's no claude command on your PATH; \
+                                         install it to use claude-code with hotswap";
+
 #[test]
-fn without_claude_claude_code_login_says_it_isnt_installed_and_doctor_names_the_missing_command() {
+fn without_claude_install_list_login_and_doctor_all_say_claude_code_isnt_installed_in_the_same_words() {
     let machine = Machine::new();
     machine.install_binary();
     machine.uninstall_claude();
-    assert!(machine.run("install --no-service").succeeded());
+
+    let install = machine.run("install --no-service");
+    assert!(install.succeeded(), "{install:?}");
+    assert!(!install.stdout.contains("claude-code"), "{}", install.stdout);
+
+    for args in ["list", "claude-code"] {
+        let run = machine.run(args);
+        assert!(run.succeeded(), "{args}: {run:?}");
+        assert!(
+            run.stdout.contains(&format!("\n  ! {CLAUDE_CODE_NOT_INSTALLED}\n")),
+            "{args}: {}",
+            run.stdout
+        );
+        let claude = run.stdout.split("CODEX").next().unwrap_or_default();
+        assert!(!claude.contains("not logged in"), "{args}: {}", run.stdout);
+    }
 
     let login = machine.run("claude-code login");
     assert_eq!(login.code, Some(1), "{login:?}");
-    assert_eq!(
-        login.stderr,
-        "hotswap: claude-code isn't installed: there's no claude command on your PATH; install it to use \
-         claude-code with hotswap\n"
-    );
+    assert_eq!(login.stderr, format!("hotswap: {CLAUDE_CODE_NOT_INSTALLED}\n"));
 
-    // Claude Code's IDE extensions run without `claude`, so the rest of its section still shows.
     let doctor = machine.run("doctor");
     assert!(
-        doctor.stdout.contains(
-            "\nclaude-code\n  ✓ no setup problem\n  ! there's no claude command on your PATH; hotswap claude-code \
-             login needs it\n"
-        ),
+        doctor
+            .stdout
+            .contains(&format!("\nclaude-code\n  ! {CLAUDE_CODE_NOT_INSTALLED}\n\n")),
         "{}",
         doctor.stdout
     );

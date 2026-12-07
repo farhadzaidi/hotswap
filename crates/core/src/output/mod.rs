@@ -40,7 +40,7 @@ pub(crate) enum Absence<'a> {
     /// This OS lacks the app, or it isn't where the settings say, as the daemon judged its setup: the
     /// problem's own words.
     Setup(&'a str),
-    /// The app's command, which it needs, isn't installed where this client runs it.
+    /// The app's command isn't installed where this client runs it.
     NoCommand(&'static str),
 }
 
@@ -52,18 +52,11 @@ impl Absence<'_> {
             Absence::Setup(problem) => format!("{app}: {problem}"),
             Absence::NoCommand(command) => {
                 format!(
-                    "{app} isn't installed: {}; install it to use {app} with hotswap",
-                    no_command(command)
+                    "{app} isn't installed: there's no {command} command on your PATH; install it to use {app} with hotswap"
                 )
             }
         }
     }
-}
-
-/// That the command isn't where this client looked, which is the person's `PATH` and the places their
-/// settings name.
-pub(crate) fn no_command(command: &str) -> String {
-    format!("there's no {command} command on your PATH")
 }
 
 /// Whether, and why, the app is absent: from its setup problem, and from whether this client found its
@@ -78,10 +71,7 @@ pub(crate) fn absence(app: App, problem: Option<&api::SetupProblem>, command_fou
         {
             Some(Absence::Setup(&problem.message))
         }
-        _ => app
-            .command()
-            .filter(|_| app.needs_its_command() && !command_found)
-            .map(Absence::NoCommand),
+        _ => app.command().filter(|_| !command_found).map(Absence::NoCommand),
     }
 }
 
@@ -113,15 +103,13 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_is_never_absent_for_want_of_claude_but_signing_in_says_it_isnt_installed() {
-        assert_eq!(absence(App::ClaudeCode, None, false), None);
-        assert_eq!(
-            command_not_installed(App::ClaudeCode).as_deref(),
-            Some(
-                "claude-code isn't installed: there's no claude command on your PATH; install it to use claude-code \
-                 with hotswap"
-            )
-        );
+    fn claude_code_without_claude_is_absent_and_says_what_to_do() {
+        let absent = absence(App::ClaudeCode, None, false).map(|absence| absence.line(App::ClaudeCode));
+        let expected = "claude-code isn't installed: there's no claude command on your PATH; install it to use \
+                        claude-code with hotswap";
+        assert_eq!(absent.as_deref(), Some(expected));
+        assert_eq!(command_not_installed(App::ClaudeCode).as_deref(), Some(expected));
+        assert_eq!(absence(App::ClaudeCode, None, true), None);
     }
 
     #[test]

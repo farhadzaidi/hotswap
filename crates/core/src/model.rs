@@ -51,19 +51,14 @@ impl App {
         !matches!(self, App::ClaudeDesktop)
     }
 
-    /// The command a person runs the app with; the desktop app has none.
+    /// The command a person runs the app with; the desktop app has none. An app with a command is installed
+    /// only where its command is found.
     pub const fn command(self) -> Option<&'static str> {
         match self {
             App::ClaudeCode => Some(remote::command::PROGRAM),
             App::ClaudeDesktop => None,
             App::Codex => Some(paths::CODEX_PROGRAM),
         }
-    }
-
-    /// Whether the app is installed only when its command is found. Claude Code also runs from its IDE
-    /// extensions, which need no `claude` command, and the desktop app's setup says where it is.
-    pub const fn needs_its_command(self) -> bool {
-        matches!(self, App::Codex)
     }
 }
 

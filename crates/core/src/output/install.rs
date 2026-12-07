@@ -273,6 +273,23 @@ mod tests {
     }
 
     #[test]
+    fn install_leaves_out_claude_code_when_its_command_is_not_installed() {
+        let apps = apps(Some((api::SetupProblemCode::NotAvailable, "not available on this OS")));
+        assert_eq!(
+            left(&apps, vec![App::ClaudeCode]),
+            [
+                "installed the background service, which runs the daemon",
+                "codex: not logged in",
+                "",
+                "Left to do, once:",
+                "  1. Codex runs a hook only once you approve it; approve it: run codex in a terminal and trust it, \
+                 or use /hooks there.",
+                "  2. Sign in to each of your accounts once: hotswap codex login.",
+            ]
+        );
+    }
+
+    #[test]
     fn install_leaves_out_a_desktop_app_that_is_not_where_the_settings_say() {
         let apps = apps(Some((
             api::SetupProblemCode::NotInstalled,

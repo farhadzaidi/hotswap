@@ -11,7 +11,7 @@ use crate::model::{self, App};
 use crate::output::checklist::{self, Mark};
 use crate::output::remote::ShellHook;
 use crate::output::style::Style;
-use crate::output::{absence, messages, no_command, remote};
+use crate::output::{absence, messages, remote};
 use crate::settings::DebugSettings;
 use crate::setup::ServiceState;
 use crate::setup::hook_files::HookCheck;
@@ -259,14 +259,9 @@ pub fn app_section(facts: &AppFacts, now: Timestamp, tz: &TimeZone) -> Section {
     }
     match &facts.version {
         Version::Known(version) => checks.push(pass(version.clone())),
-        // An app that runs without its command, as Claude Code does from its IDE extensions, isn't absent
-        // without it, but signing in runs it.
-        Version::NotFound => checks.extend(
-            app.command()
-                .map(|command| warn(format!("{}; hotswap {app} login needs it", no_command(command)))),
-        ),
         Version::Unknown(error) => checks.push(warn(error.clone())),
-        Version::NoCommand => {}
+        // An app without its command is absent, which the section said above instead.
+        Version::NotFound | Version::NoCommand => {}
     }
     match &facts.hooks {
         Fact::Known(hooks) => hook_checks(Ok(hooks), INSTALL, &mut checks),
@@ -830,7 +825,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_without_the_claude_command_still_shows_its_accounts() {
+    fn claude_code_without_the_claude_command_shows_only_that_it_isnt_installed() {
         let facts = AppFacts {
             version: Version::NotFound,
             ..app_facts(
@@ -838,16 +833,16 @@ mod tests {
                 report(App::ClaudeCode, saved("work"), vec![login("work"), login("personal")]),
             )
         };
+        let section = app_section(&facts, now(), &TimeZone::UTC);
         assert_eq!(
-            lines(&app_section(&facts, now(), &TimeZone::UTC)),
+            lines(&section),
             [
                 "claude-code",
-                "  ✓ no setup problem",
-                "  ! there's no claude command on your PATH; hotswap claude-code login needs it",
-                "  ✓ active account: work",
-                "  ✓ 2 saved logins",
+                "  ! claude-code isn't installed: there's no claude command on your PATH; install it to use \
+                 claude-code with hotswap",
             ]
         );
+        assert!(passed(&[section]));
     }
 
     #[test]

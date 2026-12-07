@@ -749,14 +749,30 @@ fn codex_without_its_command_says_it_isnt_installed_instead_of_not_logged_in() {
 }
 
 #[test]
-fn claude_code_without_the_claude_command_keeps_its_notes_since_its_ide_extensions_run_without_it() {
+fn claude_code_without_the_claude_command_says_it_isnt_installed_beside_the_desktop_apps_notes() {
     let code = AppEntry {
         active: ActiveAccount::None,
-        ..entry(api::App::ClaudeCode, vec![])
+        ..entry(api::App::ClaudeCode, vec![account("work", unknown())])
+    };
+    let desktop = AppEntry {
+        active: ActiveAccount::None,
+        ..entry(api::App::ClaudeDesktop, vec![account("work", unknown())])
     };
     assert_eq!(
-        render(&snapshot(vec![code]), &[App::ClaudeCode], Style::Plain, &TimeZone::UTC),
-        ["", "CLAUDE CODE", "", "  ! not logged in", "  no saved accounts", ""]
+        render(
+            &snapshot(vec![code, desktop]),
+            &[App::ClaudeCode],
+            Style::Plain,
+            &TimeZone::UTC
+        )[1..6],
+        [
+            "CLAUDE   ● code  ○ desktop",
+            "",
+            "  ! claude-code isn't installed: there's no claude command on your PATH; install it to use claude-code \
+             with hotswap",
+            "  ! desktop: not logged in",
+            "",
+        ]
     );
 }
 
