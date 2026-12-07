@@ -213,6 +213,7 @@ mod tests {
             codex_home: PathBuf::from("/nowhere/home/.codex"),
             folders: Folders::moved_to(PathBuf::from("/nowhere/hs")),
             path: None,
+            pathext: None,
         }
     }
 

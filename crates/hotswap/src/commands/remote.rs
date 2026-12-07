@@ -3,9 +3,10 @@
 //! question and its browser sign-in, and `remote attach`, which becomes `claude attach` in this terminal.
 
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::Path;
 use std::process::Command;
 
-use hotswap_adapters::{AttachFiles, Env, interrupt};
+use hotswap_adapters::{AttachFiles, Env, ProgramSearch, interrupt, program_to_run};
 use hotswap_core::output::Printout;
 use hotswap_core::output::remote::{self as text, ShellHook, SignInEnd};
 use hotswap_core::output::style::Style;
@@ -32,17 +33,19 @@ enum RemoteError {
     Run(#[source] io::Error),
 }
 
-/// What the command's terminal and shell are: colors, and the shell hook.
+/// What the command's terminal and shell are: colors, the shell hook, and where programs are found.
 struct Here {
     style: Style,
     hook: ShellHook,
+    search: ProgramSearch,
 }
 
 impl Here {
-    fn new() -> Self {
+    fn new(env: &Env) -> Self {
         Self {
             style: Format::for_stdout().style,
             hook: output::shell_hook(),
+            search: env.program_search(),
         }
     }
 }
@@ -54,7 +57,7 @@ impl Here {
 ///
 /// Returns why the command failed, as its report: a refusal's, or one made of the error's message.
 pub fn run(client: &Client, action: RemoteAction, env: &Env) -> Result<(), Failed> {
-    let here = Here::new();
+    let here = Here::new(env);
     let style = here.style;
     run_action(client, action, env, &here).map_err(|error| match error {
         RemoteError::Output(failed) => failed,
@@ -117,7 +120,7 @@ fn run_action(client: &Client, action: RemoteAction, env: &Env, here: &Here) -> 
         RemoteAction::Attach(request) => {
             let queued = matches!(request, Request::RemoteAttach { queued: Some(_), .. });
             match call(&request)?.outcome {
-                Outcome::RemoteAttach { command: given, .. } => attach(&given),
+                Outcome::RemoteAttach { command: given, .. } => attach(&given, here),
                 // Nothing was queued for this terminal: the hook ran at an ordinary prompt.
                 Outcome::NothingQueued { message: None } => Ok(()),
                 Outcome::NothingQueued { message: Some(line) } => {
@@ -195,7 +198,7 @@ fn sign_in_here(
     set(request, |_, after| *after = true);
     let end = if io::stdin().is_terminal() {
         output::print(&format!("{}\n", text::sign_in_prompt(&sign_in.account)));
-        match interrupt::outlast(|| command(&sign_in.command).status()) {
+        match interrupt::outlast(|| command(&sign_in.command, here).status()) {
             Err(error) => SignInEnd::CouldNotRun(error.to_string()),
             Ok(status) if !status.success() => SignInEnd::Cancelled(match status.code() {
                 Some(code) => format!("exited with code {code}"),
@@ -256,8 +259,8 @@ fn refused(error: ClientError, style: Style) -> RemoteError {
 }
 
 /// Shows the session in this terminal: on Unix this process becomes `claude attach`.
-fn attach(given: &ClaudeCommand) -> Result<(), RemoteError> {
-    run_here(command(given))
+fn attach(given: &ClaudeCommand, here: &Here) -> Result<(), RemoteError> {
+    run_here(command(given, here))
 }
 
 #[cfg(unix)]
@@ -273,9 +276,9 @@ fn run_here(mut command: Command) -> Result<(), RemoteError> {
 }
 
 /// The `claude` command as the daemon gave it: in its folder, without the variables it removes, with the
-/// ones it sets.
-fn command(given: &ClaudeCommand) -> Command {
-    let mut command = Command::new(&given.program);
+/// ones it sets. It runs from where this terminal's `PATH` finds it, so a `claude.cmd` on Windows runs too.
+fn command(given: &ClaudeCommand, here: &Here) -> Command {
+    let mut command = Command::new(program_to_run(Path::new(&given.program), &here.search));
     command.args(&given.args);
     if let Some(cwd) = &given.cwd {
         command.current_dir(cwd);

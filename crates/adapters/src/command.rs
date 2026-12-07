@@ -1,6 +1,6 @@
 //! Finding an OS command, running it, and reading its answer.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,20 +29,80 @@ pub(crate) fn run<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S]) -> Re
     )))
 }
 
-/// The first of the candidates that is there to run: itself when it is a path, or the first match on
-/// `path` for a bare name.
-pub(crate) fn find_program(candidates: &[PathBuf], path: Option<&OsStr>) -> Option<PathBuf> {
-    candidates.iter().find_map(|candidate| locate(candidate, path))
+/// Where a program named without a folder is looked for: the folders on `PATH`, and on Windows the
+/// extensions in `PATHEXT`, which Windows tries in turn on a name that has none, so `claude` is found as
+/// `claude.cmd`. Both come from the environment of the process that looks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProgramSearch {
+    pub path: Option<OsString>,
+    pub pathext: Option<OsString>,
 }
 
-fn locate(candidate: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
+/// The extensions Windows runs a program by when `PATHEXT` isn't set: its own default.
+const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
+
+/// The first of the candidates that is there to run: itself when it is a path, or the first match on
+/// `PATH` for a bare name.
+pub(crate) fn find_program(candidates: &[PathBuf], search: &ProgramSearch) -> Option<PathBuf> {
+    let extensions = if cfg!(windows) {
+        windows_extensions(search.pathext.as_deref())
+    } else {
+        Vec::new()
+    };
+    find_among(candidates, search.path.as_deref(), &extensions)
+}
+
+/// The program to run for `program`: where the lookup finds it, so a `.cmd` found through `PATHEXT` runs,
+/// which starting a bare name wouldn't find, or `program` as given when it isn't found.
+pub fn program_to_run(program: &Path, search: &ProgramSearch) -> PathBuf {
+    find_program(&[program.to_owned()], search).unwrap_or_else(|| program.to_owned())
+}
+
+/// The extensions `PATHEXT` lists, in order, or Windows' default ones when it is unset or empty.
+fn windows_extensions(pathext: Option<&OsStr>) -> Vec<String> {
+    let listed = pathext.map(|pathext| pathext.to_string_lossy().into_owned());
+    let list = listed
+        .as_deref()
+        .filter(|list| !list.trim().is_empty())
+        .unwrap_or(DEFAULT_PATHEXT);
+    list.split(';')
+        .map(str::trim)
+        .filter(|extension| !extension.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The lookup, with the extensions to try on a name that has none: none on Unix, where a name is its file.
+fn find_among(candidates: &[PathBuf], path: Option<&OsStr>, extensions: &[String]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find_map(|candidate| locate(candidate, path, extensions))
+}
+
+fn locate(candidate: &Path, path: Option<&OsStr>, extensions: &[String]) -> Option<PathBuf> {
+    let names = file_names(candidate, extensions);
     let bare = !candidate.is_absolute() && candidate.components().count() == 1;
     if !bare {
-        return is_program(candidate).then(|| candidate.to_owned());
+        return names.into_iter().find(|name| is_program(name));
     }
     std::env::split_paths(path?)
-        .map(|folder| folder.join(candidate).with_extension(std::env::consts::EXE_EXTENSION))
-        .find(|path| is_program(path))
+        .find_map(|folder| names.iter().map(|name| folder.join(name)).find(|path| is_program(path)))
+}
+
+/// The files a candidate may be, in the order they are tried: itself when it has an extension or there are
+/// none to try, else itself with each extension.
+fn file_names(candidate: &Path, extensions: &[String]) -> Vec<PathBuf> {
+    if extensions.is_empty() || candidate.extension().is_some() {
+        return vec![candidate.to_owned()];
+    }
+    extensions
+        .iter()
+        .map(|extension| {
+            let mut name = candidate.as_os_str().to_owned();
+            name.push(extension);
+            PathBuf::from(name)
+        })
+        .collect()
 }
 
 /// Whether a program is there that can be run.
@@ -59,4 +119,89 @@ fn may_run(metadata: &fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn may_run(_metadata: &fs::Metadata) -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn extensions(list: &[&str]) -> Vec<String> {
+        list.iter().map(|extension| (*extension).to_owned()).collect()
+    }
+
+    #[test]
+    fn pathext_lists_the_extensions_in_order_and_windows_default_stands_in_when_unset() {
+        assert_eq!(
+            windows_extensions(Some(OsStr::new(".EXE;.CMD;;.BAT "))),
+            [".EXE", ".CMD", ".BAT"]
+        );
+        let default = windows_extensions(None);
+        assert_eq!(default[..4], [".COM", ".EXE", ".BAT", ".CMD"]);
+        assert_eq!(windows_extensions(Some(OsStr::new(""))), default);
+    }
+
+    #[test]
+    fn a_name_without_an_extension_is_tried_with_each_one() {
+        let windows = extensions(&[".EXE", ".CMD"]);
+        assert_eq!(
+            file_names(Path::new("claude"), &windows),
+            [PathBuf::from("claude.EXE"), PathBuf::from("claude.CMD")]
+        );
+        assert_eq!(
+            file_names(Path::new("codex.exe"), &windows),
+            [PathBuf::from("codex.exe")]
+        );
+        assert_eq!(file_names(Path::new("claude"), &[]), [PathBuf::from("claude")]);
+    }
+
+    /// A file that may be run, at `path`.
+    fn program_at(path: &Path) {
+        fs::write(path, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_npm_cmd_shim_on_path_is_found_through_pathext() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        // npm leaves a shell script without an extension beside the shim, which Windows can't run.
+        program_at(&first.join("claude"));
+        program_at(&second.join("claude.cmd"));
+        let path = std::env::join_paths([&first, &second]).unwrap();
+        let windows = extensions(&[".exe", ".cmd"]);
+
+        assert_eq!(
+            find_among(&[PathBuf::from("claude")], Some(&path), &windows),
+            Some(second.join("claude.cmd"))
+        );
+        assert_eq!(
+            find_among(&[first.join("claude")], None, &windows),
+            None,
+            "a path without an extension is tried with each one too"
+        );
+        assert_eq!(
+            find_among(&[PathBuf::from("claude")], Some(&path), &[]),
+            Some(first.join("claude"))
+        );
+    }
+
+    #[test]
+    fn a_program_that_is_found_runs_from_where_it_is_found_and_one_that_isnt_runs_as_named() {
+        let dir = tempfile::tempdir().unwrap();
+        program_at(&dir.path().join("claude"));
+        let search = ProgramSearch {
+            path: Some(dir.path().as_os_str().to_owned()),
+            pathext: None,
+        };
+        if cfg!(unix) {
+            assert_eq!(program_to_run(Path::new("claude"), &search), dir.path().join("claude"));
+        }
+        assert_eq!(program_to_run(Path::new("missing"), &search), PathBuf::from("missing"));
+    }
 }

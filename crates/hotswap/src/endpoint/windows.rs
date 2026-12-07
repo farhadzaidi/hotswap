@@ -82,6 +82,7 @@ mod tests {
             codex_home: PathBuf::from(r"C:\Users\u\.codex"),
             folders,
             path: None,
+            pathext: None,
         }
     }
 

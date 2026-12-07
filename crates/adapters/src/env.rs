@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::apps::codex::sign_in::CodexSignInHomes;
+use crate::command::ProgramSearch;
 use crate::storage::password_store::PasswordStore;
 use crate::storage::store::FileStore;
 use crate::storage::vault::FileVault;
@@ -33,6 +34,18 @@ pub struct Env {
     pub folders: Folders,
     /// `PATH`, which the background service carries so the daemon finds the same `codex` the user does.
     pub path: Option<OsString>,
+    /// `PATHEXT`: on Windows, the extensions a program named without one is found by.
+    pub pathext: Option<OsString>,
+}
+
+impl Env {
+    /// Where this process looks for a program it is given by name.
+    pub fn program_search(&self) -> ProgramSearch {
+        ProgramSearch {
+            path: self.path.clone(),
+            pathext: self.pathext.clone(),
+        }
+    }
 }
 
 /// hotswap's own folders.
@@ -69,6 +82,7 @@ impl Env {
             codex_home: var(CODEX_HOME_VAR).map_or_else(|| home.join(CODEX_FOLDER), PathBuf::from),
             folders,
             path: var(PATH_VAR),
+            pathext: var(PATHEXT_VAR),
             home,
         })
     }
@@ -76,6 +90,8 @@ impl Env {
 
 /// The variable that lists the folders programs are found in.
 pub(crate) const PATH_VAR: &str = "PATH";
+/// The variable that lists, on Windows, the extensions a program is found by.
+const PATHEXT_VAR: &str = "PATHEXT";
 
 /// The name of hotswap's folders inside the OS's own app folders.
 pub(crate) const APP_FOLDER: &str = "hotswap";
@@ -137,6 +153,7 @@ impl Env {
             codex_home: home.join(".codex"),
             folders: Folders::moved_to(home.join("hs")),
             path: None,
+            pathext: None,
         }
     }
 }
@@ -332,6 +349,7 @@ mod tests {
             codex_home: PathBuf::new(),
             folders,
             path: None,
+            pathext: None,
         };
         assert_eq!(env.install_path(), local.join(r"Programs\hotswap\hotswap.exe"));
     }

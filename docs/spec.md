@@ -2005,7 +2005,10 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     the desktop app on Linux and Windows (`PLAT-03`), or on macOS without the app;
   - or its command isn't found where the client runs it: `claude` on `PATH` for `claude-code`, and
     `codex` as `doctor` finds it for its version (the configured command, `PATH`, then the Codex app's
-    own). Claude Code's IDE extensions don't count: hotswap needs the `claude` command.
+    own). Claude Code's IDE extensions don't count: hotswap needs the `claude` command. On Windows a
+    command named without an extension is found as Windows finds it, with each extension in `PATHEXT`
+    in turn (Windows' default list when it is unset), so an npm-installed `claude.cmd` or `codex.cmd`
+    counts. hotswap then runs a command from where it found it, which is how a `.cmd` runs at all.
 
   Every command that shows an app's state judges absence this one way and says it in one line, which
   names the app, says why, and, where something can be done, what:
@@ -2115,8 +2118,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   `open -a <path>`. When the configured app doesn't exist, the app is not installed: it is never
   running, and nothing is quit or opened.
   - **Linux:** the Codex command-line tool only; there is no Codex app and no default location.
-  - **Windows:** the Codex command-line tool only, as on Linux: `codex.exe` from Codex's installer is
-    found on `PATH`. hotswap neither quits nor reopens a Codex app on Windows.
+  - **Windows:** the Codex command-line tool only, as on Linux: `codex.exe` from Codex's installer, or
+    npm's `codex.cmd`, is found on `PATH` through `PATHEXT` (`INST-06`). hotswap neither quits nor
+    reopens a Codex app on Windows.
 - **PLAT-05** On macOS, `tools/install.sh` signs the binary with a local self-signed identity that is
   kept in its own keychain. The identity stays the same across builds, so a Keychain "Always Allow"
   for hotswap lasts across rebuilds. Without that identity, builds are signed ad hoc, and macOS asks

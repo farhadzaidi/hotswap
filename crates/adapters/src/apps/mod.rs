@@ -178,7 +178,12 @@ mod tests {
     async fn an_app_missing_from_its_configured_path_never_runs_and_nothing_is_quit_or_opened() {
         let dir = tempfile::tempdir().unwrap();
         let codex_app = dir.path().join("ChatGPT.app");
-        let cli = Cli::new(None, Some(&codex_app), dir.path(), None);
+        let cli = Cli::new(
+            None,
+            Some(&codex_app),
+            dir.path(),
+            crate::command::ProgramSearch::default(),
+        );
         for app in [
             AppProcess::claude_desktop(Some(dir.path().join("Claude.app"))),
             AppProcess::codex(Some(codex_app), cli),

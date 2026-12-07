@@ -15,7 +15,6 @@ mod services;
 mod storage;
 mod system;
 
-use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use hotswap_core::model::App;
@@ -29,6 +28,7 @@ pub use apps::claude_code::sessions::SessionFiles;
 pub use apps::codex::sign_in::CodexSignInHomes;
 pub use apps::codex::{CodexConfig, codex_config};
 pub use apps::{AppLoginSlot, AppProcess};
+pub use command::{ProgramSearch, program_to_run};
 pub use env::{Env, EnvError, Folders, LOCK_FILE, SOCKET_FILE};
 pub use files::create_private_dir;
 #[cfg(unix)]
@@ -82,7 +82,7 @@ impl RealPorts {
             paths.codex.as_deref(),
             codex_app.as_deref(),
             &env.codex_home,
-            env.path.clone(),
+            env.program_search(),
         );
         let passwords = PasswordStore::new(&env.folders, debug.file_stores);
         let remote_config = RemoteFolders::new(env, &passwords);
@@ -107,7 +107,7 @@ impl RealPorts {
             watcher: FileWatcher::default(),
             sign_in_homes: CodexSignInHomes::new(&env.folders),
             remote_config,
-            claude_cli: ClaudeProgram,
+            claude_cli: ClaudeProgram::new(env.program_search()),
             attach_markers: AttachFiles::new(&env.folders),
         }
     }
@@ -205,15 +205,15 @@ pub fn codex_commands(paths: &Paths) -> Vec<PathBuf> {
     apps::codex::commands::candidates(paths.codex.as_deref(), codex_app(paths).as_deref())
 }
 
-/// Where the app's command is, for the paths in the settings and this `PATH`: the first of its commands
+/// Where the app's command is, for the paths in the settings and this search: the first of its commands
 /// that is there to run, found as the daemon finds the command it signs in with. `None` for an app with no
 /// command, or when none is there.
-pub fn find_command(app: App, paths: &Paths, path: Option<&OsStr>) -> Option<PathBuf> {
+pub fn find_command(app: App, paths: &Paths, search: &ProgramSearch) -> Option<PathBuf> {
     let candidates = match app {
         App::Codex => codex_commands(paths),
         App::ClaudeCode | App::ClaudeDesktop => app.command().map(PathBuf::from).into_iter().collect(),
     };
-    command::find_program(&candidates, path)
+    command::find_program(&candidates, search)
 }
 
 /// Where the settings say the Claude desktop app is, or `None` on an OS the app isn't made for.
@@ -281,6 +281,7 @@ mod tests {
             codex_home: home.join(".codex"),
             folders: Folders::moved_to(dir.path().join("hs")),
             path: None,
+            pathext: None,
             home,
         };
         let mut settings = Settings::default();

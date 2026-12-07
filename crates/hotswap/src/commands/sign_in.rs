@@ -7,7 +7,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, ExitStatus};
 
-use hotswap_adapters::interrupt;
+use hotswap_adapters::{ProgramSearch, interrupt, program_to_run};
 use hotswap_core::model::App;
 use hotswap_core::output::command_not_installed;
 use hotswap_protocol::reply::Outcome;
@@ -37,12 +37,13 @@ pub enum SignInError {
 }
 
 /// Signs in to another account for `app`, and returns the daemon's last result. `environment` is where
-/// this command runs the app, which the daemon checks the app's setup against.
+/// this command runs the app, which the daemon checks the app's setup against, and `search` is where it
+/// finds the program the daemon names.
 ///
 /// # Errors
 ///
 /// Returns an error when the daemon can't be reached or refuses, or the app's sign-in fails.
-pub fn run(client: &Client, app: App, environment: Environment) -> Result<Reply, SignInError> {
+pub fn run(client: &Client, app: App, environment: Environment, search: &ProgramSearch) -> Result<Reply, SignInError> {
     let started = client.call(&Request::SignInBegin {
         app: app.into(),
         environment: Some(environment),
@@ -52,7 +53,7 @@ pub fn run(client: &Client, app: App, environment: Environment) -> Result<Reply,
     };
     let sign_in = sign_in.clone();
     let outcome = match step {
-        SignInStep::Run(command) => run_interactive(app, command),
+        SignInStep::Run(command) => run_interactive(app, command, search),
         // The desktop app signs in in the app, and the result says how to save the account after.
         SignInStep::InApp => return Ok(started),
         SignInStep::Other => Err(SignInError::UnknownStep),
@@ -69,13 +70,14 @@ pub fn run(client: &Client, app: App, environment: Environment) -> Result<Reply,
 /// Runs the command in this terminal and waits for it to succeed. Ctrl-C ends the command, and this
 /// process lives on to cancel the sign-in.
 ///
-/// The daemon names the command, found on its own `PATH`, and this process runs it on the person's. The
-/// command line refused an app whose command it couldn't find, but only running it tells for sure that the
-/// program the daemon named is there.
-fn run_interactive(app: App, command: &RunCommand) -> Result<(), SignInError> {
+/// The daemon names the command, found on its own `PATH`, and this process runs it from where the person's
+/// finds it, so a `.cmd` found through `PATHEXT` runs too. The command line refused an app whose command it
+/// couldn't find, but only running it tells for sure that the program the daemon named is there.
+fn run_interactive(app: App, command: &RunCommand, search: &ProgramSearch) -> Result<(), SignInError> {
     let program = program_name(Path::new(&command.program));
+    let to_run = program_to_run(Path::new(&command.program), search);
     let status = interrupt::outlast(|| {
-        Command::new(&command.program)
+        Command::new(&to_run)
             .args(&command.args)
             .envs(&command.add_env)
             .status()

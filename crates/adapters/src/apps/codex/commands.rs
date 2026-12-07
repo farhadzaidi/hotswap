@@ -1,7 +1,6 @@
 //! The Codex app's control: which `codex` command to run, restarting Codex's daemon, continuing a
 //! thread, and the command a person signs in with.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -11,7 +10,7 @@ use sysinfo::{ProcessRefreshKind, UpdateKind};
 
 use crate::apps::AppProgram;
 use crate::apps::bundle::Bundle;
-use crate::command::find_program;
+use crate::command::{ProgramSearch, find_program, program_to_run};
 use crate::io_error;
 use crate::system::processes;
 
@@ -74,8 +73,8 @@ impl AppProgram for CodexApp {
 pub(crate) struct Cli {
     candidates: Vec<PathBuf>,
     codex_home: PathBuf,
-    /// The daemon's `PATH`, which the service carries from install time.
-    path: Option<OsString>,
+    /// Where the daemon looks for a bare name: its `PATH`, which the service carries from install time.
+    search: ProgramSearch,
 }
 
 /// The `codex` commands to try, in order.
@@ -93,27 +92,27 @@ impl Cli {
         configured: Option<&Path>,
         codex_app: Option<&Path>,
         codex_home: &Path,
-        path: Option<OsString>,
+        search: ProgramSearch,
     ) -> Self {
         Self {
             candidates: candidates(configured, codex_app),
             codex_home: codex_home.to_owned(),
-            path,
+            search,
         }
     }
 
     /// The first candidate that is there, with a bare name found on `PATH`. When none is, the bare name,
     /// for whoever runs it to find on a `PATH` of its own.
     fn program(&self) -> PathBuf {
-        find_program(&self.candidates, self.path.as_deref()).unwrap_or_else(|| PathBuf::from(CODEX_PROGRAM))
+        find_program(&self.candidates, &self.search).unwrap_or_else(|| PathBuf::from(CODEX_PROGRAM))
     }
 
     /// Runs `codex <args>` with the first candidate that starts, for the same `CODEX_HOME` hotswap
-    /// manages.
+    /// manages. Each runs from where the lookup finds it, so a `codex.cmd` on Windows runs too.
     fn run(&self, args: &[&str]) -> Result<(), PortError> {
         let command = args.first().copied().unwrap_or_default();
         for candidate in &self.candidates {
-            let output = Command::new(candidate)
+            let output = Command::new(program_to_run(candidate, &self.search))
                 .args(args)
                 .env(CODEX_HOME_VAR, &self.codex_home)
                 .stdin(Stdio::null())
@@ -209,7 +208,7 @@ mod tests {
             Some(Path::new("/opt/codex")),
             Some(Path::new("/Apps/C.app")),
             Path::new("/h"),
-            None,
+            ProgramSearch::default(),
         );
         assert_eq!(
             cli.candidates,
@@ -239,14 +238,20 @@ mod tests {
         let on_path = dir.path().join("bin");
         std::fs::create_dir(&on_path).unwrap();
         let found = program_in(&on_path, "codex");
-        let path = Some(std::env::join_paths([dir.path().join("empty"), on_path]).unwrap());
+        let path = ProgramSearch {
+            path: Some(std::env::join_paths([dir.path().join("empty"), on_path]).unwrap()),
+            pathext: None,
+        };
         let configured = program_in(dir.path(), "configured");
         let missing = dir.path().join("missing");
 
-        let cli = |configured: &Path, path: Option<OsString>| Cli::new(Some(configured), None, Path::new("/h"), path);
+        let cli = |configured: &Path, search: ProgramSearch| Cli::new(Some(configured), None, Path::new("/h"), search);
         assert_eq!(cli(&configured, path.clone()).program(), configured);
         assert_eq!(cli(&missing, path).program(), found);
-        assert_eq!(cli(&missing, None).program(), PathBuf::from("codex"));
+        assert_eq!(
+            cli(&missing, ProgramSearch::default()).program(),
+            PathBuf::from("codex")
+        );
     }
 
     #[cfg(unix)]
@@ -255,7 +260,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let plain = dir.path().join("codex");
         std::fs::write(&plain, "").unwrap();
-        let cli = Cli::new(Some(&plain), None, Path::new("/h"), None);
+        let cli = Cli::new(Some(&plain), None, Path::new("/h"), ProgramSearch::default());
         assert_eq!(cli.program(), PathBuf::from("codex"));
     }
 
@@ -276,7 +281,7 @@ mod tests {
         let cli = Cli {
             candidates: vec![dir.path().join("missing"), script],
             codex_home: PathBuf::from("/codex-home"),
-            path: None,
+            search: ProgramSearch::default(),
         };
         cli.run(&["queue", "--thread", "t1"]).unwrap();
         assert_eq!(fs::read_to_string(seen).unwrap(), "/codex-home queue --thread t1\n");
@@ -294,7 +299,7 @@ mod tests {
         let cli = Cli {
             candidates: vec![script],
             codex_home: PathBuf::from("/h"),
-            path: None,
+            search: ProgramSearch::default(),
         };
         let error = cli.run(&["queue"]).unwrap_err().to_string();
         assert!(error.starts_with("`codex queue` failed"), "{error}");

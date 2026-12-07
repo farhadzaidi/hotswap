@@ -153,6 +153,7 @@ mod tests {
             codex_home: PathBuf::from("/home/u/.codex"),
             folders: Folders::moved_to(PathBuf::from("/tmp/hs")),
             path: None,
+            pathext: None,
         };
         let address = address(&env);
         assert_eq!(address.path, Path::new("/tmp/hs/hotswap.sock"));

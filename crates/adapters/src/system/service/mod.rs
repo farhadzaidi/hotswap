@@ -242,6 +242,7 @@ mod testing {
                 Folders::defaults(Path::new("/Users/u"))
             },
             path: None,
+            pathext: None,
         }
     }
 

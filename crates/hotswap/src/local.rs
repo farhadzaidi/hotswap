@@ -107,7 +107,7 @@ pub fn codex_hook_approved(env: &Env) -> bool {
 /// Where the app's command is, on this process's `PATH` and where the settings say: whether the app is
 /// installed where this command runs it. Everything that shows whether an app is installed asks this.
 fn find_command(env: &Env, app: App, paths: &Paths) -> Option<PathBuf> {
-    hotswap_adapters::find_command(app, paths, env.path.as_deref())
+    hotswap_adapters::find_command(app, paths, &env.program_search())
 }
 
 /// The apps with a command that isn't found. Which of them that makes absent is `core`'s to say.
