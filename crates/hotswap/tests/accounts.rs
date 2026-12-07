@@ -259,6 +259,28 @@ fn commands_for_codex_in_the_keyring_or_a_missing_desktop_app_are_refused() {
 }
 
 #[test]
+fn a_missing_desktop_apps_records_commands_still_reach_its_saved_accounts() {
+    let machine = Machine::new();
+    machine.install_binary();
+    assert!(machine.run("install --no-service").succeeded());
+
+    // Nothing is saved for the desktop app here, so reaching its accounts at all says no account is
+    // named so, where the app's absence used to refuse first.
+    for args in [
+        "claude-desktop reserve work",
+        "claude-desktop rename work job",
+        "claude-desktop remove work",
+    ] {
+        let run = machine.run(args);
+        assert_eq!(run.code, Some(1), "{args}: {run:?}");
+        assert_eq!(
+            run.stderr, "hotswap: claude-desktop: no saved account is named work\n",
+            "{args}"
+        );
+    }
+}
+
+#[test]
 fn claude_code_login_saves_the_account_claude_signs_in_to() {
     let machine = Machine::new();
     machine.claude_code_signs_in(WORK);

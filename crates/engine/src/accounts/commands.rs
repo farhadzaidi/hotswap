@@ -100,12 +100,17 @@ impl<P: Ports> Engine<P> {
         Ok(Answer::Renamed { app, key, old })
     }
 
-    /// Forgets the app's saved login for the account, and the account once no login is left.
+    /// Forgets the app's saved login for the account, and the account once no login is left. The login the
+    /// app uses stays; an absent app uses none, and what it left behind isn't read.
     pub(crate) async fn remove(&mut self, app: App, key: AccountKey) -> Result<Answer, EngineError> {
         let name = self
             .name(app, &key)
             .ok_or_else(|| EngineError::missing("find the account"))?;
-        if self.save_active(app, SaveReason::Refresh).await?.key() == Some(&key) {
+        let absent = self
+            .setup_problem(app, &[])
+            .await
+            .is_some_and(|problem| problem.means_absent());
+        if !absent && self.save_active(app, SaveReason::Refresh).await?.key() == Some(&key) {
             return Err(Refusal::ActiveLogin { app, name }.into());
         }
         self.ports

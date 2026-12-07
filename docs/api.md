@@ -509,7 +509,10 @@ first account is back; and `setup_problem`, `signed_out`, and `app_did_not_quit`
   and `-`, and `list` is reserved for `hotswap reset list`; errors: `name_taken` (also for `list`),
   `bad_request`.
 - `removed` carries `app` and `account` (`{key, name}`). It refuses the active login with
-  `active_login`.
+  `active_login`, except for an absent app, which has none.
+- An app whose `setup_problem` is `not_installed` or `not_available` is absent: these three change only
+  hotswap's records of it, so they go ahead, while the requests that act on its live login are refused
+  with `setup_problem`. Any other setup problem refuses these too.
 
 ### `accounts.reset`
 

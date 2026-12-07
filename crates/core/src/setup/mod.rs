@@ -7,6 +7,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::installed::Reach;
 use crate::model::App;
 use crate::session;
 
@@ -47,6 +48,13 @@ impl SetupProblem {
     /// are `not_installed` and `not_available`.
     pub fn means_absent(&self) -> bool {
         matches!(self, SetupProblem::NotInstalled { .. } | SetupProblem::NotAvailable)
+    }
+
+    /// Whether the problem refuses a change that acts on the app this far. An absent app has no login to
+    /// act on, but hotswap's records of it outlive it, so its absence refuses only what acts on its live
+    /// login. Any other problem refuses every change: the app is there, and bypasses the saved login.
+    pub fn refuses(&self, reach: Reach) -> bool {
+        reach.needs_the_app() || !self.means_absent()
     }
 }
 
@@ -123,6 +131,24 @@ mod tests {
 
     fn problem_text(setup: &Result<Setup, String>, set_variables: &[&str]) -> Option<String> {
         problem(setup, &names(set_variables)).map(|problem| problem.to_string())
+    }
+
+    #[test]
+    fn an_absent_app_refuses_only_what_acts_on_its_live_login_and_other_problems_refuse_every_change() {
+        let absent = SetupProblem::NotAvailable;
+        assert!(absent.refuses(Reach::LiveLogin));
+        assert!(!absent.refuses(Reach::Records));
+        let elsewhere = SetupProblem::NotInstalled {
+            path: String::from("/Applications/Claude.app"),
+        };
+        assert!(!elsewhere.refuses(Reach::Records));
+        for problem in [
+            SetupProblem::Keyring,
+            SetupProblem::Environment(names(&["ANTHROPIC_API_KEY"])),
+        ] {
+            assert!(problem.refuses(Reach::LiveLogin), "{problem}");
+            assert!(problem.refuses(Reach::Records), "{problem}");
+        }
     }
 
     #[test]

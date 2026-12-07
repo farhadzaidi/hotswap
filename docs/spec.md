@@ -99,8 +99,9 @@ code or test names.
   counts as a problem too.
   - `use`, `next`, `reserve`, `rename`, `remove`, `reset`, and `login` refuse with one line:
     `<app>: <problem>. hotswap won't manage it until that's fixed.` A problem that makes the app absent
-    has nothing to fix, so they refuse with its absence line instead (`INST-06`); `use`, `next`, `reset`,
-    and `login` say it before they ask the daemon.
+    has nothing to fix, so only `use`, `next`, `reset`, and `login`, which act on its live login, refuse
+    it, with its absence line instead, and say it before they ask the daemon. `reserve`, `rename`, and
+    `remove` change only hotswap's records, which outlive the app, so they go ahead (`INST-06`).
   - `list` and `doctor` show the problem (`LIST-08`, `INST-05`).
   - A hook judges its session's own environment instead (`LIMIT-05`).
 
@@ -132,7 +133,8 @@ code or test names.
   reserve marks, and signed-out marks stay with the account.
 - **ACCT-07** `hotswap <app> remove <name>` forgets that app's saved login for the account. The
   account itself goes when no saved login is left. hotswap refuses to remove the active login and says
-  to switch to another account first.
+  to switch to another account first. An absent app (`INST-06`) has no active login, so any of its saved
+  logins can go, and what it left on disk isn't read.
 - **ACCT-08** The reserve mark belongs to an app's saved login, not to the whole account.
 - **ACCT-09** `list` is a reserved name, because `hotswap reset list` shows the banked resets
   (`RESET-17`): with an account named `list`, the command would be ambiguous. `rename` refuses it, and a
@@ -1613,7 +1615,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   and the rest of each app's setup by itself. It never receives the variables' values.
 - **API-31** While an app has a setup problem, a request that changes its accounts or logins is refused
   with `setup_problem`: `accounts.use`, `accounts.next`, `accounts.set_reserve`, `accounts.rename`,
-  `accounts.remove`, `accounts.reset`, and `sign_in.begin`.
+  `accounts.remove`, `accounts.reset`, and `sign_in.begin`. A problem that makes the app absent
+  (`not_installed`, `not_available`) refuses only those that act on its live login: `accounts.use`,
+  `accounts.next`, `accounts.reset`, and `sign_in.begin` (`INST-06`).
 - **API-32** `hotswap list --json` prints the snapshot that `accounts.list` gives with `refresh` and the
   command's environment. `hotswap list` draws the same snapshot as text (`LIST`), and `hotswap reset
   list` draws its banked resets (`RESET-17`). Neither needs a request of its own.
@@ -2031,12 +2035,12 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   (`RESET-14`): it leaves an absent one out, prints its line on standard error as a note, and goes on
   with the other; with neither installed, it refuses with both lines.
 
-  The commands that manage only hotswap's own records still run for an app whose command is missing:
-  `reserve`, `rename`, `remove`, and `auto`, so a saved login can be removed after its app is
-  uninstalled. So do `list`, which shows the absence line itself (`LIST-08`), and `reset list`. The
-  desktop app's absence is a setup problem, for which the daemon refuses `reserve`, `rename`, and
-  `remove` too (`APP-02`). `remote` takes only `claude-code` and works through the remote account, not
-  Claude Code's login, so it isn't refused here.
+  The commands that manage only hotswap's own records still run for an absent app: `reserve`, `rename`,
+  `remove`, and `auto`, so a saved login can be removed after its app is uninstalled (`ACCT-07`). So do
+  `list`, which shows the absence line itself (`LIST-08`), and `reset list`. The daemon, which judges the
+  desktop app's absence as a setup problem, lets them through too (`APP-02`, `API-31`). `remote` takes
+  only `claude-code` and works through the remote account, not Claude Code's login, so it isn't refused
+  here.
 
 ## Secrets and privacy (`SEC`)
 

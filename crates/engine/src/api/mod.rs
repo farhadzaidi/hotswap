@@ -13,6 +13,7 @@ mod snapshot;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use hotswap_core::installed::Reach;
 use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::refusal::Refusal;
 use hotswap_core::remote::attach::TerminalKey;
@@ -296,12 +297,12 @@ impl<P: Ports> Engine<P> {
         account: &AccountRef,
         environment: Option<&Environment>,
     ) -> Result<Answer, Rejection> {
-        let (app, key) = self.target(app, account, environment).await?;
+        let (app, key) = self.target(app, account, Reach::LiveLogin, environment).await?;
         Ok(self.use_account(app, &key).await?.into())
     }
 
     async fn accounts_next(&mut self, app: api::App, environment: Option<&Environment>) -> Result<Answer, Rejection> {
-        let app = self.changing(app, environment).await?;
+        let app = self.changing(app, Reach::LiveLogin, environment).await?;
         Ok(self.next(app).await?.into())
     }
 
@@ -312,7 +313,7 @@ impl<P: Ports> Engine<P> {
         on: bool,
         environment: Option<&Environment>,
     ) -> Result<Answer, Rejection> {
-        let (app, key) = self.target(app, account, environment).await?;
+        let (app, key) = self.target(app, account, Reach::Records, environment).await?;
         Ok(self.reserve(app, key, on))
     }
 
@@ -323,7 +324,7 @@ impl<P: Ports> Engine<P> {
         new_name: String,
         environment: Option<&Environment>,
     ) -> Result<Answer, Rejection> {
-        let (app, key) = self.target(app, account, environment).await?;
+        let (app, key) = self.target(app, account, Reach::Records, environment).await?;
         let new_name = AccountName::new(new_name).map_err(|error| Rejection::bad_request("new_name", &error))?;
         Ok(self.rename(app, key, new_name)?)
     }
@@ -334,7 +335,7 @@ impl<P: Ports> Engine<P> {
         account: &AccountRef,
         environment: Option<&Environment>,
     ) -> Result<Answer, Rejection> {
-        let (app, key) = self.target(app, account, environment).await?;
+        let (app, key) = self.target(app, account, Reach::Records, environment).await?;
         Ok(self.remove(app, key).await?)
     }
 
@@ -354,7 +355,7 @@ impl<P: Ports> Engine<P> {
         if !app.spends_resets() {
             return Err(Refusal::DesktopResets.into());
         }
-        self.allows_changes(app, environment).await?;
+        self.allows_changes(app, Reach::LiveLogin, environment).await?;
         let key = self.resolve(app, account)?;
         Ok(self.spend_reset(app, key, &which).await?)
     }
@@ -407,24 +408,24 @@ impl<P: Ports> Engine<P> {
         app: api::App,
         environment: Option<&Environment>,
     ) -> Result<Answer, Rejection> {
-        let app = self.changing(app, environment).await?;
+        let app = self.changing(app, Reach::LiveLogin, environment).await?;
         Ok(self.sign_in_begin(app).await?)
     }
 
     /// The app a request changes the accounts or logins of, when its setup allows that where the client
     /// runs it.
-    async fn changing(&self, app: api::App, environment: Option<&Environment>) -> Result<App, Rejection> {
+    async fn changing(&self, app: api::App, reach: Reach, environment: Option<&Environment>) -> Result<App, Rejection> {
         let app = known_app(app)?;
-        self.allows_changes(app, environment).await?;
+        self.allows_changes(app, reach, environment).await?;
         Ok(app)
     }
 
     /// Refuses a change to the app's accounts or logins while its setup bypasses the saved login where the
-    /// client runs it.
-    async fn allows_changes(&self, app: App, environment: Option<&Environment>) -> Result<(), Rejection> {
+    /// client runs it, or, for a change to its live login, while the app isn't there at all.
+    async fn allows_changes(&self, app: App, reach: Reach, environment: Option<&Environment>) -> Result<(), Rejection> {
         match self.setup_problem(app, set_variables(environment)).await {
-            Some(problem) => Err(Refusal::SetupProblem { app, problem }.into()),
-            None => Ok(()),
+            Some(problem) if problem.refuses(reach) => Err(Refusal::SetupProblem { app, problem }.into()),
+            _ => Ok(()),
         }
     }
 
@@ -433,9 +434,10 @@ impl<P: Ports> Engine<P> {
         &self,
         app: api::App,
         account: &AccountRef,
+        reach: Reach,
         environment: Option<&Environment>,
     ) -> Result<(App, AccountKey), Rejection> {
-        let app = self.changing(app, environment).await?;
+        let app = self.changing(app, reach, environment).await?;
         Ok((app, self.resolve(app, account)?))
     }
 

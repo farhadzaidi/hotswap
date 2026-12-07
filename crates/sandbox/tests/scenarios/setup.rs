@@ -118,6 +118,77 @@ async fn every_request_that_changes_an_app_is_refused_while_its_files_have_a_pro
 }
 
 #[tokio::test]
+async fn an_absent_apps_records_still_change_but_its_live_login_is_refused() {
+    const DESKTOP: App = App::ClaudeDesktop;
+    let mut s = Scenario::two(DESKTOP).await;
+    s.world.set_setup(
+        DESKTOP,
+        Ok(Setup::ClaudeDesktop {
+            path: Some("/Applications/Claude.app".into()),
+            installed: false,
+        }),
+    );
+    let absent = "claude-desktop: not installed at /Applications/Claude.app";
+
+    let records = |request: &Request| {
+        matches!(
+            request,
+            Request::AccountsSetReserve { .. } | Request::AccountsRename { .. } | Request::AccountsRemove { .. }
+        )
+    };
+    for request in changing_requests(DESKTOP)
+        .into_iter()
+        .filter(|request| !records(request))
+    {
+        assert_eq!(refusal(s.request(request).await), absent);
+    }
+
+    let app = DESKTOP.into();
+    for request in [
+        Request::AccountsSetReserve {
+            app,
+            account: by_name("work"),
+            on: true,
+            environment: None,
+        },
+        Request::AccountsRename {
+            app,
+            account: by_name("work"),
+            new_name: String::from("job"),
+            environment: None,
+        },
+        Request::AccountsRemove {
+            app,
+            account: by_name("job"),
+            environment: None,
+        },
+    ] {
+        let reply = s.request(request).await;
+        assert!(reply.is_ok(), "{reply:?}");
+    }
+    // `personal` was the active login, which the uninstalled app no longer uses, so it can go too.
+    let remove_active = s
+        .request(Request::AccountsRemove {
+            app,
+            account: by_name("personal"),
+            environment: None,
+        })
+        .await;
+    assert!(
+        matches!(remove_active, Ok(Outcome::Removed { .. })),
+        "{remove_active:?}"
+    );
+    assert!(
+        s.engine()
+            .state()
+            .accounts
+            .iter()
+            .all(|saved| !saved.logins.contains_key(&DESKTOP))
+    );
+    assert_eq!(s.world.sign_in_homes().len(), 0);
+}
+
+#[tokio::test]
 async fn a_setup_that_cant_be_read_is_a_problem_with_the_reason() {
     let mut s = Scenario::two(App::Codex).await;
     s.world
