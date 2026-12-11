@@ -57,7 +57,9 @@ impl FileVault {
         let account = key_account(folders);
         Self(Arc::new(Inner {
             dir: folders.data.join("vault"),
-            key_item: store.item(KEY_SERVICE, &account),
+            // Through `security` on macOS, so a rebuilt hotswap, whose own signature the Keychain sees as a
+            // new program, reads it without asking.
+            key_item: store.security_tool_item(KEY_SERVICE, &account),
             fallback_item: PasswordStore::files(folders).item(KEY_SERVICE, &account),
             key: Mutex::new(None),
         }))

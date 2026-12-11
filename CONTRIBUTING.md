@@ -223,7 +223,6 @@ agent, and runs `guest-setup.sh` inside, which keeps the screen awake.
 ## Installing a build
 
 ```sh
-tools/macos/signing-identity.sh   # macOS, once
 tools/install.sh                  # macOS or Linux, after each change
 ```
 
@@ -235,11 +234,18 @@ Arguments go on to `hotswap install`, such as `--no-auto`. The build's output go
 Never run it, or any `hotswap` command, during development unless you mean to change your own setup. Use
 the sandbox instead.
 
-## Signing on macOS
+## Signing and the Keychain on macOS
 
-macOS ties a Keychain "Always Allow" to the program's signature. `tools/macos/signing-identity.sh` creates
-a self-signed code-signing identity, `hotswap Local Signing`, in a keychain of its own,
-`~/Library/Keychains/hotswap-signing.keychain-db`. Its password sits in a file only you can read, in
-hotswap's settings folder, so `install.sh` unlocks it without asking. Every build signed with it carries
-the same signature, so the Keychain asks once. Without it, builds are signed ad hoc, and macOS asks again
-after each rebuild. Running the script again changes nothing.
+`install.sh` signs each build ad hoc. The Keychain lets a program read an item without asking only when
+the program's partition is on the item's partition list, and a program signed without an Apple team has
+the partition `cdhash:<its hash>`, which changes with every build, whatever certificate signed it. So
+hotswap keeps its Keychain items (its vault key, and Claude Code's login on macOS) through
+`/usr/bin/security`, as Claude Code does: its partition is `apple-tool:`, the same for every build of
+hotswap. The secret goes to `security -i` on standard input, never in its arguments.
+
+An install from before that kept the vault key in an item only hotswap's own build could read. The
+first read through `security` asks once; `install.sh` makes that read itself, so the question comes while
+you watch, and says to click Always Allow. It also takes the signing keychain those versions made,
+`~/Library/Keychains/hotswap-signing.keychain-db`, off the keychain search list and deletes it with its
+password file: once locked, a keychain on that list can make macOS ask for its password, which nobody
+knows.

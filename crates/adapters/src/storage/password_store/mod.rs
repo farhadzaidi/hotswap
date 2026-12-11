@@ -14,6 +14,8 @@ use crate::io_error;
 
 #[cfg(target_os = "linux")]
 mod secret_service;
+/// Compiled everywhere, though only macOS has the command, so every OS checks it.
+mod security_tool;
 #[cfg(target_os = "linux")]
 use secret_service as os;
 
@@ -58,6 +60,16 @@ impl PasswordStore {
             store: self.clone(),
             service: service.to_owned(),
             account: account.to_owned(),
+            through_security_tool: false,
+        }
+    }
+
+    /// An item kept through macOS's `security` command, as Claude Code keeps its login. The item trusts
+    /// that command, whatever build of hotswap runs it, so the Keychain doesn't ask.
+    pub(crate) fn security_tool_item(&self, service: &str, account: &str) -> PasswordItem {
+        PasswordItem {
+            through_security_tool: cfg!(target_os = "macos"),
+            ..self.item(service, account)
         }
     }
 }
@@ -68,12 +80,15 @@ pub(crate) struct PasswordItem {
     store: PasswordStore,
     service: String,
     account: String,
+    /// Whether the OS's store is reached through `security` rather than the Keychain's library.
+    through_security_tool: bool,
 }
 
 impl PasswordItem {
     /// The item's secret, or `None` when there is no such item.
     pub(crate) fn read(&self) -> Result<Option<Secret<Vec<u8>>>, PortError> {
         match &self.store {
+            PasswordStore::Os if self.through_security_tool => self.with_security_tool(security_tool::read),
             PasswordStore::Os => match self.os_entry()?.get_secret() {
                 Ok(secret) => Ok(Some(Secret::new(secret))),
                 Err(os::Error::NoEntry) => Ok(None),
@@ -88,6 +103,15 @@ impl PasswordItem {
     /// Creates the item or replaces its secret.
     pub(crate) fn write(&self, secret: &[u8]) -> Result<(), PortError> {
         match &self.store {
+            // A secret too long for `security` to take on standard input goes through the library, which
+            // may ask, rather than in a process's arguments.
+            PasswordStore::Os
+                if self.through_security_tool
+                    && self
+                        .with_security_tool(|service, account| security_tool::write(service, account, secret))? =>
+            {
+                Ok(())
+            }
             PasswordStore::Os => self.os_entry()?.set_secret(secret).map_err(|error| describe(&error)),
             PasswordStore::Files(folder) => {
                 let file = self.file(folder)?;
@@ -110,6 +134,7 @@ impl PasswordItem {
     /// Removes the item, if there is one, and in the folder store any folder it leaves empty.
     pub(crate) fn delete(&self) -> Result<(), PortError> {
         match &self.store {
+            PasswordStore::Os if self.through_security_tool => self.with_security_tool(security_tool::delete),
             PasswordStore::Os => match self.os_entry()?.delete_credential() {
                 Ok(()) | Err(os::Error::NoEntry) => Ok(()),
                 Err(error) => Err(describe(&error)),
@@ -133,6 +158,18 @@ impl PasswordItem {
         } else {
             Err(PortError::new("a password store item's name can't name a file"))
         }
+    }
+
+    /// Runs `work` with `security`'s functions and the item's names.
+    fn with_security_tool<T>(&self, work: impl FnOnce(&str, &str) -> Result<T, PortError>) -> Result<T, PortError> {
+        // A unit test must never reach the user's real Keychain; this proves none does.
+        #[cfg(test)]
+        {
+            let _ = work;
+            panic!("a unit test reached the OS password store for {}", self.service);
+        }
+        #[cfg(not(test))]
+        work(&self.service, &self.account)
     }
 
     fn os_entry(&self) -> Result<os::Entry, PortError> {

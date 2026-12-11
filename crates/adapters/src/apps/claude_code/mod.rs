@@ -45,7 +45,7 @@ enum Credentials {
 impl ClaudeCodeFiles {
     pub(super) fn new(env: &Env, store: &PasswordStore) -> Self {
         let credentials = if cfg!(target_os = "macos") {
-            Credentials::Item(store.item(KEYCHAIN_SERVICE, keychain_account(env.user.as_deref())))
+            Credentials::Item(store.security_tool_item(KEYCHAIN_SERVICE, keychain_account(env.user.as_deref())))
         } else {
             Credentials::File(env.claude_dir().join(CLAUDE_CREDENTIALS_FILE))
         };

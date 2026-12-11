@@ -57,7 +57,6 @@ You need [Rust](https://rustup.rs); the right toolchain installs itself on the f
 ```sh
 git clone https://github.com/farhadzaidi/hotswap.git
 cd hotswap
-tools/macos/signing-identity.sh   # macOS only, once: keeps Keychain approvals across rebuilds
 tools/install.sh
 ```
 

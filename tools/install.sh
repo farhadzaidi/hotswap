@@ -20,9 +20,12 @@ esac
 
 install_dir="$HOME/.local/bin"
 target="$install_dir/hotswap"
-identity="hotswap Local Signing"
-keychain="$HOME/Library/Keychains/hotswap-signing.keychain-db"
-password_file="$HOME/Library/Application Support/hotswap/signing-keychain-password"
+# hotswap's own Keychain item, which keeps the key to the saved logins.
+vault_key_service="hotswap"
+vault_key_account="vault-key"
+# The signing keychain earlier versions made, and its password file, which nothing uses now.
+old_keychain="$HOME/Library/Keychains/hotswap-signing.keychain-db"
+old_password_file="$HOME/Library/Application Support/hotswap/signing-keychain-password"
 log="target/install-build.log"
 
 echo "Building the release binary (output in $log)..."
@@ -33,6 +36,29 @@ if ! cargo build --release --package hotswap >"$log" 2>&1; then
     exit 1
 fi
 
+# Takes the old signing keychain off the keychain search list, where a locked keychain makes macOS ask
+# for a password nobody knows, then deletes it and its password file. Only the list and the files are
+# touched, never the keychain's contents, so this can't ask for anything.
+remove_old_signing_keychain() {
+    local listed keep=()
+    while IFS= read -r listed; do
+        listed="${listed#"${listed%%[![:space:]]*}"}"
+        listed="${listed#\"}"
+        listed="${listed%\"}"
+        if [ -n "$listed" ] && [ "$listed" != "$old_keychain" ]; then
+            keep+=("$listed")
+        fi
+    done < <(security list-keychains -d user)
+    if [ "${#keep[@]}" -gt 0 ] && security list-keychains -d user | grep -qF "\"$old_keychain\""; then
+        security list-keychains -d user -s "${keep[@]}"
+        echo "Took $old_keychain off the keychain search list."
+    fi
+    if [ -f "$old_keychain" ] || [ -f "$old_password_file" ]; then
+        rm -f "$old_keychain" "$old_password_file"
+        echo "Removed the old signing keychain, which hotswap no longer uses."
+    fi
+}
+
 mkdir -p "$install_dir"
 # Copied beside the target and renamed over it, so a running hook never sees half a binary.
 staged="$(mktemp "$install_dir/.hotswap.XXXXXX")"
@@ -41,21 +67,28 @@ cp target/release/hotswap "$staged"
 chmod 755 "$staged"
 
 if [ "$os" = Darwin ]; then
-    if [ -f "$keychain" ] && [ -f "$password_file" ]; then
-        # The password guards only this signing keychain and sits in a file readable by the user alone,
-        # so passing it to `security` costs nothing that file doesn't already give away.
-        security unlock-keychain -p "$(cat "$password_file")" "$keychain"
-        codesign --force --sign "$identity" --keychain "$keychain" --identifier dev.hotswap "$staged"
-        echo "Signed with \"$identity\"."
-    else
-        codesign --force --sign - --identifier dev.hotswap "$staged"
-        echo "Signed ad hoc: macOS asks again for Keychain access after every rebuild."
-        echo "Run tools/macos/signing-identity.sh once to sign every build the same way."
-    fi
+    # hotswap keeps its Keychain items through macOS's `security` command, which they trust whatever
+    # hotswap's own signature, so an ad hoc signature, new with every build, costs no Keychain prompt.
+    codesign --force --sign - --identifier dev.hotswap "$staged"
+    echo "Signed ad hoc."
+    remove_old_signing_keychain
 fi
 
 mv -f "$staged" "$target"
 trap - EXIT
 echo "Installed $target."
+
+# An earlier version made the vault key's item trust only hotswap's own build, so the first read through
+# `security` asks once. Reading it here puts that question in front of the person running the install,
+# not behind the daemon at some later turn. A lookup without -w reads no secret and never asks.
+if [ "$os" = Darwin ] &&
+    security find-generic-password -s "$vault_key_service" -a "$vault_key_account" >/dev/null 2>&1; then
+    echo "Checking that hotswap can read its key in your Keychain. If macOS asks whether \"security\" may"
+    echo "use \"hotswap\", enter your login password and click Always Allow. It asks once, after updating"
+    echo "from a version that kept the key another way, and never again after that."
+    if ! security find-generic-password -s "$vault_key_service" -a "$vault_key_account" -w >/dev/null 2>&1; then
+        echo "install.sh: hotswap couldn't read its key; it asks again when the daemon next needs it" >&2
+    fi
+fi
 
 "$target" install "$@"

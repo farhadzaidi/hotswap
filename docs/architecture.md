@@ -1094,7 +1094,7 @@ New dependencies need the owner's approval. This is the approved list.
 | `clap` (`derive`) | binary | argument parsing and help |
 | `ureq` (rustls, OS trust store) | adapters | HTTPS. It blocks and is much smaller than an async client, and the calls run off the loop. |
 | `notify` | adapters | file watching on all three OSes |
-| `keyring` | adapters (macOS, Windows) | the Keychain and Credential Manager: the vault key, and Claude Code's Keychain item on macOS |
+| `keyring` | adapters (macOS, Windows) | Credential Manager, and on macOS the desktop app's Keychain item (hotswap's own items and Claude Code's go through `/usr/bin/security`) |
 | `keyring-core`, `zbus-secret-service-keyring-store` | adapters (Linux) | the Secret Service, reached directly so a connection that failed at login is tried again rather than kept for the daemon's life |
 | `chacha20poly1305`, `getrandom` | adapters | vault encryption, the key, and nonces |
 | `sha2` | engine, adapters | token hashes for the identity cache, and vault file names |

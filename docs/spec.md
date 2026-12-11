@@ -1948,8 +1948,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   so its hooks give the install path as `command` and `hook <app> <event>` as `args`, which it runs
   without a shell. Codex runs a command in PowerShell there, so its hook is
   `& '<install path>' hook codex stop`, with each single quote in the path doubled.
-- **INST-03** `tools/install.sh` builds a release binary, signs it on macOS (`PLAT-05`), copies it to
-  the install path, runs `hotswap install`, and restarts the daemon.
+- **INST-03** `tools/install.sh` builds a release binary, signs it ad hoc on macOS (`PLAT-05`), copies
+  it to the install path, runs `hotswap install`, and restarts the daemon.
 - **INST-04** `hotswap uninstall`:
   - removes hotswap's hook entries. It keeps the other commands in a group, drops groups and events
     left empty, and drops the `hooks` key when nothing is left;
@@ -2049,7 +2049,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   authenticated cipher. The key lives in the OS password store: the Keychain on macOS, Credential
   Manager on Windows, and the Secret Service on Linux. Where no password store is available, the key
   lives in the folder store (`SET-04`), and `doctor` warns about it. Two hotswap homes (`HOTSWAP_HOME`) never
-  share saved logins or a key.
+  share saved logins or a key. On macOS the key's item trusts `/usr/bin/security` (`PLAT-05`), so any program
+  running as you can read it without a prompt, as it can Claude Code's own login.
 - **SEC-02** No other hotswap file holds a token. The identity cache holds only token hashes.
 - **SEC-03** Secrets never appear in the log, in errors, in process arguments, in debug output, or in
   any API message (`API-21`). In code, a secret's type can't be printed and is wiped from memory when
@@ -2100,6 +2101,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 - **PLAT-02** Claude Code's credential store:
   - **macOS:** the Keychain generic password with service `Claude Code-credentials` and account `$USER`
     (when it contains only `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`; otherwise `claude-code-user`).
+    Claude Code reads and writes it with `/usr/bin/security`, and so does hotswap (`PLAT-05`).
   - **Linux and Windows:** `~/.claude/.credentials.json` (`%USERPROFILE%\.claude\.credentials.json`).
   - With the `file_stores` debug setting on macOS, the login is an item in the folder store (`SET-04`).
 - **PLAT-03** The Claude desktop app:
@@ -2126,10 +2128,20 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   - **Windows:** the Codex command-line tool only, as on Linux: `codex.exe` from Codex's installer, or
     npm's `codex.cmd`, is found on `PATH` through `PATHEXT` (`INST-06`). hotswap neither quits nor
     reopens a Codex app on Windows.
-- **PLAT-05** On macOS, `tools/install.sh` signs the binary with a local self-signed identity that is
-  kept in its own keychain. The identity stays the same across builds, so a Keychain "Always Allow"
-  for hotswap lasts across rebuilds. Without that identity, builds are signed ad hoc, and macOS asks
-  again after each rebuild.
+- **PLAT-05** On macOS, hotswap reads and writes its Keychain items (the vault key, `SEC-01`, and Claude
+  Code's login, `PLAT-02`) through `/usr/bin/security`, as Claude Code does, so the Keychain never
+  asks, whichever build runs. A program signed without an Apple team is on an item's partition list
+  only by its code hash, which changes with every build, and Claude Code's item lists only
+  `apple-tool:`, the partition of Apple's tools; read directly, it asked on every read. A secret goes to
+  `security -i` on standard input, never in its arguments; one too long for its 4095-byte line goes
+  through the Keychain's library instead. The desktop app's safe-storage password stays on the library
+  (`DESK-04`), so that app's own item keeps its protection from other programs.
+
+  `tools/install.sh` signs the binary ad hoc. A vault key made by an earlier version trusts only that
+  build, so its first read through `security` asks once: `install.sh` reads it while you watch, and says
+  to click Always Allow. It also takes the signing keychain earlier versions made,
+  `~/Library/Keychains/hotswap-signing.keychain-db`, off the keychain search list and deletes it and its
+  password file, since a locked keychain on that list makes macOS ask for a password nobody knows.
 - **PLAT-06** The shell hook (`REMOTE-32`): zsh and bash on macOS and Linux, fish wherever it runs, and
   PowerShell 7 (`pwsh`) on every OS, with Windows PowerShell 5.1 too on Windows. It works in any
   terminal, since it needs nothing from the terminal but its shell's prompt.
@@ -2364,8 +2376,10 @@ These get answered during the build. Each answer lands in this spec.
    `"keyring"`?
 7. **Linux without a running Secret Service** (servers, containers): answered. The vault key falls back
    to the folder store, and `doctor` warns.
-8. **Keychain prompts:** with a stable signature, the first read of `Claude Code-credentials` and
-   `Claude Safe Storage` should ask once. Confirm on a real install.
+8. **Keychain prompts:** answered (`PLAT-05`). A stable self-signed signature didn't help: the Keychain
+   checks an item's partition list, where a program without an Apple team appears by its code hash.
+   Through `security`, `Claude Code-credentials` and the vault key never ask. `Claude Safe Storage`
+   still asks on the first read after each rebuild, once with Always Allow.
 9. **How a host bundles hotswap:** answered. A host may ship the binary inside its own app. It never
    runs `install` or `uninstall`, writes no hooks, and installs no service, so no hook depends on where
    its copy lives (`INST-02`). It starts the daemon with its own copy's `api endpoint --start`, which uses

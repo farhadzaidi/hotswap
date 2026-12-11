@@ -37,8 +37,9 @@ pub struct RemoteFolders {
 impl RemoteFolders {
     pub(crate) fn new(env: &Env, passwords: &PasswordStore) -> Self {
         let config = env.folders.remote_config();
-        let login = cfg!(target_os = "macos")
-            .then(|| passwords.item(&credentials_service(&config), keychain_account(env.user.as_deref())));
+        let login = cfg!(target_os = "macos").then(|| {
+            passwords.security_tool_item(&credentials_service(&config), keychain_account(env.user.as_deref()))
+        });
         Self {
             yours: env.claude_dir(),
             your_settings: env.claude_settings(),
