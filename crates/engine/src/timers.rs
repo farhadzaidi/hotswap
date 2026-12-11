@@ -34,6 +34,8 @@ pub(crate) enum Timer {
         session: SessionId,
         waiter: Waiter,
         hit: LimitHit,
+        /// When the wait ends at the latest; it decides earlier when the app's login changes.
+        until: Timestamp,
     },
     /// An entry changes by time alone now, such as a window that resets. Set only while a client
     /// subscribes; the events go out as after any step.

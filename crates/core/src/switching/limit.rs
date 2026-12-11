@@ -69,7 +69,8 @@ pub enum Reason {
     /// The switch would lose the active login, which isn't saved.
     SwitchNotSafe,
     EveryAccountOut,
-    /// Every account is out, and none is back before the hook times out.
+    /// Every account is out, and none is back before the hook times out: the session waits as long as the
+    /// hook may run, for a new account, a switch, or a spent reset.
     EveryAccountOutTooLong,
     StillOnPreviousLogin,
     /// The account hit a limit its usage numbers don't show.
@@ -155,14 +156,19 @@ fn switch_or_wait(input: &LimitInput<'_>, reason: Reason) -> LimitDecision {
     if let Some(to) = pick::next(input.logins, input.active, input.now).ok().flatten() {
         return switch(input, to, reason);
     }
-    let wait = pick::first_back(input.logins, input.now).and_then(|(_, first_back)| {
-        let until = wait::until(first_back, input.now)?;
-        Some(Outcome::Wait { until, first_back })
-    });
-    match wait {
-        Some(outcome) => LimitDecision {
-            outcome,
-            reason: Reason::EveryAccountOut,
+    // A first reset past the hook's timeout still waits as long as the hook may run, so a new account, a
+    // switch, or a spent reset in that time wakes the session.
+    match pick::first_back(input.logins, input.now) {
+        Some((_, first_back)) => LimitDecision {
+            outcome: Outcome::Wait {
+                until: wait::until(first_back, input.now),
+                first_back,
+            },
+            reason: if wait::back_in_time(first_back, input.now) {
+                Reason::EveryAccountOut
+            } else {
+                Reason::EveryAccountOutTooLong
+            },
         },
         None => stay(false, Reason::EveryAccountOutTooLong),
     }
@@ -336,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn when_every_account_is_out_past_the_hook_timeout_the_session_stays_without_a_wake() {
+    fn when_every_account_is_out_past_the_hook_timeout_the_session_waits_as_long_as_the_hook_may_run() {
         let mut far = login("a", 100.0, 0.0);
         far.usage = Some(Usage {
             five_hour: None,
@@ -345,7 +351,15 @@ mod tests {
         let mut other = far.clone();
         other.key = key("b");
         let case = Case::new(vec![far, other]);
-        assert_eq!(case.decide(), stay(false, Reason::EveryAccountOutTooLong));
+        let decision = case.decide();
+        assert_eq!(
+            decision.outcome,
+            Outcome::Wait {
+                until: in_minutes(6 * 60 - 5),
+                first_back: in_minutes(3 * 24 * 60)
+            }
+        );
+        assert_eq!(decision.reason, Reason::EveryAccountOutTooLong);
     }
 
     #[test]

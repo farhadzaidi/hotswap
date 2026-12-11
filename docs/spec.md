@@ -558,7 +558,8 @@ hotswap shows them in the list and spends one on request. It never spends one on
 
   A Codex sign-in that switches away quits and reopens the Codex app, and restarts its daemon, twice:
   once to install the new login, and once to leave it. A new account with room, or whose usage is
-  unknown, changes nothing. The desktop app doesn't auto-swap, so its sign-in reads no usage.
+  unknown, stays, and sessions waiting at the usage limit decide again (`WAIT-06`). The desktop app
+  doesn't auto-swap, so its sign-in reads no usage.
 
 ## Signed-out and expired logins (`OUT`)
 
@@ -653,8 +654,10 @@ hotswap shows them in the list and spends one on request. It never spends one on
 ## When every account is out (`WAIT`)
 
 - **WAIT-01** When the active account and every other account are out, the hook keeps running until the
-  first account is back (`PICK-04`), plus one minute. It waits only when that time is within the hook
-  timeout less 5 minutes. A later reset is left to Claude Code's own automatic continue.
+  first account is back (`PICK-04`), plus one minute. When that is past the hook timeout less 5 minutes,
+  it waits until then instead, so a new account or a switch in that time still wakes the session
+  (`WAIT-06`); a reset after it is left to Claude Code's own automatic continue. When no account's reset
+  time is known, it doesn't wait.
 - **WAIT-02** At the end of the wait, hotswap reads usage again:
   1. If auto-swap was turned off meanwhile, it does nothing.
   2. If the active account has room, it wakes the session.
@@ -662,13 +665,24 @@ hotswap shows them in the list and spends one on request. It never spends one on
      session.
 
   Several sessions can wait at once. Only the first one switches, and the rest find the active
-  account has room and wake. A banked reset spent during the wait ends it at once (`RESET-15`).
+  account has room and wake. A banked reset spent during the wait ends it at once (`RESET-15`), and a
+  change of login ends it early (`WAIT-06`).
 - **WAIT-03** After a long wait, the active login's access token can be expired, so its usage reads as
   unknown. hotswap still wakes the session, but only when the active account is still the one that hit
   the limit and its own reset time has passed. A rejected login is not woken.
 - **WAIT-04** A reserve account is used before waiting.
 - **WAIT-05** In testing, Claude Code's own automatic continue stayed set after hotswap woke a session.
   hotswap can't cancel it.
+- **WAIT-06** When Claude Code's login changes during a wait, every wait decides again, as `WAIT-02`
+  says, without waiting for its time:
+  - after any switch to another account: by hand, auto-swap, or another session's limit. The wake
+    still waits for the settle time after the switch (`WAKE-02`);
+  - after a login hotswap didn't switch to: a sign-in through hotswap (`SIGNIN-01`), or one in Claude
+    Code, such as `/login` (`LOGIN-12`). The wait decides once the settle time has passed, so the
+    sessions continue on the new login, unless its own time comes first.
+
+  So signing in to a new account with room wakes the sessions waiting at the limit, on it. A wait that
+  decides early and finds no account back goes on until its time, instead of ending without a wake.
 
 ## Early switch (`EARLY`)
 

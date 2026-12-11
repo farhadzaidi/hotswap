@@ -1,12 +1,14 @@
-//! When every account is out: the hook waits for the first one back, and a restart ends the wait.
+//! When every account is out: the hook waits for the first one back, or for the app's login to change, and a
+//! restart ends the wait.
 
 use hotswap_core::model::{App, Service};
+use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::Request;
 use hotswap_protocol::settings::AutoSwapSetting;
 use hotswap_sandbox::{Scenario, Verdict, by_name, stop_failure};
 use jiff::SignedDuration;
 
-use crate::{mins, out_until, wake};
+use crate::{mins, out_until, secs, wake};
 
 const CODE: App = App::ClaudeCode;
 const ANTHROPIC: Service = Service::Anthropic;
@@ -104,17 +106,104 @@ async fn a_reserve_account_is_used_before_waiting() {
 }
 
 #[tokio::test]
-async fn a_reset_after_the_hook_would_time_out_is_left_to_claude_code() {
+async fn a_reset_after_the_hook_would_time_out_waits_as_long_as_the_hook_may_run_then_ends_without_a_wake() {
+    let mut s = Scenario::two(CODE).await;
+    let failed_at = s.world.now();
+    s.world.set_used(ANTHROPIC, "personal", 0.0, 100.0);
+    s.world.set_used(ANTHROPIC, "work", 0.0, 100.0);
+    let mut hook = s.start_hook(stop_failure("s1")).await;
+
+    s.advance(mins(6 * 60 - 5 - 1)).await;
+    assert_eq!(hook.verdict(), None);
+    s.advance(mins(1)).await;
+
+    assert_eq!(hook.verdict(), Some(Verdict::Done));
+    assert_eq!(s.world.now(), failed_at + mins(6 * 60 - 5));
+    assert!(s.logged_line(
+        "claude-code: limit hit on personal, waiting until 5:55 PM: every account is out, and none is back before \
+         the hook times out"
+    ));
+    assert!(s.logged_line("claude-code: session s1 stops waiting: no account is back"));
+}
+
+#[tokio::test]
+async fn signing_in_to_a_new_account_with_room_wakes_the_sessions_waiting_at_the_limit_on_it() {
     let mut s = Scenario::two(CODE).await;
     s.world.set_used(ANTHROPIC, "personal", 0.0, 100.0);
     s.world.set_used(ANTHROPIC, "work", 0.0, 100.0);
+    let mut first = s.start_hook(stop_failure("s1")).await;
+    let mut second = s.start_hook(stop_failure("s2")).await;
+    s.advance(mins(10)).await;
+    assert_eq!(first.verdict(), None);
 
-    assert_eq!(s.hook(stop_failure("s1")).await, Verdict::Done);
-    assert_eq!(s.engine().next_timer(), None);
-    assert!(s.logged_line(
-        "claude-code: limit hit on personal, staying: every account is out, and none is back before the hook times \
-         out"
-    ));
+    s.world.add_account(ANTHROPIC, "syed3");
+    let sign_in = match s.start_sign_in(CODE).await {
+        Ok(Outcome::SignInStarted { sign_in, .. }) => sign_in,
+        other => panic!("expected a sign-in, got {other:?}"),
+    };
+    s.world.sign_in(CODE, "syed3");
+    let signed_in_at = s.world.now();
+    assert!(matches!(s.finish_sign_in(&sign_in).await, Ok(Outcome::SignedIn { .. })));
+
+    // The sessions continue once they have had the settle time to pick up the new login.
+    s.advance(secs(34)).await;
+    assert_eq!(first.verdict(), None);
+    s.advance(secs(1)).await;
+    assert_eq!(first.verdict(), Some(wake("syed3")));
+    assert_eq!(second.verdict(), Some(wake("syed3")));
+    assert!(s.world.now() >= signed_in_at + secs(35));
+    assert_eq!(s.world.active_handle(CODE).as_deref(), Some("syed3"));
+    assert!(s.logged_line("claude-code: the login changed, so 2 sessions waiting at the usage limit check again"));
+}
+
+#[tokio::test]
+async fn a_new_login_made_in_claude_code_with_room_wakes_a_waiting_session() {
+    let mut s = Scenario::two(CODE).await;
+    out_until(&s, ANTHROPIC, "personal", mins(180));
+    out_until(&s, ANTHROPIC, "work", mins(120));
+    let mut hook = s.start_hook(stop_failure("s1")).await;
+
+    s.world.add_account(ANTHROPIC, "syed3");
+    s.sign_in(CODE, "syed3").await;
+    s.advance(secs(35)).await;
+
+    assert_eq!(hook.verdict(), Some(wake("syed3")));
+}
+
+#[tokio::test]
+async fn switching_by_hand_to_an_account_with_room_wakes_a_waiting_session_after_the_settle_time() {
+    let mut s = Scenario::two(CODE).await;
+    out_until(&s, ANTHROPIC, "personal", mins(180));
+    out_until(&s, ANTHROPIC, "work", mins(120));
+    let mut hook = s.start_hook(stop_failure("s1")).await;
+    s.advance(mins(10)).await;
+
+    s.world.set_used(ANTHROPIC, "work", 10.0, 0.0);
+    s.use_account(CODE, "work").await.unwrap();
+    s.advance(secs(34)).await;
+    assert_eq!(hook.verdict(), None);
+    s.advance(secs(1)).await;
+
+    assert_eq!(hook.verdict(), Some(wake("work")));
+}
+
+#[tokio::test]
+async fn a_new_login_that_is_out_too_leaves_the_wait_to_its_own_end() {
+    let mut s = Scenario::two(CODE).await;
+    out_until(&s, ANTHROPIC, "personal", mins(60));
+    out_until(&s, ANTHROPIC, "work", mins(120));
+    let mut hook = s.start_hook(stop_failure("s1")).await;
+
+    s.world.add_account(ANTHROPIC, "syed3");
+    out_until(&s, ANTHROPIC, "syed3", mins(90));
+    s.sign_in(CODE, "syed3").await;
+    s.advance(mins(5)).await;
+    assert_eq!(hook.verdict(), None);
+
+    s.advance(mins(56) + secs(35)).await;
+
+    assert_eq!(hook.verdict(), Some(wake("personal")));
+    assert_eq!(s.world.active_handle(CODE).as_deref(), Some("personal"));
 }
 
 #[tokio::test]

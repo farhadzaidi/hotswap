@@ -1,7 +1,8 @@
 //! The check when an app's active login becomes an account hotswap didn't switch to itself: a sign-in, or a
 //! login the watch noticed. The account may be out already, and the app's next turn would fail at its limit
 //! before anything else moved it, so its usage is read now and auto-swap moves off it as at a limit. Nothing
-//! failed, so nothing is woken.
+//! failed at the new login, but sessions may wait at the usage limit for an account with room, so their
+//! waits decide again.
 
 use std::collections::BTreeMap;
 
@@ -16,15 +17,30 @@ use crate::notice::Trigger;
 use crate::ports::Ports;
 
 impl<P: Ports> Engine<P> {
-    /// Checks the app's new active login, `key`, and switches off it when it is out and auto-swap may.
-    /// Returns what it found when the account is out; `None` when it has room, its usage is unknown, or
-    /// nothing was read.
+    /// Checks the app's new active login, `key`, and switches off it when it is out and auto-swap may, then
+    /// lets the sessions waiting at the usage limit decide again. Returns what it found when the account is
+    /// out; `None` when it has room, its usage is unknown, or nothing was read.
     pub(crate) async fn check_new_login(
         &mut self,
         app: App,
         key: &AccountKey,
         arrival: Arrival,
     ) -> Option<OutAtSignIn> {
+        let out = self.check_new_login_usage(app, key, arrival).await;
+        // A switch off the new login has let the waits decide already, with its own settle time.
+        if !matches!(
+            &out,
+            Some(OutAtSignIn {
+                then: AfterOut::Switched { .. },
+                ..
+            })
+        ) {
+            self.login_changed_for_waits(app, false);
+        }
+        out
+    }
+
+    async fn check_new_login_usage(&mut self, app: App, key: &AccountKey, arrival: Arrival) -> Option<OutAtSignIn> {
         let auto_swap = self.settings.auto_swap(app);
         let saved_logins = self.state.logins(app).count();
         if !new_login::reads_usage(arrival, app, auto_swap, saved_logins) {

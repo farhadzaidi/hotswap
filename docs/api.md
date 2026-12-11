@@ -711,7 +711,9 @@ While it decides, the daemon may send progress:
 - `settling`: hotswap switched, or switched moments ago; running sessions need until `until` to use
   the new login, and the verdict comes then.
 - `waiting`: every account is out. The daemon decides again at `until`, a minute after the first
-  account is back (`back_at`). The verdict can be hours away.
+  account is back (`back_at`), or as long as a Claude Code hook may run when that is later, so `until`
+  can come before `back_at`. It decides sooner when the login changes: after a switch, or once the
+  settle time has passed after a new login such as a sign-in. The verdict can be hours away.
 
 Then the verdict:
 

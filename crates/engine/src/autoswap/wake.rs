@@ -115,10 +115,11 @@ impl<P: Ports> Engine<P> {
         self.answer(responder, Ok::<_, EngineError>(wake));
     }
 
-    /// A wait for the first account back is over: reads usage again and wakes, switches and wakes, or
-    /// ends without a wake. Several sessions can wait at once; the first one switches, and the rest find
-    /// the active account has room.
-    pub(crate) async fn end_wait(&mut self, session: SessionId, waiter: Waiter, hit: LimitHit) {
+    /// A wait for the first account back is over, or decides early because the app's login changed: reads
+    /// usage again and wakes, switches and wakes, or ends without a wake. One that decides before `until`
+    /// and finds no account back goes on waiting. Several sessions can wait at once; the first one
+    /// switches, and the rest find the active account has room.
+    pub(crate) async fn end_wait(&mut self, session: SessionId, waiter: Waiter, hit: LimitHit, until: Timestamp) {
         let app = App::ClaudeCode;
         if waiter.is_gone() {
             return self.debug(|| format!("{app}: dropped the wait for session {session}: its hook ended"));
@@ -137,6 +138,18 @@ impl<P: Ports> Engine<P> {
             can_switch,
             now: self.now(),
         });
+        if wait::keeps_waiting(&end, until, self.now()) {
+            self.debug(|| format!("{app}: no account is back yet, so session {session} waits until {until}"));
+            return self.timers.add(
+                until,
+                Timer::WaitEnd {
+                    session,
+                    waiter,
+                    hit,
+                    until,
+                },
+            );
+        }
         match end {
             WaitEnd::AutoSwapOff => {
                 self.log(&format!("{app}: session {session} stops waiting: auto-swap is off"));
@@ -172,22 +185,52 @@ impl<P: Ports> Engine<P> {
     /// account's reset time, so each session wakes, or switches and wakes, through `end_wait`. Returns how
     /// many sessions still waited.
     pub(super) fn end_waits_now(&mut self, app: App) -> usize {
-        if app != App::ClaudeCode {
-            return 0;
-        }
         let now = self.now();
-        let waits = self.timers.take(|timer| matches!(timer, Timer::WaitEnd { .. }));
-        let waiting = waits
-            .iter()
-            .filter(|timer| matches!(timer, Timer::WaitEnd { waiter, .. } if !waiter.is_gone()))
-            .count();
-        for timer in waits {
-            self.timers.add(now, timer);
-        }
+        let waiting = self.decide_waits_at(app, |_| now);
         if waiting > 0 {
             self.log(&format!(
                 "{app}: a reset was spent, so {waiting} sessions waiting at the usage limit stop waiting"
             ));
+        }
+        waiting
+    }
+
+    /// The app's login changed, by a switch or by a login that came by itself, such as a new account signed
+    /// in: every wait for the first account back decides again, so a session wakes on an account with room
+    /// as it would at its wait's end. A switch's wake keeps its own settle time; a login that came by itself
+    /// is given one here, so the sessions use it when they continue. A wait that finds no account back
+    /// goes on to its end.
+    pub(crate) fn login_changed_for_waits(&mut self, app: App, switched: bool) {
+        let now = self.now();
+        let settle = self.settings.settle();
+        let waiting = self.decide_waits_at(app, |until| {
+            if switched {
+                now
+            } else {
+                wait::recheck_at(until, settle, now)
+            }
+        });
+        if waiting > 0 {
+            self.log(&format!(
+                "{app}: the login changed, so {waiting} sessions waiting at the usage limit check again"
+            ));
+        }
+    }
+
+    /// Moves every wait for the first account back to the time `at` gives for its end, and returns how many
+    /// sessions still wait. Only Claude Code sessions wait.
+    fn decide_waits_at(&mut self, app: App, at: impl Fn(Timestamp) -> Timestamp) -> usize {
+        if app != App::ClaudeCode {
+            return 0;
+        }
+        let waits = self.timers.take(|timer| matches!(timer, Timer::WaitEnd { .. }));
+        let mut waiting = 0;
+        for timer in waits {
+            if let Timer::WaitEnd { waiter, until, .. } = &timer {
+                waiting += usize::from(!waiter.is_gone());
+                let when = at(*until);
+                self.timers.add(when, timer);
+            }
         }
         waiting
     }

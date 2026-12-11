@@ -191,14 +191,18 @@ async fn a_limit_with_one_saved_login_is_done_because_there_are_too_few_accounts
 }
 
 #[tokio::test]
-async fn a_limit_with_no_account_back_before_the_wait_would_end_is_done_with_no_account_with_room() {
+async fn a_limit_with_no_account_back_before_the_hook_times_out_waits_as_long_as_it_may_and_is_done_with_no_account_back()
+ {
     let mut s = Scenario::two(CODE).await;
+    let failed_at = s.world.now();
     s.world.set_used(ANTHROPIC, "personal", 0.0, 100.0);
     s.world.set_used(ANTHROPIC, "work", 0.0, 100.0);
-    assert_eq!(
-        s.report(stop_failure("s1")).await,
-        at_once(done(DoneReason::NoAccountWithRoom))
-    );
+    let reported = s.report(stop_failure("s1")).await;
+    assert_eq!(reported.verdict, done(DoneReason::NoAccountBack));
+    assert!(matches!(
+        reported.progress.as_slice(),
+        [Progress::Waiting { until, .. }] if *until == (failed_at + mins(6 * 60 - 5)).into()
+    ));
 }
 
 #[tokio::test]

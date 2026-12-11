@@ -563,6 +563,12 @@ carries that result (`api::Resets`), so the list and hosts word the same numbers
    out through their timers, so their checks (the settle time, `WAKE-03`, room on the active account)
    apply unchanged.
 
+   A change of login moves the same timers (`WAIT-06`, `login_changed_for_waits`): every successful
+   `switch` of Claude Code moves them to now, and `check_new_login`, after a sign-in or a login the watch
+   noticed, to the settle time from now (`wait::recheck_at`). Each `WaitEnd` keeps its own `until`, and an
+   `end_wait` that runs before it and finds no account back (`wait::keeps_waiting`) puts the timer back
+   at `until`, so deciding early never costs a session its wake.
+
 | Choice | Chosen | Considered, and why not |
 | --- | --- | --- |
 | Where the inventory lives | In the reading, beside the windows. | A cache of its own: two things to keep in step, and a reading that stands in would stand in without its resets. |

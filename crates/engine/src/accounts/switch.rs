@@ -57,6 +57,7 @@ impl<P: Ports> Engine<P> {
         let result = self.switch_steps(app, login, key, was_open, why).await;
         let warnings = self.restore(app, was_open).await;
         let (from, key, saved) = result?;
+        self.login_changed_for_waits(app, true);
         self.notify(Notice::Switched {
             app,
             from: from.clone(),

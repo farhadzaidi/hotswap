@@ -340,7 +340,12 @@ impl<P: Ports> Engine<P> {
                 } => self.confirm_sign_in(app, tries_left, responder).await,
                 Timer::SignInExpires { sign_in } => self.sign_in_expired(&sign_in),
                 Timer::Wake(wake) => self.deliver_wake(wake),
-                Timer::WaitEnd { session, waiter, hit } => self.end_wait(session, waiter, hit).await,
+                Timer::WaitEnd {
+                    session,
+                    waiter,
+                    hit,
+                    until,
+                } => self.end_wait(session, waiter, hit, until).await,
                 Timer::ContinueThread { thread } => self.continue_thread(thread).await,
                 // Publishing at the end of the step sends what changed.
                 Timer::EntriesChange => {}

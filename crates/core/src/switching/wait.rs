@@ -18,12 +18,21 @@ const AFTER_RESET: SignedDuration = SignedDuration::from_mins(1);
 /// The least time between two wakes of the same session.
 pub(super) const WAKE_SPACING: SignedDuration = SignedDuration::from_secs(30);
 
-/// Until when a hook waits for the first account back, or `None` when that is too late for the hook.
-/// A later reset is left to Claude Code's own automatic continue.
-pub(super) fn until(first_back: Timestamp, now: Timestamp) -> Option<Timestamp> {
-    let until = shift(first_back, AFTER_RESET);
-    let latest = shift(now, HOOK_TIMEOUT - HOOK_TIMEOUT_MARGIN);
-    (until <= latest).then_some(until)
+/// Until when a hook waits for the first account back: a minute past it, or as long as the hook may run
+/// when that is later, so a new account or a switch in that time can still wake the session. A reset after
+/// it is left to Claude Code's own automatic continue.
+pub(super) fn until(first_back: Timestamp, now: Timestamp) -> Timestamp {
+    shift(first_back, AFTER_RESET).min(latest(now))
+}
+
+/// Whether the first account is back before a wait that starts at `now` must end.
+pub(super) fn back_in_time(first_back: Timestamp, now: Timestamp) -> bool {
+    shift(first_back, AFTER_RESET) <= latest(now)
+}
+
+/// The latest a wait that starts at `now` may end, before the hook times out.
+fn latest(now: Timestamp) -> Timestamp {
+    shift(now, HOOK_TIMEOUT - HOOK_TIMEOUT_MARGIN)
 }
 
 /// The account that hit the limit a wait is for.
@@ -92,6 +101,19 @@ pub fn end(input: &WaitEndInput<'_>) -> WaitEnd {
     }
 }
 
+/// When a wait that would end at `until` decides again because the app's login changed at `now`: after the
+/// settle time, so the sessions use the new login when they continue, or at `until` if that is sooner.
+/// A switch's own settle time is kept by the wake; a login that came by itself has none, so it is kept here.
+pub fn recheck_at(until: Timestamp, settle: SignedDuration, now: Timestamp) -> Timestamp {
+    until.min(shift(now, settle))
+}
+
+/// Whether a wait that decided before its time, at `now`, goes on to `until`: no account was back yet, so
+/// ending it would drop the wake its own time could still bring.
+pub fn keeps_waiting(end: &WaitEnd, until: Timestamp, now: Timestamp) -> bool {
+    *end == WaitEnd::NothingBack && now < until
+}
+
 /// When a wake may go out: once the settle time after the last switch has passed, so the session
 /// continues on the new login.
 pub fn wake_at(last_switch: Option<Timestamp>, settle: SignedDuration, now: Timestamp) -> Timestamp {
@@ -118,14 +140,34 @@ mod tests {
 
     #[test]
     fn a_wait_lasts_until_a_minute_after_the_first_account_is_back() {
-        assert_eq!(until(in_minutes(30), now()), Some(in_minutes(31)));
+        assert_eq!(until(in_minutes(30), now()), in_minutes(31));
     }
 
     #[test]
-    fn a_wait_that_would_reach_the_hook_timeout_does_not_start() {
-        let last_ok = in_minutes(6 * 60 - 5 - 1);
-        assert_eq!(until(last_ok, now()), Some(in_minutes(6 * 60 - 5)));
-        assert_eq!(until(in_minutes(6 * 60 - 5), now()), None);
+    fn a_wait_for_a_reset_past_the_hook_timeout_lasts_as_long_as_the_hook_may_run() {
+        let last_in_time = in_minutes(6 * 60 - 5 - 1);
+        assert_eq!(until(last_in_time, now()), in_minutes(6 * 60 - 5));
+        assert!(back_in_time(last_in_time, now()));
+        assert_eq!(until(in_minutes(3 * 24 * 60), now()), in_minutes(6 * 60 - 5));
+        assert!(!back_in_time(in_minutes(6 * 60 - 5), now()));
+    }
+
+    #[test]
+    fn a_new_login_ends_a_wait_after_the_settle_time_or_at_its_own_end_if_sooner() {
+        let settle = SignedDuration::from_secs(35);
+        assert_eq!(recheck_at(in_minutes(60), settle, now()), now() + settle);
+        assert_eq!(
+            recheck_at(now() + SignedDuration::from_secs(10), settle, now()),
+            now() + SignedDuration::from_secs(10)
+        );
+    }
+
+    #[test]
+    fn a_wait_decided_early_with_no_account_back_goes_on_to_its_end() {
+        assert!(keeps_waiting(&WaitEnd::NothingBack, in_minutes(60), now()));
+        assert!(!keeps_waiting(&WaitEnd::NothingBack, now(), now()));
+        assert!(!keeps_waiting(&WaitEnd::Wake, in_minutes(60), now()));
+        assert!(!keeps_waiting(&WaitEnd::AutoSwapOff, in_minutes(60), now()));
     }
 
     fn hit(name: &str, back_in_minutes: i64) -> LimitHit {

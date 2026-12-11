@@ -369,7 +369,15 @@ impl<P: Ports> Engine<P> {
                     until,
                     back_at: first_back,
                 });
-                self.timers.add(until, Timer::WaitEnd { session, waiter, hit });
+                self.timers.add(
+                    until,
+                    Timer::WaitEnd {
+                        session,
+                        waiter,
+                        hit,
+                        until,
+                    },
+                );
             }
         }
     }
