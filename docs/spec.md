@@ -1242,25 +1242,16 @@ server, the hub, with its own background service and health record. The orchestr
   | `auto [on\|off]` | Show or set the auto-swap default. |
   | `<app> auto [on\|off\|default]` | Show or set one app's auto-swap setting. |
   | `debug [on\|off]` | Show or set detailed logging, and show the debug overrides (`SET-04`). |
-  | `remote` | Whether remote runs, and the remote and local sessions (`REMOTE-10`). |
-  | `remote <session>\|all` | Make sessions remote (`REMOTE-12`). |
-  | `remote new <folder> [--title <title>]` | Start a new remote session in a folder (`REMOTE-29`). |
-  | `remote off [<session>]` | Make sessions local; with no session, every one, and stop the orchestrator (`REMOTE-14`). |
-  | `remote attach <session>` | Show a background session in this terminal (`REMOTE-31`). |
-  | `remote setup [<name>] [--folder <dir>] [--mode <mode>] [--title <title>]` | Set remote up, or change the orchestrator's folder, mode, or title (`REMOTE-02`). |
-  | `remote remove` | Undo setup (`REMOTE-33`). |
-  | `init zsh\|bash\|fish\|pwsh` | Print the shell hook that shows a moved session again in its terminal (`REMOTE-32`). |
   | `install [--no-auto] [--no-service]` | Set up hooks and the background service (`INST-01`). |
   | `uninstall [--purge]` | Remove hooks and the service (`INST-04`). |
   | `doctor` | Check the setup (`INST-05`). |
   | `help` | Show the commands. |
 
   `hotswap daemon` runs the daemon in the foreground, `hotswap hook <app> <event>` is the hook client,
-  and `hotswap api endpoint [--start]` tells hosts where the daemon listens (`API-02`). `remote` takes no
-  app, though `claude-code remote` works too; any other app is refused with "remote works only with
-  claude-code". `help` lists none of the hidden commands, and none of the `debug` overrides.
-- **CLI-02** An error prints one line, `hotswap: <message>`, and exits 1, except a remote command's,
-  which prints the checklist failure of `REMOTE-34`. An unknown command says to run `hotswap help`. A command that needs an app and has none prints its usage and the list of apps.
+  and `hotswap api endpoint [--start]` tells hosts where the daemon listens (`API-02`). `help` lists none
+  of the hidden commands, and none of the `debug` overrides.
+- **CLI-02** An error prints one line, `hotswap: <message>`, and exits 1. An unknown command says to run
+  `hotswap help`. A command that needs an app and has none prints its usage and the list of apps.
 - **CLI-03** `help` works on any machine and needs no daemon. `hotswap` with no arguments prints the help.
 - **CLI-04** Every other command talks to the daemon. If no daemon answers, the command starts it,
   through the background service when it is installed for this home (`DMN-08`) and directly otherwise,
@@ -2002,20 +1993,6 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     - fewer than two saved logins;
     - each signed-out login;
     - each login that expired or expires within 7 days.
-  - **remote section**, once remote is set up (`REMOTE-02`). Before setup there is no such section.
-    - whether the remote config is signed in. Not signed in fails, with `hotswap remote setup`, which
-      signs it in (`REMOTE-04`). A saved account that isn't a reserve account warns;
-    - whether the remote hooks are present and current in the remote config's `settings.json`, judged
-      as the app's hooks are. Missing or outdated hooks fail, with `hotswap remote setup`, which writes
-      them (`REMOTE-03`);
-    - the orchestrator: connected passes, with its link; connecting warns; stopped passes, since
-      `hotswap remote <session>` starts it (`REMOTE-27`);
-    - the daemon's last restart of the orchestrator, with when and why;
-    - the shell hook: present in `doctor`'s own shell passes, missing warns with the line to add to the
-      shell's startup file (`REMOTE-32`).
-
-    The daemon reports the sign-in and the orchestrator (`API-68`). Without it, they are unknown, which
-    warns.
 
 - **INST-06** An app is **absent** when hotswap can't use it here at all, and it has nothing to set up,
   check, or sign in to:
@@ -2156,9 +2133,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   to click Always Allow. It also takes the signing keychain earlier versions made,
   `~/Library/Keychains/hotswap-signing.keychain-db`, off the keychain search list and deletes it and its
   password file, since a locked keychain on that list makes macOS ask for a password nobody knows.
-- **PLAT-06** The shell hook (`REMOTE-32`): zsh and bash on macOS and Linux, fish wherever it runs, and
-  PowerShell 7 (`pwsh`) on every OS, with Windows PowerShell 5.1 too on Windows. It works in any
-  terminal, since it needs nothing from the terminal but its shell's prompt.
+
+`PLAT-06` is retired.
 
 ## Performance (`PERF`)
 
@@ -2241,13 +2217,9 @@ These are targets. The latest measurements are in [architecture.md](architecture
 
   Scenario tests use fakes of the remote config, `claude`, Claude Code's files, and its background
   process instead, including one that dies.
-- **TEST-13** A test runs the shell hook that `hotswap init zsh` and `hotswap init bash` print in a real
-  pseudo-terminal: it queues an attach for the terminal's key, lets the shell draw a prompt, and checks
-  that the hook ran the attach command once, and nothing at the next prompt. Where `script` or the shell
-  isn't installed, the test passes with a note that it was skipped.
 
 `TEST-09` and `TEST-11`, the stand-in interactive session's screens and the terminal adapters' tests in
-real terminals, are retired with the typing they tested.
+real terminals, are retired with the typing they tested. `TEST-13` is retired.
 
 ## Assumptions about other tools
 

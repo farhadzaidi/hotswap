@@ -1,17 +1,14 @@
 //! The command line, `hotswap [app] <command>`, turned into what the binary does.
 
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Parser, Subcommand, ValueEnum};
 use hotswap_core::installed::{self, Guarded, Reach};
 use hotswap_core::model::{AccountName, App};
 use hotswap_core::output::reset::kind_named;
-use hotswap_core::remote::attach::Shell;
 use hotswap_core::settings::{EARLY_SWITCH_RANGE, SettingsError};
 use hotswap_protocol::accounts::ResetKind;
-use hotswap_protocol::remote::SessionSelector;
 use hotswap_protocol::request::{AccountRef, Environment, Request};
 use hotswap_protocol::settings::{AutoSwapSetting, EarlySwitch};
 use thiserror::Error;
@@ -41,20 +38,6 @@ Usage: hotswap [app] <command>
   uninstall [--purge]             Remove the hooks and the service. --purge also deletes saved logins.
   doctor                          Check the setup.
   help                            Show the commands.
-
-Claude Code through the remote account, reachable from the Claude app (no app):
-
-  remote                          Whether remote runs, and the remote and local sessions.
-  remote <session>|all            Make sessions remote.
-  remote new <folder> [--title <title>]
-                                  Start a new remote session in a folder.
-  remote off [<session>]          Make sessions local; with no session, every one, and stop the
-                                  orchestrator.
-  remote attach <session>         Show a background session in this terminal.
-  remote setup [<name>] [--folder <dir>] [--mode <mode>] [--title <title>]
-                                  Set remote up on a saved account, or change the orchestrator.
-  remote remove                   Undo setup.
-  init zsh|bash|fish|pwsh         Print the shell hook that shows a moved session in its terminal.
 
 Apps: claude-code, claude-desktop, codex. Without an app, a command acts on every app, and so does all.
 hotswap <app> alone lists that app.
@@ -101,10 +84,6 @@ pub enum Action {
     Doctor,
     /// Says where the daemon listens, starting it first with `start`.
     Endpoint { start: bool },
-    /// A remote command, which prints its own result.
-    Remote(RemoteAction),
-    /// Prints the shell hook for a shell.
-    Init(Shell),
 }
 
 /// How a command shows its result.
@@ -131,25 +110,6 @@ pub struct InstallOptions {
     pub no_auto: bool,
     /// Leaves the background service alone, as the sandbox and tests do.
     pub no_service: bool,
-}
-
-/// A remote command, as parsed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteAction {
-    Status,
-    /// Setup, which may ask a question and run the sign-in in this terminal.
-    Setup(Request),
-    /// `remote <session>|all`.
-    On(Request),
-    /// `remote new`, with the folder as given, for its line.
-    New {
-        request: Request,
-        folder: String,
-    },
-    Off(Request),
-    Remove(Request),
-    /// `remote attach`, which runs `claude attach` here.
-    Attach(Request),
 }
 
 /// Arguments that make no command, with the one-line message that says why.
@@ -298,20 +258,6 @@ enum Command {
     },
     /// Check the setup.
     Doctor,
-    /// Keep Claude Code sessions in the Claude app through the remote account.
-    #[command(args_conflicts_with_subcommands = true)]
-    Remote {
-        #[command(subcommand)]
-        command: Option<RemoteCommand>,
-        /// A local session to make remote, or all.
-        #[arg(value_name = "session|all")]
-        session: Option<String>,
-    },
-    /// Print the shell hook.
-    Init {
-        #[arg(value_name = "zsh|bash|fish|pwsh")]
-        shell: ShellArg,
-    },
     /// Show the commands.
     Help,
     #[command(hide = true)]
@@ -342,74 +288,15 @@ impl Command {
             | Command::Rename { .. }
             | Command::Remove { .. }
             | Command::Auto { .. } => Reach::Records,
-            // `remote` takes only claude-code, and acts through the remote account's own config, not Claude
-            // Code's live login; a hook runs from its app, so the app is there.
+            // A hook runs from its app, so the app is there.
             Command::Debug { .. }
             | Command::Install { .. }
             | Command::Uninstall { .. }
             | Command::Doctor
-            | Command::Remote { .. }
-            | Command::Init { .. }
             | Command::Help
             | Command::Daemon
             | Command::Hook { .. }
             | Command::Api { .. } => Reach::NoApp,
-        }
-    }
-}
-
-#[derive(Subcommand)]
-enum RemoteCommand {
-    /// Set remote up on a saved account, or change the orchestrator's folder, mode, or title.
-    Setup {
-        #[arg(value_name = "name")]
-        name: Option<String>,
-        #[arg(long, value_name = "dir")]
-        folder: Option<PathBuf>,
-        #[arg(long, value_name = "mode")]
-        mode: Option<String>,
-        #[arg(long, value_name = "title")]
-        title: Option<String>,
-    },
-    /// Start a new remote session in a folder.
-    New {
-        #[arg(value_name = "folder")]
-        folder: PathBuf,
-        #[arg(long, value_name = "title")]
-        title: Option<String>,
-    },
-    /// Make sessions local.
-    Off {
-        #[arg(value_name = "session")]
-        session: Option<String>,
-    },
-    /// Show a background session in this terminal.
-    Attach {
-        #[arg(value_name = "session", required_unless_present = "queued")]
-        session: Option<String>,
-        /// The attach queued for this terminal, as the shell hook asks for it.
-        #[arg(long, hide = true, value_name = "key", conflicts_with = "session")]
-        queued: Option<String>,
-    },
-    /// Undo setup.
-    Remove,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum ShellArg {
-    Zsh,
-    Bash,
-    Fish,
-    Pwsh,
-}
-
-impl ShellArg {
-    fn shell(self) -> Shell {
-        match self {
-            ShellArg::Zsh => Shell::Zsh,
-            ShellArg::Bash => Shell::Bash,
-            ShellArg::Fish => Shell::Fish,
-            ShellArg::Pwsh => Shell::Pwsh,
         }
     }
 }
@@ -570,11 +457,6 @@ impl Args {
                 no_app("doctor")?;
                 Ok(Action::Doctor)
             }
-            Command::Remote { command, session } => remote(app, command, session),
-            Command::Init { shell } => {
-                no_app("init")?;
-                Ok(Action::Init(shell.shell()))
-            }
             Command::Help => Ok(Action::Print(HELP.to_owned())),
             Command::Daemon => {
                 no_app("daemon")?;
@@ -590,82 +472,6 @@ impl Args {
         }?;
         Ok(action.into())
     }
-}
-
-/// `path` from `cwd`, without `.` and `..`: Claude Code keys a trusted folder by its plain path, so `remote new
-/// .` must name the folder itself.
-fn absolute(cwd: &Path, path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for component in cwd.join(path).components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                plain.pop();
-            }
-            component => plain.push(component),
-        }
-    }
-    plain
-}
-
-/// `remote` and its commands, which take only `claude-code` as their app. Folders are made absolute here,
-/// from the folder the command runs in.
-fn remote(app: Option<App>, command: Option<RemoteCommand>, session: Option<String>) -> Result<Action, UsageError> {
-    if app.is_some_and(|app| app != App::ClaudeCode) {
-        return Err(UsageError(String::from("remote works only with claude-code")));
-    }
-    let selector = |session: String| match session.as_str() {
-        "all" => SessionSelector::All,
-        _ => SessionSelector::Named { name: session },
-    };
-    let cwd = std::env::current_dir().ok();
-    let absolute = |path: PathBuf| cwd.as_ref().map_or_else(|| path.clone(), |cwd| absolute(cwd, &path));
-    let caller_pid = Some(std::process::id());
-    let action = match (command, session) {
-        (None, None) => RemoteAction::Status,
-        (None, Some(session)) => RemoteAction::On(Request::RemoteOn {
-            sessions: Some(selector(session)),
-            host_sessions: Vec::new(),
-        }),
-        (
-            Some(RemoteCommand::Setup {
-                name,
-                folder,
-                mode,
-                title,
-            }),
-            _,
-        ) => RemoteAction::Setup(Request::RemoteSetup {
-            account: name,
-            folder: folder.map(|folder| absolute(folder).display().to_string()),
-            mode,
-            title,
-            cwd: cwd.as_ref().map(|cwd| cwd.display().to_string()),
-            confirm_unreserved: false,
-            after_sign_in: false,
-        }),
-        (Some(RemoteCommand::New { folder, title }), _) => {
-            let shown = folder.display().to_string();
-            RemoteAction::New {
-                request: Request::RemoteNew {
-                    folder: absolute(folder).display().to_string(),
-                    title,
-                },
-                folder: shown,
-            }
-        }
-        (Some(RemoteCommand::Off { session }), _) => RemoteAction::Off(Request::RemoteOff {
-            stop: session.is_none(),
-            sessions: Some(session.map_or(SessionSelector::All, selector)),
-            host_sessions: Vec::new(),
-            caller_pid,
-        }),
-        (Some(RemoteCommand::Attach { session, queued }), _) => {
-            RemoteAction::Attach(Request::RemoteAttach { session, queued })
-        }
-        (Some(RemoteCommand::Remove), _) => RemoteAction::Remove(Request::RemoteRemove { caller_pid }),
-    };
-    Ok(Action::Remote(action))
 }
 
 /// The word after `reset` that shows the resets instead of spending one.
@@ -860,14 +666,6 @@ mod tests {
 
     fn name(name: &str) -> AccountRef {
         AccountRef::Name(name.into())
-    }
-
-    #[test]
-    fn a_folder_argument_loses_its_dots() {
-        let cwd = Path::new("/u/work");
-        assert_eq!(absolute(cwd, Path::new(".")), PathBuf::from("/u/work"));
-        assert_eq!(absolute(cwd, Path::new("../x/./y")), PathBuf::from("/u/x/y"));
-        assert_eq!(absolute(cwd, Path::new("/abs")), PathBuf::from("/abs"));
     }
 
     #[test]
@@ -1213,9 +1011,6 @@ mod tests {
             "install",
             "uninstall",
             "doctor",
-            "remote",
-            "claude-code remote off",
-            "init zsh",
             "help",
             "daemon",
             "hook codex stop",

@@ -6,7 +6,6 @@
 #![allow(clippy::unwrap_used)]
 
 mod node_client;
-mod remote;
 mod scenario_files;
 
 use std::path::{Path, PathBuf};

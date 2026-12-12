@@ -98,10 +98,8 @@ pub(crate) fn signed_out(candidate: Candidate) -> Candidate {
 /// The contract's shapes, as the daemon sends them.
 pub(crate) mod api {
     use hotswap_protocol::accounts::{
-        AccountEntry, AccountId, ActiveAccount, App, AppEntry, KnownUsage, Period, Service, Status, Usage, UsageSource,
-        Window,
+        AccountEntry, ActiveAccount, App, AppEntry, KnownUsage, Period, Service, Status, Usage, UsageSource, Window,
     };
-    use hotswap_protocol::remote::RemoteAccount;
     use hotswap_protocol::time::Time;
 
     use super::{in_minutes, now};
@@ -187,18 +185,6 @@ pub(crate) mod api {
             settling_until: None,
             chat_signed_out: false,
             accounts,
-        }
-    }
-
-    /// The remote config's account, saved as `phone`.
-    pub(crate) fn remote_account(reserve: bool) -> RemoteAccount {
-        RemoteAccount {
-            email: "phone@home.example".into(),
-            saved: Some(AccountId {
-                key: "u/o".into(),
-                name: "phone".into(),
-            }),
-            reserve,
         }
     }
 }

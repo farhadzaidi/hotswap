@@ -6,7 +6,6 @@ pub mod doctor;
 pub mod install;
 pub mod list;
 pub mod messages;
-pub mod remote;
 pub mod reset;
 pub mod results;
 pub mod style;

@@ -27,9 +27,6 @@ hotswap codex next            # switch Codex to whichever account has the most r
   reset, and any banked resets you can spend.
 - **Holds accounts in reserve.** Mark an account as a reserve and hotswap only reaches for it when every
   other account is out.
-- **Keeps sessions reachable from the Claude app.** `hotswap remote` runs Claude Code sessions on an
-  account set aside for it, with Remote Control on, so switches never cut them off and you can pick them
-  up from the Claude app, on your phone or computer.
 - **Keeps your secrets safe.** Saved logins are encrypted on disk, with the key in your system's password
   store (Keychain, Credential Manager, or the Secret Service).
 - **Lets other apps in.** A local API lets a GUI or another tool show accounts, follow switches as they
@@ -123,20 +120,6 @@ Usage: hotswap [app] <command>
   uninstall [--purge]             Remove the hooks and the service. --purge also deletes saved logins.
   doctor                          Check the setup.
   help                            Show the commands.
-
-Claude Code through the remote account, reachable from the Claude app (no app):
-
-  remote                          Whether remote runs, and the remote and local sessions.
-  remote <session>|all            Make sessions remote.
-  remote new <folder> [--title <title>]
-                                  Start a new remote session in a folder.
-  remote off [<session>]          Make sessions local; with no session, every one, and stop the
-                                  orchestrator.
-  remote attach <session>         Show a background session in this terminal.
-  remote setup [<name>] [--folder <dir>] [--mode <mode>] [--title <title>]
-                                  Set remote up on a saved account, or change the orchestrator.
-  remote remove                   Undo setup.
-  init zsh|bash|fish|pwsh         Print the shell hook that shows a moved session in its terminal.
 
 Apps: claude-code, claude-desktop, codex. Without an app, a command acts on every app, and so does all.
 hotswap <app> alone lists that app.

@@ -12,8 +12,8 @@ mod output;
 use std::fmt::Display;
 use std::process::ExitCode;
 
-use cli::{Action, RemoteAction, View};
-use commands::{api_endpoint, doctor, install, remote, sign_in};
+use cli::{Action, View};
+use commands::{api_endpoint, doctor, install, sign_in};
 use hotswap_adapters::service::SystemService;
 use hotswap_protocol::request::{Environment, Request};
 use output::Failed;
@@ -53,8 +53,6 @@ fn main() -> ExitCode {
         Action::Uninstall { purge } => uninstall(purge),
         Action::Doctor => doctor(environment),
         Action::Endpoint { start } => endpoint(start),
-        Action::Remote(action) => remote(action),
-        Action::Init(shell) => init(shell),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -122,17 +120,6 @@ fn uninstall(purge: bool) -> Result<(), Error> {
     let env = hotswap_adapters::Env::from_process()?;
     let service = SystemService::new(&env);
     output::print_lines(&install::uninstall(&env, &client::Client::new(&env), &service, purge)?);
-    Ok(())
-}
-
-fn remote(action: RemoteAction) -> Result<(), Error> {
-    let env = hotswap_adapters::Env::from_process()?;
-    Ok(remote::run(&client::Client::new(&env), action, &env)?)
-}
-
-fn init(shell: hotswap_core::remote::attach::Shell) -> Result<(), Error> {
-    let env = hotswap_adapters::Env::from_process()?;
-    output::print(&remote::init(shell, &env));
     Ok(())
 }
 

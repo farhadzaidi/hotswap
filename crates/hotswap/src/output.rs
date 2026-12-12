@@ -4,11 +4,9 @@
 use std::io::{self, IsTerminal, Write};
 
 use hotswap_adapters::{Env, SystemClock};
-use hotswap_core::output::remote::ShellHook;
 use hotswap_core::output::results::{self, Text};
 use hotswap_core::output::style::Style;
 use hotswap_core::output::{Printout, list, messages, reset};
-use hotswap_core::remote::attach::HOOK_VARIABLE;
 use hotswap_core::settings::{DebugSettings, EarlySwitch};
 use hotswap_engine::ports::Clock;
 use hotswap_protocol::error::ApiError;
@@ -176,14 +174,6 @@ pub fn print_lines(lines: &[String]) {
 pub fn finish(printout: &Printout) -> Result<(), Failed> {
     print_lines(&printout.lines);
     if printout.failed { Err(Failed::Shown) } else { Ok(()) }
-}
-
-/// Whether this shell loaded the shell hook, and which shell it is.
-pub fn shell_hook() -> ShellHook {
-    ShellHook::new(
-        std::env::var(HOOK_VARIABLE).ok().as_deref(),
-        std::env::var("SHELL").ok().as_deref(),
-    )
 }
 
 #[cfg(test)]

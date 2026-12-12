@@ -62,7 +62,7 @@ lists which.
 | `crates/engine` | core, protocol, tokio, serde, serde_json, thiserror, jiff, sha2 | The daemon's state and event loop. It defines the ports (traits) it needs from the outside world, translates between the API and its handlers, and saves state. |
 | `crates/adapters` | core, engine, OS and service libraries | The real implementations of the ports. |
 | `crates/sandbox` | protocol, core, engine, tiny_http, and the crates that write the apps' logins | Fake implementations of every port, a fake clock, fake Anthropic and OpenAI servers, the settings that guard a throwaway home, stand-ins for `claude` and `codex`, the scenario tests, and the `sandbox` tool. |
-| `crates/hotswap` | protocol, core, engine, adapters, clap, tokio; sandbox in its tests | The binary: argument parsing, the API client, the hook client, the daemon and its connections, and the commands that do more than send one request: `install`, `uninstall`, `doctor`, sign-in, `remote`, and `api endpoint`; and `init`'s shell hooks. |
+| `crates/hotswap` | protocol, core, engine, adapters, clap, tokio; sandbox in its tests | The binary: argument parsing, the API client, the hook client, the daemon and its connections, and the commands that do more than send one request: `install`, `uninstall`, `doctor`, sign-in, and `api endpoint`. |
 
 The crates are split for four reasons:
 
@@ -115,15 +115,14 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | | `command` | `ClaudeCommand`, the cleared environment of each config, and reading the job ID `claude --bg` prints. |
 | | `moves` | Naming sessions, permission flags, the move, stop, and resume commands, the Remote Control record, and each session's result. |
 | | `orchestrator` | The orchestrator's job and its hash, how it starts and restarts, and its minute check with the backoff. |
-| | `attach` | Terminal keys, how long a queued attach lives, and the shell hook for each shell. |
+| | `attach` | Terminal keys, and how long a queued attach lives. |
 | `output` | `messages` | The wake messages (`WAKE-04`, `HEADLESS-04`, `CODEX-05`), remote's continue message, the refusals, the log's lines, and the other fixed messages. |
 | | `style` | Color on or off (`LIST-09`), the fixed palette, and text that knows its width on screen. |
 | | `checklist` | The marked lines that `doctor` and `reset` share (`✓`, `!`, `✗`), columns lined up, and the report a refusal prints: a `✗` headline, rows, and `Next:` with dimmed commands (`RESET-16`). |
-| | `remote` | Remote's results as the lines `hotswap remote` prints. |
 | | `results` | The API's results as the lines a command prints, its warnings, and a failure to report after them. |
 | | `reset` | A spend's checklist lines (`RESET-13`, `RESET-15`), and a refused or failed `reset` as a report. |
 | | `list` | The list (`LIST`) and `reset list` (`RESET-17`), drawn from the API's accounts snapshot plus a style (`LIST-12`): `rows` groups the snapshot into sections and rows, `layout` puts each row in columns, `bars` draws a reading, `resets` words the banked resets, and `reset_list` is the resets view. |
-| | `doctor` | `doctor`'s checks, from the gathered facts, each app's entry in the snapshot, and remote's status to `✓`, `!`, and `✗` lines. |
+| | `doctor` | `doctor`'s checks, from the gathered facts and each app's entry in the snapshot to `✓`, `!`, and `✗` lines. |
 | | `install` | What `install` and `uninstall` did, from what they did and found, and the one-time steps left. |
 
 Dependencies between the groups run one way: `output` uses `setup`, `session`, and the top-level
@@ -723,7 +722,7 @@ hotswap/src/
   daemon/              the engine on its runtime, one task per connection (connection.rs), and the
                        stop watch, a thread that catches signals and bounds every stop (signals.rs)
   commands/            the commands that do more than send one request and print its result:
-                       install.rs (install, uninstall), doctor.rs, sign_in.rs, remote.rs (and init), api_endpoint.rs
+                       install.rs (install, uninstall), doctor.rs, sign_in.rs, api_endpoint.rs
 ```
 
 A command that only sends one request goes from `cli` through `client` to `output`. The commands in
@@ -836,7 +835,7 @@ daemon's own commands.
 | Guards | `guards`: the settings that keep a throwaway home's hotswap off the real machine, which the live sandbox and the binary's end-to-end tests write. |
 | Stand-ins | The sandbox binary, run through links named `claude`, `codex`, and `hotswap`: `claude` signs in, plays headless sessions, and plays what remote needs (`TEST-12`); `codex` signs in and plays Codex's daemon; `hotswap` runs the real one, but never `uninstall` or an `install` that sets up the service. On macOS the desktop app is an empty bundle. |
 | `sandbox` tool | `up`, `down`, `shell`, `exec <program>`, `run <scenario>`, plus commands to add accounts, set usage, end turns, hit limits, and sign in and out (`TEST-02`). A script's `expect` lines on the log, the list, and the `codex` calls poll for up to 30 seconds. |
-| Live tests | `crates/sandbox/tests/live/`: every shipped scenario file, `hotswap remote` end to end, and the Node client, each in a live sandbox of its own. |
+| Live tests | `crates/sandbox/tests/live/`: every shipped scenario file and the Node client, each in a live sandbox of its own. |
 | Node client test | `crates/sandbox/tests/live/node_client.rs`: brings a live sandbox up, runs `node docs/examples/node/hotswap.mjs` in it with `sandbox exec`, which gives it the sandbox's `PATH` and `HOTSWAP_HOME`, and checks its output (`TEST-08`). It returns early, saying so, when `node` isn't on `PATH`. |
 
 The live sandbox runs the real `hotswap` binary with these:
