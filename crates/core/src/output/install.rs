@@ -4,7 +4,7 @@
 use hotswap_protocol::accounts::{ActiveAccount, AppEntry};
 
 use crate::model::App;
-use crate::output::messages::approve_codex_hook;
+use crate::output::messages::{approve_codex_hook, enable_linger};
 use crate::output::{absence, app_name};
 
 /// What `install` did and found.
@@ -22,6 +22,8 @@ pub struct Installed<'a> {
     /// The install folder, as shown, when it isn't on `PATH`.
     pub missing_from_path: Option<String>,
     pub codex_hook_approved: bool,
+    /// The user whose services stop while they are logged out (Linux lingering off), when it is so.
+    pub stops_at_logout: Option<String>,
 }
 
 impl Installed<'_> {
@@ -81,11 +83,7 @@ pub fn installed(installed: &Installed) -> Vec<String> {
     );
     lines.push(String::new());
     lines.push(String::from("Left to do, once:"));
-    lines.extend(steps(
-        installed.missing_from_path.as_deref(),
-        installed.codex_hook_approved,
-        &present,
-    ));
+    lines.extend(steps(installed, &present));
     lines
 }
 
@@ -131,12 +129,12 @@ fn active_login(app: hotswap_protocol::accounts::App, active: &ActiveAccount) ->
 
 /// The one-time steps left after `install`, in order, for the `present` apps only. `missing_from_path`
 /// is the install folder when it isn't on `PATH`.
-fn steps(missing_from_path: Option<&str>, codex_hook_approved: bool, present: &[App]) -> Vec<String> {
+fn steps(installed: &Installed<'_>, present: &[App]) -> Vec<String> {
     let mut steps = Vec::new();
-    if let Some(folder) = missing_from_path {
+    if let Some(folder) = &installed.missing_from_path {
         steps.push(format!("Add {folder} to PATH."));
     }
-    if !codex_hook_approved && present.contains(&App::Codex) {
+    if !installed.codex_hook_approved && present.contains(&App::Codex) {
         steps.push(format!(
             "Codex runs a hook only once you approve it; {}.",
             approve_codex_hook()
@@ -148,6 +146,13 @@ fn steps(missing_from_path: Option<&str>, codex_hook_approved: bool, present: &[
     if !present.is_empty() {
         let logins: Vec<String> = present.iter().map(|app| format!("hotswap {app} login")).collect();
         steps.push(format!("Sign in to each of your accounts once: {}.", logins.join(", ")));
+    }
+    // Without the service, nothing runs while the user is logged out anyway.
+    if let Some(user) = installed.stops_at_logout.as_ref().filter(|_| installed.service) {
+        steps.push(format!(
+            "Have root run {}, so the background service keeps switching while you are logged out.",
+            enable_linger(user)
+        ));
     }
     steps
         .into_iter()
@@ -187,9 +192,23 @@ mod tests {
         );
     }
 
+    /// An install that found the folder missing from `PATH` or not, and Codex's hook approved or not.
+    fn installing(missing_from_path: Option<&str>, codex_hook_approved: bool) -> Installed<'static> {
+        Installed {
+            hook_files: vec![],
+            service: true,
+            auto_swap_off: false,
+            apps: &[],
+            commands_not_found: vec![],
+            missing_from_path: missing_from_path.map(str::to_owned),
+            codex_hook_approved,
+            stops_at_logout: None,
+        }
+    }
+
     #[test]
     fn install_lists_only_the_steps_left_in_order() {
-        let all = steps(Some("~/.local/bin"), false, &App::ALL);
+        let all = steps(&installing(Some("~/.local/bin"), false), &App::ALL);
         assert_eq!(
             all,
             [
@@ -201,7 +220,7 @@ mod tests {
                  hotswap codex login.",
             ]
         );
-        let left = steps(None, true, &App::ALL);
+        let left = steps(&installing(None, true), &App::ALL);
         assert_eq!(left.len(), 2);
         assert!(left[0].starts_with("  1. Start a new Claude Code session"));
     }
@@ -233,6 +252,7 @@ mod tests {
             commands_not_found,
             missing_from_path: None,
             codex_hook_approved: false,
+            stops_at_logout: None,
         });
         lines[1..].to_vec()
     }
@@ -329,6 +349,7 @@ mod tests {
             commands_not_found: vec![],
             missing_from_path: None,
             codex_hook_approved: true,
+            stops_at_logout: Some(String::from("syed")),
         });
         assert_eq!(
             lines[..5],
@@ -341,6 +362,25 @@ mod tests {
             ]
         );
         assert_eq!(lines[5], "Left to do, once:");
+        assert!(
+            !lines.iter().any(|line| line.contains("enable-linger")),
+            "no service, nothing to keep running: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn install_says_how_to_keep_the_service_running_while_the_user_is_logged_out() {
+        let installed = Installed {
+            stops_at_logout: Some(String::from("syed")),
+            ..installing(None, true)
+        };
+        assert_eq!(
+            steps(&installed, &[]).last().map(String::as_str),
+            Some(
+                "  1. Have root run loginctl enable-linger syed, so the background service keeps switching while \
+                 you are logged out."
+            )
+        );
     }
 
     #[test]

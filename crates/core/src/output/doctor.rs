@@ -91,6 +91,8 @@ pub struct HotswapFacts {
     pub on_path: bool,
     pub daemon: Daemon,
     pub service: ServiceState,
+    /// The user whose services stop while they are logged out (Linux lingering off), when it is so.
+    pub stops_at_logout: Option<String>,
     /// The vault key is a file in hotswap's folder store rather than in the OS's password store.
     pub key_in_folder_store: bool,
     pub last_log_line: Option<String>,
@@ -217,6 +219,12 @@ pub fn hotswap_section(facts: &HotswapFacts) -> Section {
         }
         ServiceState::Unsupported => warn("the background service is not supported on this OS yet"),
     });
+    if let Some(user) = &facts.stops_at_logout {
+        checks.push(warn(format!(
+            "the background service stops while you are logged out; to keep it switching, have root run {}",
+            messages::enable_linger(user)
+        )));
+    }
     // With `file_stores` on, the key is there by choice, and the debug check below says so.
     let file_stores = facts.debug.as_ref().is_ok_and(|debug| debug.file_stores);
     if facts.key_in_folder_store && !file_stores {
@@ -465,6 +473,7 @@ mod tests {
             on_path: true,
             daemon: Daemon::Running,
             service: ServiceState::Installed { loaded: true },
+            stops_at_logout: None,
             key_in_folder_store: false,
             last_log_line: Some(String::from("2026-11-07 12:00:00 daemon: started (pid 1)")),
             debug: Ok(DebugSettings::default()),
@@ -590,6 +599,22 @@ mod tests {
         assert_eq!(
             texts(&section, Mark::Warn),
             ["the background service runs another hotswap home's daemon, so this home's won't start at login"]
+        );
+        assert!(passed(&[section]));
+    }
+
+    #[test]
+    fn a_service_that_stops_at_logout_warns_with_the_command_that_keeps_it_running() {
+        let section = hotswap_section(&HotswapFacts {
+            stops_at_logout: Some(String::from("syed")),
+            ..healthy()
+        });
+        assert_eq!(
+            texts(&section, Mark::Warn),
+            [
+                "the background service stops while you are logged out; to keep it switching, have root run \
+                 loginctl enable-linger syed"
+            ]
         );
         assert!(passed(&[section]));
     }

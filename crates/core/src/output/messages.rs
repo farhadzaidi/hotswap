@@ -439,6 +439,11 @@ pub fn debug_status(debug: &DebugSettings) -> Vec<String> {
 }
 
 /// How to approve hotswap's Codex hook, which Codex runs only once approved.
+/// The command that keeps `user`'s services running while they are logged out, which only root may run.
+pub(crate) fn enable_linger(user: &str) -> String {
+    format!("loginctl enable-linger {user}")
+}
+
 pub(crate) fn approve_codex_hook() -> &'static str {
     "approve it: run codex in a terminal and trust it, or use /hooks there"
 }

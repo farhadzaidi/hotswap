@@ -88,6 +88,13 @@ pub trait BackgroundService {
     ///
     /// Returns an error when the service manager can't restart it.
     fn restart(&self) -> Result<(), PortError>;
+
+    /// The user whose services the service manager stops while they are logged out, so the service doesn't
+    /// keep switching then; `None` when it keeps them running, when that is unknown, and on OSes where a
+    /// service always runs while its user is logged in.
+    fn stops_at_logout(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The background service of this OS.
