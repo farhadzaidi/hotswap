@@ -19,6 +19,7 @@ mod session_moves;
 mod sessions;
 mod setup;
 mod sign_in;
+mod stalled;
 mod state_file;
 mod stopping;
 mod switching;

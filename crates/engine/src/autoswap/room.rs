@@ -12,6 +12,7 @@ use hotswap_core::switching::reset::{self, AfterSpend, SpentInput};
 
 use crate::accounts::switch::Target;
 use crate::answer::{AfterSpent, RoomBack};
+use crate::autoswap::codex::Usable;
 use crate::engine::Engine;
 use crate::notice::Trigger;
 use crate::ports::Ports;
@@ -19,8 +20,6 @@ use crate::ports::Ports;
 impl<P: Ports> Engine<P> {
     /// Follows up a reset spent on `spent`, and says what followed.
     pub(crate) async fn room_back(&mut self, app: App, spent: &AccountKey) -> RoomBack {
-        let now = self.now();
-        self.state.app_mut(app).last_reset = Some(now);
         let active = self.move_to_room(app, spent).await;
         if matches!(active, AfterSpent::AutoSwapOff { .. }) {
             return RoomBack {
@@ -30,7 +29,7 @@ impl<P: Ports> Engine<P> {
             };
         }
         let waits_ended = self.end_waits_now(app);
-        let threads_continuing = self.continue_stalled_threads(app);
+        let threads_continuing = self.continue_stalled_threads(app, Usable::ResetSpent);
         RoomBack {
             active,
             waits_ended,

@@ -341,6 +341,7 @@ impl<P: Ports> Engine<P> {
                 Timer::ApproveSessionMoves => self.approve_session_moves().await,
                 Timer::RenewOutgoing { key } => self.renew_outgoing(key).await,
                 Timer::RenewLogins => self.renew_due_logins().await,
+                Timer::AccountBack => self.account_back().await,
                 // Publishing at the end of the step sends what changed.
                 Timer::EntriesChange => {}
             }
@@ -363,6 +364,7 @@ impl<P: Ports> Engine<P> {
     fn end_step(&mut self) {
         self.watch_held_transcripts();
         self.set_renewal_timer();
+        self.set_account_back_timer();
         self.persist();
         self.publish();
     }

@@ -3,6 +3,7 @@
 //! token's hash.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use hotswap_core::login::Identity;
 use hotswap_core::model::{Account, AccountKey, AccountName, App, LoginMeta, Service, SessionId, ThreadId};
@@ -81,9 +82,10 @@ pub(crate) struct AppState {
     pub(crate) last_active: Option<AccountKey>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) last_early_check: Option<Timestamp>,
-    /// When a banked reset was last spent on one of the app's accounts, which gave it room as a switch does.
+    /// When an account last became usable other than by a switch: a spent reset, a new login with room, or an
+    /// account whose windows reset. Stalled threads continue after it as after a switch.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) last_reset: Option<Timestamp>,
+    pub(crate) last_usable: Option<Timestamp>,
 }
 
 /// A switch: when, and to which account.
@@ -98,6 +100,12 @@ pub(crate) struct Switch {
 pub(crate) struct HandledMarker {
     pub(crate) id: NoteId,
     pub(crate) at: Timestamp,
+    /// The rollout the marker is in, which shows whether the thread ran again since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rollout: Option<PathBuf>,
+    /// The thread ran again since, some other way than a continuation, so it no longer waits for one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ran_again: bool,
 }
 
 /// A service's answer about whom a token belongs to.
@@ -559,6 +567,8 @@ mod tests {
                     HandledMarker {
                         id: note("m1"),
                         at: hours_ago(24),
+                        rollout: None,
+                        ran_again: false,
                     },
                 ),
                 (
@@ -566,6 +576,8 @@ mod tests {
                     HandledMarker {
                         id: note("m2"),
                         at: hours_ago(23),
+                        rollout: Some(PathBuf::from("/c/sessions/rollout-m2.jsonl")),
+                        ran_again: true,
                     },
                 ),
             ]),

@@ -2,7 +2,7 @@
 //! login the watch noticed. The account may be out already, and the app's next turn would fail at its limit
 //! before anything else moved it, so its usage is read now and auto-swap moves off it as at a limit. Nothing
 //! failed at the new login, but sessions may wait at the usage limit for an account with room, so their
-//! waits decide again.
+//! waits decide again, and a new account that isn't out continues the stalled Codex threads.
 
 use std::collections::BTreeMap;
 
@@ -12,13 +12,15 @@ use hotswap_core::usage::cache::Read;
 
 use crate::accounts::switch::Target;
 use crate::answer::{AfterOut, OutAtSignIn};
+use crate::autoswap::codex::Usable;
 use crate::engine::Engine;
 use crate::notice::Trigger;
 use crate::ports::Ports;
 
 impl<P: Ports> Engine<P> {
     /// Checks the app's new active login, `key`, and switches off it when it is out and auto-swap may, then
-    /// lets the sessions waiting at the usage limit decide again. Returns what it found when the account is
+    /// lets the sessions waiting at the usage limit decide again and, when it isn't out, the stalled threads
+    /// continue. Returns what it found when the account is
     /// out; `None` when it has room, its usage is unknown, or nothing was read.
     pub(crate) async fn check_new_login(
         &mut self,
@@ -27,15 +29,17 @@ impl<P: Ports> Engine<P> {
         arrival: Arrival,
     ) -> Option<OutAtSignIn> {
         let out = self.check_new_login_usage(app, key, arrival).await;
-        // A switch off the new login has let the waits decide already, with its own settle time.
-        if !matches!(
-            &out,
+        match &out {
+            // A switch off the new login has let the waits decide and the stalled threads continue already.
             Some(OutAtSignIn {
                 then: AfterOut::Switched { .. },
                 ..
-            })
-        ) {
-            self.login_changed_for_waits(app, false);
+            }) => {}
+            Some(_) => self.login_changed_for_waits(app, false),
+            None => {
+                self.login_changed_for_waits(app, false);
+                self.continue_stalled_threads(app, Usable::NewLogin);
+            }
         }
         out
     }

@@ -13,7 +13,7 @@ const HOOK_TIMEOUT: SignedDuration = SignedDuration::from_hours(6);
 const HOOK_TIMEOUT_MARGIN: SignedDuration = SignedDuration::from_mins(5);
 
 /// A wait lasts this long past the first reset, so the service has surely reset the window.
-const AFTER_RESET: SignedDuration = SignedDuration::from_mins(1);
+pub(super) const AFTER_RESET: SignedDuration = SignedDuration::from_mins(1);
 
 /// The least time between two wakes of the same session.
 pub(super) const WAKE_SPACING: SignedDuration = SignedDuration::from_secs(30);

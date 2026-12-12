@@ -11,6 +11,7 @@ use jiff::SignedDuration;
 use crate::accounts::capture::{Active, Saved};
 use crate::accounts::listing::Seen;
 use crate::accounts::usage::{RenewFailure, renew, renew_if_expired};
+use crate::autoswap::codex::Usable;
 use crate::engine::{Engine, EngineError};
 use crate::login::Login;
 use crate::notice::{Notice, Trigger};
@@ -66,6 +67,7 @@ impl<P: Ports> Engine<P> {
                 .add(self.now(), Timer::RenewOutgoing { key: outgoing.clone() });
         }
         self.login_changed_for_waits(app, true);
+        self.continue_stalled_threads(app, Usable::Switch);
         self.notify(Notice::Switched {
             app,
             from: from.clone(),

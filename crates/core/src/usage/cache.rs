@@ -127,6 +127,11 @@ impl UsageCache {
         self.last = None;
     }
 
+    /// The last reading's usage, however old: for what doesn't age with it, such as when a full window resets.
+    pub fn last_usage(&self) -> Option<Usage> {
+        self.last.as_ref().map(|reading| reading.usage)
+    }
+
     /// What hotswap knows without a call: a recent reading, else the last one while it may stand in.
     pub fn without_call(&self, now: Timestamp) -> Read {
         self.lookup(false, now).unwrap_or_else(|| self.stand_in(now))

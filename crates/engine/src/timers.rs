@@ -46,6 +46,9 @@ pub(crate) enum Timer {
     /// Renew the saved `claude-code` logins whose refresh tokens expire soon. One stands at the earliest
     /// time one comes due, set again after every step.
     RenewLogins,
+    /// Check for an account with room for the stalled Codex threads, once a saved account is back by its last
+    /// reading. One stands while a thread is stalled, set again after every step.
+    AccountBack,
 }
 
 /// Timers in the order they are due. Timers due at the same time run in the order they were set.

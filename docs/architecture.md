@@ -103,7 +103,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | `switching` | `pick` | The next account (`PICK-01`, `PICK-02`, `PICK-05`, `PICK-06`), the early pick (`EARLY-02`), the turn-end check for both apps, and the first account back (`PICK-04`). |
 | | `limit` | `LimitInput` → `LimitDecision`: the `LIMIT-03` table, including when to wake and when to wait. |
 | | `wait` | Whether to wait, until when, and what to do when the wait ends (`WAIT`). |
-| | `codex` | When a Codex thread is due a continuation, whether hotswap continues it itself or leaves it to the client that holds it, which threads stopped and weren't continued since, and when a continuation fires (`CODEX-05`, `API-80`). |
+| | `codex` | When a Codex thread is due a continuation, whether hotswap continues it itself or leaves it to the client that holds it, which threads stopped and weren't continued since, when a continuation fires, and when to look again for an account that is back (`CODEX-05`, `CODEX-10`, `API-80`). |
 | | `reset` | What a spent reset does to the app's active account: nothing, a switch, or a stay with the reset banked (`RESET-15`). |
 | | `retention` | How long each short-lived record is kept. |
 | `session` | `hook` | `HookEvent`: the turn ends the hooks report, each hook command's argument, and whether its hook waits for the verdict. Facts about the session a hook ran in: whether it bypasses the saved login, whether it is headless, and which session started it. |
@@ -1055,6 +1055,38 @@ out (`LOGIN-15`). How hotswap keeps it alive:
 | A renewed login that can't be saved | Reported as a failed try; the next try a day later finds the old refresh token refused and marks the login expired. | Keeping the new tokens in a second store until a save works: a second copy of a secret, for a failure of the vault that leaves everything else broken too. |
 | The refresh token's expiry | Taken from the token endpoint's `refresh_token_expires_in` at every renewal, and dropped when it isn't given. | Keeping the old expiry: it no longer holds, and a login renewed from it would look due again at once. |
 | The warning in `list` and `doctor` | Within 3 days of expiry, past the 5 days at which renewal starts. | 7 days: every saved login would show the warning before its renewal had a chance. |
+
+## Stalled Codex threads
+
+A Codex thread that stopped at a limit with no account to continue on is stalled. It continues whenever an
+account becomes usable (`CODEX-10`), unless it ran again some other way meanwhile (`CODEX-11`). How:
+
+- **One continuation path.** `autoswap::codex::continue_stalled_threads` takes how an account became usable
+  (`Usable`): a switch, a spent reset, a new login that isn't out, or an account that is back. Every switch
+  calls it, so a switch by hand, by auto-swap, or by a sign-in needs nothing of its own; the reset follow-up,
+  the login watch's check, and the account-back timer call it too. It records when an account last became
+  usable other than by a switch (`last_usable`), which `core::switching::codex` reads beside the last
+  switch, and plans each stalled thread's continuation through the existing timer, so the checks at the
+  moment it goes out apply as before. With auto-swap off it does nothing, whoever called it.
+- **Stalled is the handled marker's record.** A thread is stalled while its handled marker is newer than its
+  last continuation and it hasn't run again. The marker keeps the rollout it was found in, and `ran_again`
+  once a check found the thread past it.
+- **The rollout is read at the last moment.** When a continuation is due, before `codex queue` runs, the
+  engine reads the rollout's tail again; `rollout::latest_marker` already applies `CODEX-09`, so a thread
+  whose latest turn no longer ends at a limit, or whose rollout is gone, is marked and left alone.
+- **One timer for a reset time.** After every step, while a thread is stalled and Codex's auto-swap is on,
+  `Timer::AccountBack` stands a minute past the earliest time a saved account that is out is back, by its
+  last reading (`codex::recheck_at`). When it fires, the turn-end check runs as at a limit, with a fresh
+  read, so an active account still out is switched off; then the stalled threads continue. A return that
+  has passed is never a timer's time, so a reading that still shows it can't make the timer fire again.
+
+| Choice | Chosen | Considered, and why not |
+| --- | --- | --- |
+| Noticing a reset time | One timer a minute past the first known return. | Looking at the cached readings at each turn end or rollout write: a machine whose threads have all stopped would never look. |
+| Where the rollout path lives | With the handled marker. | Finding the thread's newest rollout by listing the day folders: a walk over every rollout for a path the marker already had. |
+| When the rollout is read again | Just before the continuation goes out. | When the continuation is planned: a thread resumed by hand in the 10 seconds before it goes out would still be continued. |
+| A new login | The login watch's check, when the new account isn't out. | Only a sign-in through hotswap: that is a switch already, and a sign-in in the Codex app is the case that needs it. |
+| A marker without its rollout | Taken as still stalled. | Dropping it: a record saved before markers kept their rollout would lose its thread's continuation. |
 
 ## Errors and logging
 
