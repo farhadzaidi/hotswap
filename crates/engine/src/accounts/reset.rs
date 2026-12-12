@@ -34,15 +34,15 @@ impl<P: Ports> Engine<P> {
             .ok_or_else(|| EngineError::missing("find the account"))?;
         let actives = BTreeMap::from([(app, self.save_active(app, SaveReason::Refresh).await?)]);
         let reads = self.read_usage(vec![(app, key.clone())], &actives, true).await;
-        let resets = match reads.get(&(app, key.clone())) {
-            Some(Read::Fresh(reading)) => reading.resets.as_ref(),
+        let reading = match reads.get(&(app, key.clone())) {
+            Some(Read::Fresh(reading)) => Some(reading),
             Some(Read::Rejected) => return Err(self.signed_out_refusal(app, &key)),
             _ => None,
         };
-        let Some(resets) = resets else {
+        let Some((resets, usage)) = reading.and_then(|reading| Some((reading.resets.as_ref()?, reading.usage))) else {
             return Err(Refusal::ResetsUnknown { name }.into());
         };
-        let banked = resets.as_of(self.now());
+        let banked = resets.as_of(usage.weekly.and_then(|weekly| weekly.resets_at), self.now());
         let reset = banked.pick(which).map_err(|unspendable| {
             let (name, asked, banked) = (name.clone(), which.clone(), Box::new(banked.clone()));
             match unspendable {

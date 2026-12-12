@@ -7,6 +7,7 @@ use crate::model::{AccountKey, AccountName, App, SignedOutReason};
 use crate::service::SpendFailure;
 use crate::settings::SettingsError;
 use crate::setup::SetupProblem;
+use crate::switching::pick::Skip;
 use crate::usage::resets::{Banked, Blocker, Which};
 
 /// A request hotswap won't carry out, for a reason the user can act on.
@@ -49,10 +50,10 @@ pub enum Refusal {
     },
     /// Choosing an account needs at least two saved logins.
     TooFewAccounts,
-    /// Every other account is out: whether any of them is signed out, and when the first one is back.
+    /// No other account has room: why not for each, in saved order, and when the first one is back.
     NoAccountWithRoom {
         app: App,
-        any_signed_out: bool,
+        skipped: Vec<(AccountName, Skip)>,
         first_back: Option<Timestamp>,
     },
     /// The app holding the login didn't quit in time.

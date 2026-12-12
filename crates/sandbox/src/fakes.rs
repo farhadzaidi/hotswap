@@ -12,6 +12,7 @@ use hotswap_core::model::{AccountKey, App, Service, ThreadId};
 use hotswap_core::secret::Secret;
 use hotswap_core::service::{CallError, status};
 use hotswap_core::setup::Setup;
+use hotswap_core::switching::Reopen;
 use hotswap_core::usage::UsageReport;
 use hotswap_core::usage::resets::SpendAnswer;
 use hotswap_engine::EventSender;
@@ -23,7 +24,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::services::{FIVE_HOUR_NAME, SEVEN_DAY_NAME, UNAVAILABLE};
-use crate::world::{Action, CODEX_PROGRAM, CODEX_ROLLOUTS, TOKEN_LIFETIME, World};
+use crate::world::{Action, CODEX_PROGRAM, CODEX_ROLLOUTS, Running, TOKEN_LIFETIME, World};
 
 /// Every port, faked over one world.
 pub struct FakePorts {
@@ -300,16 +301,26 @@ impl AppControl for FakeAppControl {
             self.world.set_now(self.world.now() + within);
             return Ok(false);
         }
-        process.running = false;
+        process.running = Running::No;
         Ok(true)
     }
 
-    async fn open(&self) -> Result<(), PortError> {
+    async fn shows_window(&self) -> Result<bool, PortError> {
+        Ok(self.world.shows_window(self.app))
+    }
+
+    async fn open(&self, how: Reopen) -> Result<(), PortError> {
         if self.restore_fails() {
             return Err(PortError::new("the app wouldn't open"));
         }
-        self.world.record(Action::Open(self.app));
         self.world.open_app(self.app);
+        match how {
+            Reopen::Shown => self.world.record(Action::Open(self.app)),
+            Reopen::Hidden => {
+                self.world.record(Action::OpenHidden(self.app));
+                self.world.close_window(self.app);
+            }
+        }
         Ok(())
     }
 
@@ -366,6 +377,7 @@ fn usage(world: &World, service: Service, token: &str) -> Result<UsageReport, Ca
         fable: person.fable,
         plan: person.plan.clone(),
         resets: person.resets.clone(),
+        unlisted_resets: None,
     })
 }
 

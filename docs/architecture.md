@@ -94,13 +94,13 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | `time` | Time formatting (`LIST-10`), and overflow-safe time arithmetic. |
 | `secret` | `Secret<T>`: no `Debug` or `Display` output, wiped on drop (`SEC-03`). |
 | `stop` | How the daemon stops: what each signal asks of it (`on_signal`), and how long each part of a stop may take, within `LIMIT` ([Stopping](#stopping)). |
-| `usage` | `Window`, `Usage`, `FableAllowance` (Fable's own weekly allowance, apart from the windows), `UsageReport` (the windows, Fable's allowance, the plan, and the banked resets one read gave), `UsageRead` (limits, rate-limited until, rejected, unknown), `Status` (`USAGE-10`), and a plan's readable name; `usage::cache`: when a reading is reused, and what stands in for one, each with the time the service gave it and its resets; `usage::resets`: the grants a service listed, what they hold as of a moment (kinds, usability, next expiry), and which reset a spend takes, by kind or id (`RESET`). |
+| `usage` | `Window`, `Usage`, `FableAllowance` (Fable's own weekly allowance, apart from the windows), `UsageReport` (the windows, Fable's allowance, the plan, and the banked resets one read gave), `UsageRead` (limits, rate-limited until, rejected, unknown), `Status` (`USAGE-10`), and a plan's short name; `usage::cache`: when a reading is reused, and what stands in for one, each with the time the service gave it and its resets; `usage::resets`: the grants a service listed, what they hold as of a moment (kinds, usability, next expiry), and which reset a spend takes, by kind or id (`RESET`). |
 | `refusal` | `Refusal`: each request hotswap won't carry out, with its facts ([Errors](#errors)). |
 | `contract` | Conversions between core's types and their twins in the API's contract, both ways. A value from a newer daemon or client fails as `Unknown`. |
 
 | Group | Module | Holds |
 | --- | --- | --- |
-| `switching` | `pick` | The next account (`PICK-01`, `PICK-02`), the early pick (`EARLY-02`), the turn-end check for both apps, and the first account back (`PICK-04`). |
+| `switching` | `pick` | The next account (`PICK-01`, `PICK-02`, `PICK-05`, `PICK-06`), the early pick (`EARLY-02`), the turn-end check for both apps, and the first account back (`PICK-04`). |
 | | `limit` | `LimitInput` → `LimitDecision`: the `LIMIT-03` table, including when to wake and when to wait. |
 | | `wait` | Whether to wait, until when, and what to do when the wait ends (`WAIT`). |
 | | `codex` | When a Codex thread is due a continuation, whether hotswap continues it itself or leaves it to the client that holds it, which threads stopped and weren't continued since, and when a continuation fires (`CODEX-05`, `API-80`). |
@@ -117,7 +117,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | | `checklist` | The marked lines that `doctor` and `reset` share (`✓`, `!`, `✗`), columns lined up, and the report a refusal prints: a `✗` headline, rows, and `Next:` with dimmed commands (`RESET-16`). |
 | | `results` | The API's results as the lines a command prints, its warnings, and a failure to report after them. |
 | | `reset` | A spend's checklist lines (`RESET-13`, `RESET-15`), and a refused or failed `reset` as a report. |
-| | `list` | The list (`LIST`) and `reset list` (`RESET-17`), drawn from the API's accounts snapshot plus a style (`LIST-12`): `rows` groups the snapshot into sections and rows, `layout` puts each row in columns, `bars` draws a reading, `resets` words the banked resets, and `reset_list` is the resets view. |
+| | `list` | The list (`LIST`) and `reset list` (`RESET-17`), drawn from the API's accounts snapshot plus a style (`LIST-12`): `rows` groups the snapshot into sections and rows, `layout` puts each row in columns, `bars` draws a reading, `resets` words the banked resets and lays out the reset table that `reset list` and a refused `reset` share, and `reset_list` is the resets view. |
 | | `doctor` | `doctor`'s checks, from the gathered facts and each app's entry in the snapshot to `✓`, `!`, and `✗` lines. |
 | | `install` | What `install` and `uninstall` did, from what they did and found, and the one-time steps left. |
 
@@ -129,6 +129,22 @@ into text. The rules never see them.
 
 Every rule here gets unit tests, and the account-choice rules get property tests too. The fixtures the
 tests share are in `testing`, which only tests compile.
+
+### Account choice
+
+`switching::pick` ranks `Candidate`s, which the engine builds from state and readings
+(`Engine::candidates`). Each candidate carries the facts the ranking needs and nothing else: its key,
+whether it is signed out, its reading, and whether the other Claude app was last seen using it. Every
+caller passes the early-switch percentage, so a limit, a wait's end, a new login, `next`, the early check,
+and a spent reset all rank the same way.
+
+| Choice | Chosen | Considered, and why not |
+| --- | --- | --- |
+| The other Claude app's account | The account in that app's `last_active`, as a flag on the candidate. | Reading the other app's login at each choice: a hook would read the desktop app's files, which lag behind its memory while it runs (`LOGIN-03`). |
+| The early-switch split | A tier in the ranking, from the percentage the caller passes. | Leaving it to the early check: a limit could choose an account the next early check leaves, and the spared account's 20 points make that likely. |
+| The weekly-reset tie-break | A second pass over the ranked candidates, within the best account's tier. | A score that mixes room and reset time: a weight has no meaning to explain, and the 10-point and 75% bounds say plainly when room stops deciding. |
+| Why an account is passed over | `pick::skipped` gives each candidate's `Skip` (signed out with its reason, or out with when it is back), the engine names the accounts, and `messages::skip_reasons` words them for `next`'s refusal and the limit log. | Each caller wording its own reasons from state: the refusal and the log would drift, and the rule of what counts as room would be repeated. |
+| The 75% bound | A constant beside the rule. | Derived from the early-switch setting: the debug setting, meant for testing the early switch, would move the tie-break too. |
 
 ## engine
 
@@ -175,7 +191,7 @@ real, and the sandbox implements each one with a fake.
 | `Store` | Loads and saves `settings.json` and `state.json`, and appends to the log. | files in the data folder |
 | `Vault` | Gets, puts, and deletes saved logins by app and account key. | encrypted files, with the key in the password store |
 | `LoginSlot` (one per app) | Reads the app's active login as named parts, writes a login, lists the files to watch, and reports what the app's files say about its setup. Naming the account from a token's claims or cache key is a rule in `core`. | `claude_code`, `claude_desktop`, `codex` |
-| `AppControl` (one per app) | Reports whether the app runs, quits it, opens it, restarts Codex's daemon, continues a Codex thread, and finds the program a person signs in with (`CODEX-06`). | per-OS app control, and `codex` commands |
+| `AppControl` (one per app) | Reports whether the app runs and whether it shows a window on screen, quits it, opens it with its window or hidden (`switching::Reopen` decides which), restarts Codex's daemon, continues a Codex thread, and finds the program a person signs in with (`CODEX-06`). | per-OS app control, and `codex` commands |
 | `SignInHomes` | Creates, reads, and removes the private folders `codex login` signs in to. | folders in `<data>/sign-in/` |
 | `Anthropic` | Profile, usage with the banked resets, spending a reset, and token renewal. | HTTPS |
 | `OpenAi` | Usage with the reset credits (two calls when the account holds any), spending a credit, and token renewal. | HTTPS |
@@ -527,10 +543,14 @@ carries that result (`api::Resets`), so the list and hosts word the same numbers
 5. On a spend, it logs, drops the account's readings in every app (`UsageCache::forget_reading`, which
    keeps a rate limit), reads this app's usage once more for the answer, and puts `ResetSpent` in the
    outbox. The entry's change goes out as `app_changed` from the usual comparison.
-6. Then the engine's one follow-up for a spent reset, `room_back` (`autoswap::room`), runs (`RESET-15`):
-   - `switching::reset` decides from the active account's reading whether the app moves to the account,
-     and the switch is the ordinary `switch` with the `command` trigger;
-   - the app's time of the last spent reset is recorded beside its last switch;
+6. Then the engine's one follow-up for a spent reset, `room_back` (`autoswap::room`), runs (`RESET-15`).
+   The app's time of the last spent reset is recorded beside its last switch. With the app's auto-swap off,
+   nothing else follows. Otherwise:
+   - `switching::reset` checks the active account as a turn end's check does: it reads the active account,
+     the others only when `reset::reads_others` says the active one may move, and `after_spend` decides
+     through `pick::early`, so an out account gives way to the account `pick::next` chooses and one at the
+     early-switch percentage to the early pick. The switch is the ordinary `switch` with the `command`
+     trigger;
    - every wait of the app's sessions has its `WaitEnd` timer moved to now, so `end_wait` runs as it
      would at the first account's reset time: it reads usage, then wakes or switches and wakes;
    - every Codex thread whose handled limit marker is newer than its last continuation, and which no client
@@ -554,18 +574,22 @@ carries that result (`api::Resets`), so the list and hosts word the same numbers
 | --- | --- | --- |
 | Where the inventory lives | In the reading, beside the windows. | A cache of its own: two things to keep in step, and a reading that stands in would stand in without its resets. |
 | When grants are judged | As of the snapshot's time, from the saved facts. | At read time: a reading kept for ten minutes would still count a grant that ended meanwhile. |
-| Codex's credit list | Part of the inventory: a list that can't be read makes the resets unknown. | Keeping the usage response's count without the list: a count with no ids can't be spent by id, has no expiry to show, and words differently in the list. |
-| Codex's account-level usable count | Applied in the rules, and a spend is refused when none applies. | Sending the spend and letting the service refuse it: a refusal that could have come before any request. |
+| Codex's credit list | Part of the inventory: a list that can't be read makes the resets unknown, so nothing is spent. The usage response's count is kept beside them, as `unlisted_resets` in the reading and the snapshot, only so the list and `reset list` can say how many. | Treating the count as an inventory of its own: a count with no ids can't be spent by id and has no expiry, so every rule would need a case for it. Dropping the count: the account would look as if it held none. |
+| Codex's account-level usable count | Shown as `not_applicable`, and never a reason to refuse: the spend is sent, and Codex's answer decides. | Refusing when none applies: the count has no documented meaning, and Codex has spent credits on accounts it counted as not applicable, so the refusal would block spends that work. |
 | A grant without an id | The inventory is malformed. | Listing it: Claude Code needs the id to spend it, so it couldn't be spent either. |
 | Naming a reset | By its kind or its id; the request carries `kind` or `reset_id`. | By the service's type or the label too: the snapshot names kinds, never the service's types, so a person sees only kinds and ids, and a label isn't unique. |
 | What a spend takes by default | A full reset, decided where the request is read: no request spends another kind without naming it. | Any usable reset, as before: a Fable reset clears less and is often the one expiring first, so a bare `reset` would spend the wrong one. The default in the CLI only: a host's request would still spend a Fable reset. |
+| Where a spend switches to | The account `pick` chooses, as a turn end's check would, which need not be the account the reset was spent on. | Always the spent account: a reset that cleared only one window can leave that account with less room than another, and the next check would move again. |
+| A spend with auto-swap off | Nothing follows: no switch, no wait ends, no thread continues. | Following up anyway: auto-swap off means hotswap switches nothing and wakes nothing on its own, and a spend is no exception. |
 | Following up a spend | One engine step, `room_back`, that moves the waits' timers to now and plans the stalled threads' continuations. | A wake path of its own, such as a marker file the waiting hooks poll: the wake would skip the checks `end_wait` makes. A record of stalled Codex threads: the handled markers and continued threads already say which stopped and weren't continued. |
 | Which Codex threads are stalled | A handled limit marker newer than the thread's last continuation. | Re-reading each rollout's tail to confirm the thread is still stopped: it needs the rollout's path, which no record keeps, for a check `continue_thread`'s wake message already covers ("if nothing was interrupted, end your turn"). |
 | `reset list` | A view of `accounts.list`'s snapshot, with `refresh`. | A request of its own: the snapshot carries every count, reason, and item. |
 | Refusal reports | The CLI builds them from the error's code and details, through `output::checklist`, which `doctor` shares. | A multi-line message from the daemon: a host shows the message as one line, and colors belong to the terminal. |
 | An unknown reason or kind | A reason reads `not_usable_now`; a type the rules don't know is judged by what it clears. | Passing the service's strings through: hosts would need to know the service's vocabulary. |
 | A Codex plan with a 5-hour window | Shows both bars, 5-hour first. | Only the weekly bar for Codex: an account out on its 5-hour window would show `OUT` with no full bar. |
-| Codex's `plan_type` | Kept with the reading as the service gives it; the snapshot adds a readable name from `usage::plan_name`, and `reset list` shows the name. | Naming it in the adapter: a better name would then need a new reading. Showing the id: it reads like `self_serve_business_prolite`. |
+| Codex's `plan_type` | Kept with the reading as the service gives it; the snapshot adds its short name from `usage::plan_name` (`USAGE-12`), or none, and `reset list` shows the name. | Naming it in the adapter: a better name would then need a new reading. Showing the id: it reads like `self_serve_business_prolite`. Naming every id from its words: `Self-serve Business Pro Lite` widened the name column of every account in its section. |
+| When a blocked reset becomes usable | `Resets::as_of` takes the reading's weekly reset and keeps it with each kind the weekly window holds, as `usable_at` in the snapshot, so the list, `reset list`, and a refusal's report word the same time. | Looking the time up in the renderer from the reading's windows: a refusal carries the resets without the reading, and the rule of which window frees which reset belongs in core. |
+| `reset list`'s layout | Per section: the title with a legend of what each kind clears, then one line per kind with only its exceptions, each section sized to its own columns, built by `ResetTable` and shared with a refusal's report. | One table across every section with what each kind clears on each line: a long Codex name or a status pushed every line past 100 columns, and the same words repeated on every line. |
 | Fable's allowance in the snapshot | A field of its own beside the windows, `fable`, with its share of the weekly limit. | A window with a `fable` period: hosts read `windows` as what the status and peak come from, and Fable's allowance counts toward neither. |
 | Where Fable's allowance is kept | In the reading (`FableAllowance` beside `Usage`), saved and standing in with it. | In `Usage`: every rule that picks an account reads `Usage`, and none may see Fable. |
 | Finding Fable's allowance | The Anthropic adapter picks the one `limits` entry and joins its share, as it reads `cedar_ember`. | A rule in `core` over the raw list: the entry's shape is the service's, which the adapters own; what follows from the allowance is core's. |
@@ -642,7 +666,8 @@ adapters/src/
     openai.rs          usage, token renewal, id_token claims (USAGE-02, IDENT-03)
   apps/
     mod.rs             the LoginSlot and AppControl ports, each dispatching to the app's own files and control
-    bundle.rs          an app by its configured bundle: running, quitting, opening
+    bundle.rs          an app by its configured bundle: running, its windows on screen, quitting, opening
+                       shown or hidden (CODEX-03, PLAT-04)
     claude_code/       credential store and ~/.claude.json (LOGIN-09, PLAT-02); config.rs: every write to
                        ~/.claude.json, under Claude Code's lock (LOGIN-14), and the ClaudeConfig port
     claude_desktop/    config.json oauth: entries, Cookies (cookies.rs), safe storage (safe_storage.rs); its bundle
@@ -650,6 +675,18 @@ adapters/src/
                        sign-in folders (SignInHomes, API-60)
 ```
 
+- **Processes** that hotswap looks for, an app's or Codex's daemon, count only when they run as this user:
+  another user's hold that user's login, and on a shared Linux machine one user's Codex daemon would
+  otherwise have another user's thread continued with no daemon of their own.
+- **Lingering** on Linux is read with `loginctl show-user`, through `BackgroundService::stops_at_logout`, which
+  the other backends leave at "never". `install` and `doctor` word it; reading it needs no root, only enabling
+  it does, so hotswap names the command rather than run it.
+- **An app's windows** are counted from the processes the bundle check already finds: their IDs go to a
+  short `osascript -l JavaScript` script that reads the window server's list. Matching by process keeps one
+  definition of "the app" for running, quitting, and windows, where looking the app up by its bundle
+  identifier would also find a copy of the app elsewhere. Whether to reopen hidden is core's
+  (`switching::Reopen`): only the Codex app does, since nothing confirms the desktop app is used from the
+  menu bar.
 - **Paths** all come from `Env`, which the binary reads from the process once. Tests build their own,
   so no test reads or writes the real home folder.
 - **Settings** that the adapters use (app paths, `endpoints`, `file_stores`) are read when

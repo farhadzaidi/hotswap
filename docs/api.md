@@ -291,15 +291,16 @@ The result:
                   "count": 4,
                   "usable_count": 1,
                   "kinds": [
-                    {"kind": "full", "count": 1, "usable_count": 1, "reasons": []},
-                    {"kind": "fable", "count": 3, "usable_count": 0, "reasons": ["cooldown"]}
+                    {"kind": "full", "count": 1, "usable_count": 1, "reasons": [], "usable_at": null},
+                    {"kind": "fable", "count": 3, "usable_count": 0, "reasons": ["cooldown"], "usable_at": null}
                   ],
                   "next_expires_at": "2026-12-10T22:00:00Z",
                   "items": [
                     {"id": "grant_8f2a", "kind": "full", "label": null, "clears": ["five_hour", "seven_day"], "count": 1, "expires_at": null, "usable": true, "reason": null},
                     {"id": "grant_41c7", "kind": "fable", "label": "Fable reset", "clears": ["seven_day_overage_included"], "count": 3, "expires_at": "2026-12-10T22:00:00Z", "usable": false, "reason": "cooldown"}
                   ]
-                }
+                },
+                "unlisted_resets": null
               }
             },
             {
@@ -323,7 +324,8 @@ The result:
                 "read_at": "2026-11-12T14:58:31Z",
                 "source": "stand_in",
                 "rate_limited_until": "2026-11-12T15:08:00Z",
-                "resets": null
+                "resets": null,
+                "unlisted_resets": null
               }
             },
             {
@@ -391,11 +393,12 @@ An **account entry**:
 | `back_at` | time, or `null` | For an `out` account: when every full window has reset. `null` when unknown. |
 | `windows` | windows | Only the windows the account's plan has. |
 | `fable` | Fable's allowance, or `null` | Some Anthropic accounts have a weekly allowance of their own for the Fable model. Below. |
-| `plan` | `{id, name}`, or `null` | The plan the service reports: its `id`, such as `pro`, and a readable `name` to show, such as `Pro`. Codex reports one; Anthropic doesn't. |
+| `plan` | `{id, name}`, or `null` | The plan the service reports: its `id`, such as `pro`, and a short `name` to show, such as `Pro`, or `null` when the id has none; never show the `id` to a person. Codex reports one; Anthropic doesn't. |
 | `read_at` | time | When the service gave this reading. |
 | `source` | `fresh`, `recent`, or `stand_in` | Read for this request; reused because it is under 20 seconds old; or the last reading, standing in while the service won't answer. |
 | `rate_limited_until` | time, or `null` | Until when the service asked hotswap not to call. With `refresh`, a `stand_in` reading without it stands in because the read failed. |
 | `resets` | banked resets, or `null` | The account's banked resets with this reading. `null` means they couldn't be read, not that there are none. |
+| `unlisted_resets` | number, or `null` | How many resets the account holds when `resets` is `null` only because their list couldn't be read: Codex's credit count without its credit list. Such resets can't be spent until they can be listed. |
 
 For `unknown`, `rate_limited_until` says until when the service asked hotswap not to call, or is `null`.
 
@@ -413,14 +416,15 @@ Anthropic lists them in grants, and Codex as reset credits, each a grant of one:
 | --- | --- | --- |
 | `count` | number | How many the account holds. |
 | `usable_count` | number | How many of them can be used now. |
-| `kinds` | kinds | Each kind held, in the order `full`, `five_hour`, `weekly`, `fable`: its `count`, its `usable_count`, and the `reasons` the others can't be used now. |
+| `kinds` | kinds | Each kind held, in the order `full`, `five_hour`, `weekly`, `fable`: its `count`, its `usable_count`, the `reasons` the others can't be used now, and `usable_at`, when the ones the weekly window holds (`blocked_weekly`) become usable: the weekly window's reset time, or `null` when that isn't known or no reset is held so. |
 | `next_expires_at` | time, or `null` | The earliest end of any. |
 | `items` | resets | Each grant: its `id` (what `accounts.reset` takes), `kind`, `label`, the service's names for the windows it `clears`, its `count`, `expires_at`, whether it is `usable` now (`null` when the service says so only for the account, as Codex does), and the `reason` it isn't. |
 
 A kind is `full` (every window), `five_hour`, `weekly`, or `fable` (gives back weekly usage). A reason is
 `cooldown` (another reset was spent moments ago), `blocked_weekly` (the weekly window is full),
-`needs_limit` (held until the account reaches a limit), or `not_usable_now`. Grants that have ended or
-haven't started aren't listed.
+`needs_limit` (held until the account reaches a limit), `not_applicable` (Codex counts fewer credits as
+applying now than the account holds; this only informs, and a spend is still sent), or
+`not_usable_now`. Grants that have ended or haven't started aren't listed.
 
 Every value is as of `as_of`, the daemon's time. A window whose reset time has passed shows 0% and a
 `null` reset time: it starts again with the account's next message. Subscribers get a new entry at the
@@ -524,7 +528,13 @@ that can be used now, and the request is never sent twice.
     "reset": {"id": "grant_8f2a", "kind": "full"},
     "cleared": ["five_hour", "seven_day"],
     "windows_reset": null,
-    "active": {"type": "switched", "from": {"key": "user-02aa/org-41f0", "name": "personal"}, "warnings": []},
+    "active": {
+      "type": "switched",
+      "from": {"key": "user-02aa/org-41f0", "name": "personal"},
+      "to": {"key": "user-7d1c/org-41f0", "name": "work"},
+      "active_out": true,
+      "warnings": []
+    },
     "waits_ended": 2,
     "threads_continuing": 0
   }
@@ -534,14 +544,20 @@ that can be used now, and the request is never sent twice.
 - `account` is the entry after the spend. The daemon drops the account's readings in every app, then
   reads this app's usage once more.
 - `cleared` names the windows Anthropic cleared; `windows_reset` is how many Codex reset.
-- `active` says what the app's active account did, as when an account comes back:
-  - `already_on`: the app uses the account already;
-  - `switched`: the active account was out, so the app switched to the account, `from` the account it
-    used (`null` when hotswap couldn't name it), with the switch's `warnings` (see `accounts.use`);
+- `active` says what the app's active account did, as when an account comes back. The daemon checks the
+  active account as a turn end's check would, only while the app's auto-swap is on:
+  - `auto_swap_off`: nothing followed the spend: no switch, no wait ended, and no thread continued. The
+    app stays `on` its account (`null` when it has no saved login active);
+  - `already_on`: the app uses the account already, and it has room;
+  - `switched`: the active account was out (`active_out`), or at the early-switch percentage, so the app
+    switched `to` the account hotswap chose, which need not be the one the reset was spent on, `from` the
+    account it used (`null` when hotswap couldn't name it), with the switch's `warnings` (see
+    `accounts.use`);
   - `banked`: the active account has room, or its usage is unknown, so the app stays `on` it (`null`
-    when the app has no saved login active), and the reset waits until it is needed;
-  - `switch_failed`: the active account was out, and the switch failed: the app stays `on` it, and
-    `message` says why.
+    when the app has no saved login active), and the account is ready when needed;
+  - `stayed_out`: the active account is out, and no other account has room, so the app stays `on` it;
+  - `switch_failed`: the switch `to` an account failed: the app stays `on` its account, and `message`
+    says why.
 - `waits_ended` is how many sessions' waits for an account (`session.turn_ended`'s `waiting` progress)
   ended. Each gets its verdict as at the end of its wait: `continue`, after the settle time when the
   app switched.
@@ -569,7 +585,7 @@ service spent nothing; its `answer`, such as `cooldown`), and `reset_failed`.
       "reset_id": null,
       "resets": {
         "count": 3, "usable_count": 3,
-        "kinds": [{"kind": "fable", "count": 3, "usable_count": 3, "reasons": []}],
+        "kinds": [{"kind": "fable", "count": 3, "usable_count": 3, "reasons": [], "usable_at": null}],
         "next_expires_at": "2026-12-10T22:00:00Z",
         "items": [{"id": "grant_41c7", "kind": "fable", "label": "Fable reset", "clears": ["five_hour", "seven_day_overage_included"], "count": 3, "expires_at": "2026-12-10T22:00:00Z", "usable": true, "reason": null}]
       }
@@ -1060,7 +1076,7 @@ is no `switched`: the app's entry shows its new `active` account.
   "type": "error",
   "error": {
     "code": "no_account_with_room",
-    "message": "Every other claude-code account is at its usage limit. The first one is back at 4 PM.",
+    "message": "No other claude-code account can take over: home: out until 4 PM · spare: out until Tue 9 AM.",
     "details": {"type": "no_account_with_room", "first_back_at": "2026-11-12T16:00:00Z", "any_signed_out": false}
   }
 }
@@ -1089,7 +1105,7 @@ is no `switched`: the app's entry shows its new `active` account.
 | `signed_out` | The account's login no longer works; sign in to it again. | `{reason, email}` |
 | `active_login` | Removing the login the app uses now. | |
 | `too_few_accounts` | Choosing needs at least two saved logins. | |
-| `no_account_with_room` | Every other account is out or signed out. | `{first_back_at, any_signed_out}` |
+| `no_account_with_room` | Every other account is out or signed out; the message says why for each. | `{first_back_at, any_signed_out}` |
 | `app_did_not_quit` | The app didn't quit within 20 seconds; ask the person to quit it. | |
 | `cannot_save_login` | The current login can't be saved, so nothing changed. | |
 | `account_unconfirmed` | A Codex sign-in's account couldn't be confirmed; nothing was installed. | |

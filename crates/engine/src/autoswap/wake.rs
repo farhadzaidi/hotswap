@@ -136,6 +136,7 @@ impl<P: Ports> Engine<P> {
             active: key.as_ref(),
             hit: &hit,
             can_switch,
+            threshold: self.settings.early_switch(),
             now: self.now(),
         });
         if wait::keeps_waiting(&end, until, self.now()) {

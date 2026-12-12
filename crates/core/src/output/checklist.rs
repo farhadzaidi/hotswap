@@ -4,7 +4,10 @@
 use crate::output::style::{Cell, Color, Style};
 
 /// The space between two columns.
-const COLUMN_GAP: &str = "   ";
+pub(crate) const COLUMN_GAP: &str = "   ";
+
+/// A report's details start this far in, past the headline's mark.
+pub(crate) const DETAIL_INDENT: &str = "      ";
 
 /// How a line came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,8 +108,8 @@ fn next_lines(steps: &[Step], style: Style) -> Vec<String> {
 #[derive(Default)]
 pub(crate) struct Report {
     pub(crate) headline: String,
-    /// Lined up in columns.
-    pub(crate) rows: Vec<Vec<Cell>>,
+    /// Lines that say more, laid out already, such as the account's resets.
+    pub(crate) details: Vec<String>,
     pub(crate) next: Vec<Step>,
 }
 
@@ -119,9 +122,9 @@ impl Report {
     /// The report's lines under another mark, such as a warning that names what to do next.
     pub(crate) fn marked(&self, mark: Mark, style: Style) -> Vec<String> {
         let mut lines = vec![line(mark, &self.headline, style)];
-        if !self.rows.is_empty() {
+        if !self.details.is_empty() {
             lines.push(String::new());
-            lines.extend(columns(&self.rows).into_iter().map(|row| format!("      {row}")));
+            lines.extend(self.details.iter().map(|detail| format!("{DETAIL_INDENT}{detail}")));
         }
         if !self.next.is_empty() {
             lines.push(String::new());
@@ -171,10 +174,10 @@ mod tests {
     }
 
     #[test]
-    fn a_report_has_a_failed_headline_rows_and_next_steps_with_commands_dimmed() {
+    fn a_report_has_a_failed_headline_details_and_next_steps_with_commands_dimmed() {
         let report = Report {
             headline: "work has no full reset".into(),
-            rows: vec![cells(&["Fable", "×3", "usable now"])],
+            details: columns(&[cells(&["Fable", "×3", "usable now"])]),
             next: vec![
                 Step::run("hotswap reset work fable"),
                 Step::act("try again in a minute"),

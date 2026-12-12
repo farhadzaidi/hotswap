@@ -193,7 +193,11 @@ fn known_usage(
         read_at: reading.at.into(),
         source,
         rate_limited_until,
-        resets: reading.resets.as_ref().map(|resets| api_resets(&resets.as_of(now))),
+        resets: reading
+            .resets
+            .as_ref()
+            .map(|resets| api_resets(&resets.as_of(usage.weekly.and_then(|weekly| weekly.resets_at), now))),
+        unlisted_resets: reading.unlisted_resets.filter(|_| reading.resets.is_none()),
     }
 }
 
@@ -216,6 +220,7 @@ pub(super) fn api_resets(banked: &Banked) -> api::Resets {
                 count: kind.count,
                 usable_count: kind.usable,
                 reasons: kind.blockers.iter().map(|&blocker| blocker.into()).collect(),
+                usable_at: kind.usable_at.map(Into::into),
             })
             .collect(),
         next_expires_at: banked.next_expiry.map(Into::into),
@@ -282,21 +287,26 @@ mod tests {
             fable: None,
             plan: None,
             resets: None,
+            unlisted_resets: None,
             at: now() - SignedDuration::from_secs(5),
         }
     }
 
     #[test]
-    fn a_plan_carries_the_services_id_and_a_name_for_people() {
-        let mut planned = reading(10.0, 60);
-        planned.plan = Some("self_serve_business_prolite".into());
+    fn a_plan_carries_the_services_id_and_its_short_name_for_people() {
+        let planned = |id: &str| {
+            let mut planned = reading(10.0, 60);
+            planned.plan = Some(id.into());
+            known(usage(Read::Fresh(planned), None, now())).plan
+        };
         assert_eq!(
-            known(usage(Read::Fresh(planned), None, now())).plan,
+            planned("self_serve_business_prolite"),
             Some(api::Plan {
                 id: "self_serve_business_prolite".into(),
-                name: "Self-serve Business Pro Lite".into(),
+                name: Some("Business".into()),
             })
         );
+        assert_eq!(planned("enterprise_some_new_tier").map(|plan| plan.name), Some(None));
         assert_eq!(known(usage(Read::Fresh(reading(10.0, 60)), None, now())).plan, None);
     }
 
@@ -377,6 +387,7 @@ mod tests {
                     count: 2,
                     usable_count: 1,
                     reasons: vec![api::UnusableReason::Cooldown],
+                    usable_at: None,
                 }],
                 next_expires_at: Some((now() + SignedDuration::from_mins(30)).into()),
                 items: vec![

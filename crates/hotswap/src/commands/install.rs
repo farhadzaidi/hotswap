@@ -117,6 +117,7 @@ pub fn install(
         commands_not_found,
         missing_from_path: (!on_path(&folder)).then(|| env.tilde(&folder)),
         codex_hook_approved: codex_hook_approved(env),
+        stops_at_logout: service.stops_at_logout(),
     }))
 }
 

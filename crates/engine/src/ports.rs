@@ -17,6 +17,7 @@ use hotswap_core::model::{AccountKey, App, ThreadId};
 use hotswap_core::secret::Secret;
 use hotswap_core::service::CallError;
 use hotswap_core::setup::Setup;
+use hotswap_core::switching::Reopen;
 use hotswap_core::usage::UsageReport;
 use hotswap_core::usage::resets::SpendAnswer;
 use jiff::tz::TimeZone;
@@ -258,10 +259,20 @@ pub trait AppControl {
     /// Returns an error when the app can't be asked to quit.
     async fn quit(&self, within: SignedDuration) -> Result<bool, PortError>;
 
+    /// Whether the running app shows a window on screen. A minimized window, one on another Space, and those
+    /// of a hidden app don't count.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the windows can't be counted.
+    async fn shows_window(&self) -> Result<bool, PortError>;
+
+    /// Opens the app, with its window or hidden in the background.
+    ///
     /// # Errors
     ///
     /// Returns an error when the app can't be started.
-    async fn open(&self) -> Result<(), PortError>;
+    async fn open(&self, how: Reopen) -> Result<(), PortError>;
 
     /// Restarts Codex's background daemon if it runs.
     ///

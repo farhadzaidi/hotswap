@@ -40,6 +40,15 @@ impl App {
         }
     }
 
+    /// The other Claude app, which signs in to the same accounts; Codex has none.
+    pub const fn other_claude_app(self) -> Option<App> {
+        match self {
+            App::ClaudeCode => Some(App::ClaudeDesktop),
+            App::ClaudeDesktop => Some(App::ClaudeCode),
+            App::Codex => None,
+        }
+    }
+
     /// Whether the app can switch on its own at a usage limit. The desktop app has no hook to do it from.
     pub const fn auto_swaps(self) -> bool {
         !matches!(self, App::ClaudeDesktop)

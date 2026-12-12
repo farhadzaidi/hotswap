@@ -3,7 +3,7 @@
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::model::AccountKey;
+use crate::model::{AccountKey, SignedOutReason};
 use crate::switching::pick::Candidate;
 use crate::usage::resets::Grant;
 use crate::usage::{Usage, Window};
@@ -67,8 +67,9 @@ pub(crate) fn key(name: &str) -> AccountKey {
 pub(crate) fn login(name: &str, five_hour: f64, weekly: f64) -> Candidate {
     Candidate {
         key: key(name),
-        signed_out: false,
+        signed_out: None,
         usage: Some(usage(five_hour, weekly)),
+        other_app: false,
     }
 }
 
@@ -82,7 +83,7 @@ pub(crate) fn unknown(name: &str) -> Candidate {
 
 pub(crate) fn signed_out(candidate: Candidate) -> Candidate {
     Candidate {
-        signed_out: true,
+        signed_out: Some(SignedOutReason::Rejected),
         ..candidate
     }
 }
@@ -138,6 +139,7 @@ pub(crate) mod api {
             source: UsageSource::Fresh,
             rate_limited_until: None,
             resets: None,
+            unlisted_resets: None,
         })
     }
 

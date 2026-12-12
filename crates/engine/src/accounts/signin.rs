@@ -14,8 +14,8 @@ use hotswap_core::login::{CLAUDE_SIGN_IN_ARGS, SIGN_IN_LIFETIME, SaveReason};
 use hotswap_core::model::{AccountKey, App};
 use hotswap_core::paths::{CLAUDE_PROGRAM, CODEX_HOME_VAR};
 use hotswap_core::refusal::Refusal;
-use hotswap_core::switching::Restore;
 use hotswap_core::switching::new_login::Arrival;
+use hotswap_core::switching::{Reopen, Restore};
 use hotswap_core::time::shift;
 use jiff::SignedDuration;
 
@@ -338,11 +338,11 @@ impl<P: Ports> Engine<P> {
         let app = App::ClaudeDesktop;
         let was_open = self.is_open(app).await;
         if let Err(error) = self.clear_desktop_login(was_open).await {
-            self.restore(app, was_open).await;
+            self.restore(app, was_open.then_some(Reopen::Shown)).await;
             return Err(error);
         }
         // The app opens at its sign-in screen whether or not it was open.
-        Ok(self.restore(app, true).await)
+        Ok(self.restore(app, Some(Reopen::Shown)).await)
     }
 
     async fn clear_desktop_login(&mut self, was_open: bool) -> Result<(), EngineError> {

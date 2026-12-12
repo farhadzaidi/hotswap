@@ -121,6 +121,21 @@ async fn next_switches_to_the_account_with_the_most_room() {
 }
 
 #[tokio::test]
+async fn next_spares_the_account_the_desktop_app_uses_unless_it_has_far_more_room() {
+    let mut s = Scenario::with_accounts(App::ClaudeCode, &["work", "spare", "personal"]).await;
+    s.sign_in(App::ClaudeDesktop, "spare").await;
+    s.world.set_used(Service::Anthropic, "work", 25.0, 10.0);
+    s.world.set_used(Service::Anthropic, "spare", 10.0, 10.0);
+    assert_eq!(switched_to(&s.next(App::ClaudeCode).await), "work");
+
+    s.use_account(App::ClaudeCode, "personal").await.unwrap();
+    s.world.set_used(Service::Anthropic, "work", 35.0, 10.0);
+    // Past the time a reading is reused, so `next` reads work's new usage.
+    s.advance(SignedDuration::from_mins(1)).await;
+    assert_eq!(switched_to(&s.next(App::ClaudeCode).await), "spare");
+}
+
+#[tokio::test]
 async fn next_needs_two_saved_accounts() {
     let mut s = Scenario::with_accounts(App::ClaudeCode, &["work"]).await;
     assert_eq!(
@@ -144,7 +159,7 @@ async fn next_with_every_other_account_out_says_when_the_first_is_back() {
     );
     assert_eq!(
         refusal(reply),
-        "Every other claude-code account is at its usage limit. The first one is back at 1 PM."
+        "No other claude-code account can take over: work: out until 1 PM · spare: out until Tue 12 PM."
     );
     assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("personal"));
 }
@@ -160,7 +175,7 @@ async fn next_skips_signed_out_accounts_and_says_so_when_none_is_left() {
     s.world.set_used(Service::Anthropic, "personal", 100.0, 0.0);
     assert_eq!(
         refusal(s.next(App::ClaudeCode).await),
-        "Every other claude-code account is signed out or at its usage limit. The first one is back at 1:01 PM."
+        "No other claude-code account can take over: work: signed out · personal: out until 1:01 PM."
     );
 }
 
@@ -180,6 +195,32 @@ async fn a_codex_switch_quits_the_app_replaces_the_login_restarts_the_daemon_and
         ]
     );
     assert_eq!(s.world.active_handle(App::Codex).as_deref(), Some("work"));
+}
+
+#[tokio::test]
+async fn a_codex_app_running_without_a_window_comes_back_hidden_after_a_switch() {
+    let mut s = Scenario::two(App::Codex).await;
+    s.world.open_app(App::Codex);
+    s.world.close_window(App::Codex);
+    s.use_account(App::Codex, "work").await.unwrap();
+    assert_eq!(
+        s.world.actions(),
+        [
+            Action::Quit(App::Codex),
+            Action::WroteLogin(App::Codex),
+            Action::RestartDaemon,
+            Action::OpenHidden(App::Codex),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_desktop_app_always_comes_back_with_its_window() {
+    let mut s = Scenario::two(App::ClaudeDesktop).await;
+    s.world.open_app(App::ClaudeDesktop);
+    s.world.close_window(App::ClaudeDesktop);
+    s.use_account(App::ClaudeDesktop, "work").await.unwrap();
+    assert_eq!(s.world.actions().last(), Some(&Action::Open(App::ClaudeDesktop)));
 }
 
 #[tokio::test]

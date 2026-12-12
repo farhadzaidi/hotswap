@@ -202,6 +202,9 @@ pub struct KnownUsage {
     pub rate_limited_until: Option<Time>,
     /// The account's banked resets with this reading; `null` when they couldn't be read.
     pub resets: Option<Resets>,
+    /// How many resets the account holds when `resets` is `null` only because their list couldn't be read
+    /// (Codex's credit count without its credit list); `null` otherwise.
+    pub unlisted_resets: Option<u32>,
 }
 
 /// Fable's own weekly allowance. Once its reset time has passed, it shows 0% and no reset time.
@@ -221,8 +224,9 @@ pub struct FableUsage {
 pub struct Plan {
     /// The service's own id for it, such as `pro`.
     pub id: String,
-    /// The name to show a person, such as `Pro`.
-    pub name: String,
+    /// The short name to show a person, such as `Pro`, or `null` when the id has none: no client shows the
+    /// service's id to a person.
+    pub name: Option<String>,
 }
 
 /// An account's banked resets, as of the snapshot's time.
@@ -248,6 +252,9 @@ pub struct ResetGroup {
     pub usable_count: u32,
     /// Why the others can't be used now.
     pub reasons: Vec<UnusableReason>,
+    /// When the resets the weekly window holds (`blocked_weekly`) become usable: the weekly window's reset
+    /// time, when that is known and ahead.
+    pub usable_at: Option<Time>,
 }
 
 /// One grant of resets: a Codex credit is a grant of one.
@@ -293,6 +300,9 @@ pub enum UnusableReason {
     BlockedWeekly,
     /// It is held until the account reaches a limit.
     NeedsLimit,
+    /// Codex counts fewer credits as applying now than the account holds, and doesn't say why. It only
+    /// informs: a spend is still sent, and Codex's answer decides.
+    NotApplicable,
     /// Any other reason, or none given.
     NotUsableNow,
     /// A reason from a newer daemon that this build doesn't know.
@@ -312,25 +322,42 @@ pub struct SpentReset {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AfterReset {
-    /// The app uses the account already.
+    /// The app's auto-swap is off, so nothing followed the spend: no switch, and no session or thread
+    /// carries on.
+    AutoSwapOff {
+        /// The active account; `null` when the app has no saved login active.
+        on: Option<AccountId>,
+    },
+    /// The app uses the account already, and it has room.
     AlreadyOn,
-    /// The active account was out, so the app switched to the account.
+    /// The active account was out, or near its limit, so the app switched to the account hotswap chose,
+    /// which need not be the one the reset was spent on.
     Switched {
         /// The account the app used; `null` when hotswap couldn't name it.
         from: Option<AccountId>,
+        to: AccountId,
+        /// Whether the account the app left was out; otherwise it was at the early-switch percentage.
+        active_out: bool,
         /// What the switch stopped and couldn't bring back.
         warnings: Vec<Warning>,
     },
-    /// The active account has room, or its usage is unknown, so the app stays on it and the reset waits
-    /// until it is needed.
+    /// The active account has room, or its usage is unknown, so the app stays on it, and the account the
+    /// reset was spent on is ready when needed.
     Banked {
         /// The active account; `null` when the app has no saved login active.
         on: Option<AccountId>,
     },
-    /// The active account was out, and the switch to the account failed.
+    /// The active account is out, and no other account has room, so the app stays on it.
+    StayedOut {
+        /// The active account; `null` when hotswap couldn't name it.
+        on: Option<AccountId>,
+    },
+    /// The switch failed.
     SwitchFailed {
         /// The active account, which the app still uses; `null` when hotswap couldn't name it.
         on: Option<AccountId>,
+        /// The account the switch was to.
+        to: AccountId,
         /// Why, for people.
         message: String,
     },

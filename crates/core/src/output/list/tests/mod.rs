@@ -77,6 +77,7 @@ fn banked(kinds: &[(ResetKind, u32, u32, &[UnusableReason])], expires_in: Option
             count,
             usable_count,
             reasons: reasons.to_vec(),
+            usable_at: None,
         })
         .collect();
     Resets {
@@ -235,7 +236,7 @@ fn the_agreed_layout_lines_up_every_column_across_sections() {
             "",
             "     home (code)                     OUT               5h  ████████████  100%  back 1:30 PM",
             "     home@example.com                                  wk  ██░░░░░░░░░░   17%  resets Thu 12 PM",
-            "     ↻ 3 Fable (cooldown) · next expires Mar 9",
+            "     ↻ 3 Fable (usable in a few minutes) · next expires Mar 9",
             "",
             "CODEX",
             "",
@@ -305,7 +306,7 @@ fn a_used_up_fable_allowance_says_when_it_is_back_and_one_not_started_when_it_st
     }
     let drawn = lines(vec![codex(vec![account("fresh", fresh)])]);
     assert!(
-        drawn[4].ends_with("fable ░░░░░░░░░░░░    0%  resets 7d after first use"),
+        drawn[4].ends_with("fable ░░░░░░░░░░░░    0%  starts on first use"),
         "{drawn:?}"
     );
 }
@@ -357,13 +358,12 @@ fn a_window_with_no_reset_time_starts_at_the_next_message() {
         known(&[(Period::FiveHour, 0.0, None), (Period::Weekly, 0.0, None)]),
     );
     let lines = lines(vec![codex(vec![fresh])]);
-    assert!(
-        lines[3].ends_with("5h  ░░░░░░░░░░░░    0%  resets 5h after first use"),
-        "{lines:?}"
-    );
-    assert!(
-        lines[4].ends_with("wk  ░░░░░░░░░░░░    0%  resets 7d after first use"),
-        "{lines:?}"
+    assert_eq!(
+        lines[3..5],
+        [
+            "    work  READY             5h  ░░░░░░░░░░░░    0%  starts on first use",
+            "                            wk  ░░░░░░░░░░░░    0%  starts on first use",
+        ]
     );
 }
 
@@ -381,9 +381,78 @@ fn rows_without_a_reading_say_why() {
         signed_out("b", SignedOutReason::Expired, "login expired"),
         signed_out("c", SignedOutReason::LoggedOut, "signed out"),
     ])]);
-    assert_eq!(lines[3], "    a                    usage unknown");
-    assert_eq!(lines[6], "    b                    login expired");
-    assert_eq!(lines[9], "    c                    signed out");
+    assert_eq!(
+        lines,
+        [
+            "",
+            "CODEX",
+            "",
+            "  ! login expired: b · sign in again with hotswap codex login",
+            "",
+            "    a                    usage unknown",
+            "",
+            "",
+            "    b",
+            "       login expired",
+            "",
+            "",
+            "    c                    signed out",
+            "",
+        ]
+    );
+}
+
+#[test]
+fn an_expired_login_is_red_in_the_status_column_naming_the_app_when_only_one_app_has_it() {
+    let past = Some(time(in_minutes(-60)));
+    let work = |expires_at| AccountEntry {
+        expires_at,
+        ..emailed(account("work", usage(10.0, 5.0)))
+    };
+    let code = entry(api::App::ClaudeCode, vec![work(past)]);
+    let desktop = entry(api::App::ClaudeDesktop, vec![work(None)]);
+    assert_eq!(
+        lines(vec![code, desktop]),
+        [
+            "",
+            "CLAUDE   ● code  ○ desktop",
+            "",
+            "  ! code: login expired: work · sign in again with hotswap claude-code login",
+            "",
+            "    work (code/desktop)  READY                 5h  █░░░░░░░░░░░   10%  resets 1 PM",
+            "    work@example.com     login expired (code)  wk  ░░░░░░░░░░░░    5%  resets Tue 12 PM",
+            "",
+        ]
+    );
+    let colored = render(
+        &snapshot(vec![entry(api::App::Codex, vec![work(past)])]),
+        &[],
+        Style::Color,
+        &TimeZone::UTC,
+    );
+    assert!(
+        colored
+            .iter()
+            .any(|line| line.contains("\x1b[38;5;203mlogin expired\x1b[0m")),
+        "{colored:?}"
+    );
+}
+
+#[test]
+fn a_note_too_wide_for_the_list_goes_on_at_its_next_part() {
+    let names = ["first-account", "second-account", "third-account", "fourth-account"];
+    let expired = names
+        .iter()
+        .map(|name| signed_out(name, SignedOutReason::Expired, "login expired"))
+        .collect();
+    let drawn = lines(vec![codex(expired)]);
+    assert_eq!(
+        drawn[3..5],
+        [
+            "  ! login expired: first-account, second-account, third-account, fourth-account",
+            "    sign in again with hotswap codex login",
+        ]
+    );
 }
 
 #[test]
@@ -548,11 +617,18 @@ fn resets_with_no_end_say_nothing_about_expiry() {
 }
 
 #[test]
-fn a_kind_with_no_usable_reset_names_why() {
+fn a_kind_with_no_usable_reset_says_when_it_becomes_usable() {
     for (reason, expected) in [
-        (UnusableReason::Cooldown, "    ↻ 3 Fable (cooldown)"),
-        (UnusableReason::BlockedWeekly, "    ↻ 3 Fable (blocked weekly)"),
-        (UnusableReason::NeedsLimit, "    ↻ 3 Fable (needs a limit)"),
+        (UnusableReason::Cooldown, "    ↻ 3 Fable (usable in a few minutes)"),
+        (
+            UnusableReason::BlockedWeekly,
+            "    ↻ 3 Fable (usable after the weekly reset)",
+        ),
+        (UnusableReason::NeedsLimit, "    ↻ 3 Fable (usable at a limit)"),
+        (
+            UnusableReason::NotApplicable,
+            "    ↻ 3 Fable (Codex: not applicable now)",
+        ),
         (UnusableReason::NotUsableNow, "    ↻ 3 Fable (not usable now)"),
     ] {
         assert_eq!(
@@ -564,13 +640,9 @@ fn a_kind_with_no_usable_reset_names_why() {
 
 #[test]
 fn a_kind_with_some_usable_resets_shows_the_usable_count_then_the_rest() {
-    assert_eq!(
-        resets_line(banked(
-            &[(ResetKind::Fable, 2, 1, &[UnusableReason::BlockedWeekly])],
-            None
-        )),
-        "    ↻ 1 Fable (+1 blocked weekly)"
-    );
+    let mut held_weekly = banked(&[(ResetKind::Fable, 2, 1, &[UnusableReason::BlockedWeekly])], None);
+    held_weekly.kinds[0].usable_at = Some(time(in_minutes(26 * 60)));
+    assert_eq!(resets_line(held_weekly), "    ↻ 1 Fable (+1 usable Sun 2 PM)");
     assert_eq!(
         resets_line(banked(
             &[(ResetKind::Full, 3, 1, &[UnusableReason::NotUsableNow])],
@@ -593,7 +665,7 @@ fn a_kind_with_no_usable_reset_is_fainter_than_the_rest() {
     let colored = render(&accounts, &[], Style::Color, &TimeZone::UTC);
     assert!(colored[4].contains("\x1b[38;5;245m1 full\x1b[0m"), "{colored:?}");
     assert!(
-        colored[4].contains("\x1b[38;5;240m3 Fable (cooldown)\x1b[0m"),
+        colored[4].contains("\x1b[38;5;240m3 Fable (usable in a few minutes)\x1b[0m"),
         "{colored:?}"
     );
 }
@@ -842,19 +914,39 @@ fn every_line_with_a_reset_time_fits_in_100_columns_at_its_widest() {
             ),
         ))
     };
-    let code = entry(api::App::ClaudeCode, vec![work.clone()]);
-    let desktop = entry(api::App::ClaudeDesktop, vec![work]);
+    // A login that expired, with windows that haven't started, has the widest status and the longest words.
+    let mut idle = with_fable(
+        known(&[(Period::FiveHour, 0.0, None), (Period::Weekly, 0.0, None)]),
+        0.0,
+        0,
+        None,
+    );
+    if let Usage::Known(KnownUsage { fable: Some(fable), .. }) = &mut idle {
+        fable.resets_at = None;
+    }
+    let lapsed = AccountEntry {
+        email: Some("thirty-characters-for-lapsed@x".into()),
+        expires_at: Some(time(in_minutes(-60))),
+        ..account("lapsed", idle)
+    };
+    let code = entry(api::App::ClaudeCode, vec![work.clone(), lapsed.clone()]);
+    let desktop = entry(api::App::ClaudeDesktop, vec![work, lapsed]);
     let drawn = lines(vec![code, desktop]);
-    let timed: Vec<&String> = drawn
+    let windowed: Vec<&String> = drawn
         .iter()
-        .filter(|line| line.contains("resets ") || line.contains("back "))
+        .filter(|line| {
+            ["resets ", "back ", "starts on first use"]
+                .iter()
+                .any(|text| line.contains(text))
+        })
         .collect();
-    assert_eq!(timed.len(), 3, "{drawn:?}");
-    for line in &timed {
+    assert_eq!(windowed.len(), 6, "{drawn:?}");
+    assert!(drawn.iter().any(|line| line.contains("login expired  ")), "{drawn:?}");
+    for line in &windowed {
         assert!(line.chars().count() <= 100, "{} columns: {line}", line.chars().count());
     }
     assert!(
-        timed.iter().any(|line| line.chars().count() == 100),
+        windowed.iter().any(|line| line.chars().count() == 100),
         "the widest case reaches 100 columns: {drawn:?}"
     );
 }
@@ -887,7 +979,7 @@ fn with_plan(usage: Usage, name: &str) -> Usage {
         Usage::Known(known) => Usage::Known(KnownUsage {
             plan: Some(api::Plan {
                 id: name.to_lowercase(),
-                name: name.to_owned(),
+                name: Some(name.to_owned()),
             }),
             ..known
         }),
@@ -939,24 +1031,31 @@ fn reset_list_shows_each_kind_a_line_with_the_plan_after_the_name_and_leaves_out
         resets_view(accounts_with_resets(), None).unwrap(),
         [
             "",
-            "CLAUDE CODE",
+            "CLAUDE CODE   full clears 5h + weekly · Fable clears 5h + Fable weekly",
             "",
-            "  work         full    ×1   clears 5h and weekly         expires Dec 12   usable now",
-            "               Fable   ×3   clears 5h and Fable weekly   expires Dec 10   cooldown",
+            "  work   full  ×1   expires Dec 12",
+            "         Fable ×3   expires Dec 10   usable in a few minutes",
             "",
-            "CODEX",
+            "CODEX   full clears every window",
             "",
-            "  side · Pro   full    ×2   clears every window                           1 usable now, 1 not usable now",
+            "  side · Pro   full ×2   1 not usable now",
             "",
         ]
     );
 }
 
 #[test]
-fn reset_list_dims_the_plan_and_marks_what_cant_be_used() {
+fn reset_list_dims_the_plan_and_the_legend_and_marks_only_what_cant_be_used() {
     let colored = render_resets(&snapshot(accounts_with_resets()), None, Style::Color, &TimeZone::UTC).unwrap();
     assert!(colored[8].contains("side\x1b[38;5;245m · Pro\x1b[0m"), "{colored:?}");
-    assert!(colored[4].contains("\x1b[38;5;221mcooldown\x1b[0m"), "{colored:?}");
+    assert!(
+        colored[4].contains("\x1b[38;5;221musable in a few minutes\x1b[0m"),
+        "{colored:?}"
+    );
+    assert_eq!(
+        colored[1],
+        "CLAUDE CODE   \x1b[38;5;245mfull clears 5h + weekly · Fable clears 5h + Fable weekly\x1b[0m"
+    );
     assert!(
         !colored.iter().any(|line| line.contains("pro")),
         "never the service's id: {colored:?}"
@@ -964,10 +1063,102 @@ fn reset_list_dims_the_plan_and_marks_what_cant_be_used() {
 }
 
 #[test]
+fn a_codex_credit_count_without_its_list_shows_as_banked_with_details_unavailable() {
+    let mut counted = weekly(10.0);
+    if let Usage::Known(usage) = &mut counted {
+        usage.unlisted_resets = Some(2);
+    }
+    let apps = || vec![codex(vec![account("cody", counted.clone())])];
+    assert_eq!(lines(apps())[4], "    ↻ 2 resets");
+    let view = ["", "CODEX", "", "  cody   banked ×2   details unavailable", ""];
+    assert_eq!(resets_view(apps(), None).unwrap(), view);
+    assert_eq!(resets_view(apps(), Some("cody")).unwrap(), view);
+}
+
+#[test]
+fn reset_list_hides_a_plan_without_a_short_name() {
+    let mut side = account(
+        "side",
+        with_resets(weekly(10.0), listed(&[(ResetKind::Full, 1, 1, &[], &[], None)])),
+    );
+    if let Usage::Known(usage) = &mut side.usage {
+        usage.plan = Some(api::Plan {
+            id: "enterprise_some_new_tier".into(),
+            name: None,
+        });
+    }
+    assert_eq!(
+        resets_view(vec![codex(vec![side])], None).unwrap()[3],
+        "  side   full ×1"
+    );
+}
+
+#[test]
+fn reset_list_wraps_the_legend_and_a_long_status_to_stay_within_100_columns() {
+    let name = "a-rather-long-account-name-for-testing";
+    let resets = listed(&[
+        (
+            ResetKind::Full,
+            1,
+            1,
+            &[],
+            &["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"],
+            Some(35),
+        ),
+        (
+            ResetKind::FiveHour,
+            2,
+            0,
+            &[UnusableReason::NeedsLimit],
+            &["five_hour"],
+            Some(35),
+        ),
+        (
+            ResetKind::Weekly,
+            1,
+            0,
+            &[UnusableReason::BlockedWeekly],
+            &["seven_day", "seven_day_sonnet"],
+            Some(35),
+        ),
+        (
+            ResetKind::Fable,
+            3,
+            0,
+            &[UnusableReason::Cooldown],
+            &["five_hour", "seven_day_overage_included"],
+            Some(33),
+        ),
+    ]);
+    let long = account(name, with_plan(with_resets(usage(10.0, 10.0), resets), "Enterprise"));
+    let drawn = resets_view(vec![entry(api::App::ClaudeCode, vec![long])], None).unwrap();
+    assert_eq!(
+        drawn,
+        [
+            "",
+            "CLAUDE CODE   full clears 5h + weekly + Opus weekly + Sonnet weekly · Fable clears 5h + Fable weekly",
+            "              5-hour clears 5h · weekly clears weekly + Sonnet weekly",
+            "",
+            "  a-rather-long-account-name-for-testing · Enterprise   full   ×1   expires Dec 12",
+            "                                                        5-hour ×2   expires Dec 12",
+            "                                                        usable at a limit",
+            "                                                        weekly ×1   expires Dec 12",
+            "                                                        usable after the weekly reset",
+            "                                                        Fable  ×3   expires Dec 10",
+            "                                                        usable in a few minutes",
+            "",
+        ]
+    );
+    for line in &drawn {
+        assert!(line.chars().count() <= 100, "{} columns: {line}", line.chars().count());
+    }
+}
+
+#[test]
 fn reset_list_for_one_name_shows_only_that_account_or_says_it_has_none() {
     assert_eq!(
         resets_view(accounts_with_resets(), Some("side")).unwrap()[1..3],
-        ["CODEX", ""]
+        ["CODEX   full clears every window", ""]
     );
     assert_eq!(
         resets_view(accounts_with_resets(), Some("none")),

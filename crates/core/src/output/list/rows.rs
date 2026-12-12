@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use hotswap_protocol::accounts::{AccountEntry, Accounts, AppEntry, KnownUsage, Status, Usage};
+use hotswap_protocol::accounts::{AccountEntry, Accounts, AppEntry, KnownUsage, SignedOutReason, Status, Usage};
 use hotswap_protocol::time::Time;
 use jiff::Timestamp;
 
@@ -13,14 +13,25 @@ use crate::model::App;
 
 /// The snapshot's sections, each with its rows in the list's order.
 pub(super) fn sorted_sections(accounts: &Accounts) -> Vec<(Section<'_>, Vec<Row<'_>>)> {
+    let now = Timestamp::from(accounts.as_of);
     sections(accounts)
         .into_iter()
         .map(|section| {
-            let mut rows = section.rows();
+            let mut rows = section.rows(now);
             rows.sort_by(row_order);
             (section, rows)
         })
         .collect()
+}
+
+/// Whether an app's saved login of the account expired as of `now`: its renewal was refused, or its expiry
+/// has passed.
+pub(super) fn login_expired(account: &AccountEntry, now: Timestamp) -> bool {
+    account
+        .signed_out
+        .as_ref()
+        .is_some_and(|mark| mark.reason == SignedOutReason::Expired)
+        || account.expires_at.is_some_and(|at| Timestamp::from(at) <= now)
 }
 
 /// The snapshot's apps, one section per service, skipping apps this build doesn't know.
@@ -59,8 +70,9 @@ impl<'a> Section<'a> {
     }
 
     /// One row per account, in the order the apps first saved them. An account saved on both Claude apps
-    /// shows the first app's login, and the other's reading beside it.
-    fn rows(&self) -> Vec<Row<'a>> {
+    /// shows the first app's login, and the other's reading beside it, unless that app's login expired, which
+    /// the status column says instead.
+    fn rows(&self, now: Timestamp) -> Vec<Row<'a>> {
         let mut rows: Vec<Row<'a>> = Vec::new();
         for &(app, entry) in &self.entries {
             for account in &entry.accounts {
@@ -72,13 +84,16 @@ impl<'a> Section<'a> {
                             account,
                             saved_on: Vec::new(),
                             in_use: Vec::new(),
+                            expired_on: Vec::new(),
                             other: None,
                         });
                         rows.len() - 1
                     });
                 let row = &mut rows[at];
+                let expired = login_expired(account, now);
                 if !row.saved_on.is_empty()
                     && row.other.is_none()
+                    && !expired
                     && let Usage::Known(usage) = &account.usage
                 {
                     row.other = Some((app, usage));
@@ -86,6 +101,9 @@ impl<'a> Section<'a> {
                 row.saved_on.push(app);
                 if account.in_use {
                     row.in_use.push(app);
+                }
+                if expired {
+                    row.expired_on.push(app);
                 }
             }
         }
@@ -139,6 +157,8 @@ pub(super) struct Row<'a> {
     pub(super) saved_on: Vec<App>,
     /// The section's apps that use the account now, in the section's order.
     pub(super) in_use: Vec<App>,
+    /// The section's apps whose saved login of the account expired, in the section's order.
+    pub(super) expired_on: Vec<App>,
     /// Another Claude app's reading for the same account.
     pub(super) other: Option<(App, &'a KnownUsage)>,
 }

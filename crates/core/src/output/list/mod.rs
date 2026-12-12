@@ -23,7 +23,7 @@ use jiff::tz::TimeZone;
 pub(crate) use self::bars::short_usage;
 use self::layout::{RowLines, Widths};
 pub use self::reset_list::render_resets;
-pub(crate) use self::resets::{and_list, clears_names, kind_rows, kind_word};
+pub(crate) use self::resets::{Held, Holder, ResetTable, and_list, clears_names, kind_word, wrap_parts};
 use self::rows::{Row, sorted_sections};
 use crate::model::App;
 use crate::output::style::{Cell, Color, Style};
@@ -35,6 +35,8 @@ const FABLE_LABEL: &str = "fable";
 const LABEL_WIDTH: usize = 3;
 /// Every line of a row starts this far in.
 const INDENT: &str = "  ";
+/// The columns a line of the list and `reset list` fits in, on a common terminal.
+pub(crate) const WIDTH: usize = 100;
 /// The room after the widest name or email.
 const NAME_GAP: usize = 2;
 /// The status column's least width, and the room after its widest entry.

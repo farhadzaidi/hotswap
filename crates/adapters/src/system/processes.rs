@@ -1,7 +1,9 @@
 //! Other processes: whether any process matches, and the environment a process started with.
 
 use hotswap_engine::ports::{PortError, Processes};
-use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{
+    Pid, Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind, get_current_pid,
+};
 
 use crate::blocking;
 
@@ -28,9 +30,24 @@ impl Processes for OsProcesses {
 
 /// Whether any process matches.
 pub(crate) fn any(kind: ProcessRefreshKind, matches: impl Fn(&Process) -> bool) -> Result<bool, PortError> {
+    Ok(!matching(kind, matches)?.is_empty())
+}
+
+/// The IDs of this user's processes that match. Another user's apps and Codex daemon hold that user's logins,
+/// so they are never this user's to quit, restart, or count.
+pub(crate) fn matching(kind: ProcessRefreshKind, matches: impl Fn(&Process) -> bool) -> Result<Vec<u32>, PortError> {
     let mut system = system()?;
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-    Ok(system.processes().values().any(matches))
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind.with_user(UpdateKind::Always));
+    let me = get_current_pid()
+        .ok()
+        .and_then(|pid| system.process(pid)?.user_id().cloned())
+        .ok_or_else(|| PortError::new("couldn't tell which user this process runs as"))?;
+    Ok(system
+        .processes()
+        .iter()
+        .filter(|(_, process)| process.user_id() == Some(&me) && matches(process))
+        .map(|(pid, _)| pid.as_u32())
+        .collect())
 }
 
 fn system() -> Result<System, PortError> {
@@ -67,5 +84,25 @@ mod tests {
             None
         );
         assert_eq!(OsProcesses.starting_env_var(u32::MAX - 1, "PATH").await.unwrap(), None);
+    }
+
+    #[test]
+    fn this_users_processes_match_and_others_dont() {
+        let kind = ProcessRefreshKind::nothing();
+        let mine = matching(kind, |_| true).unwrap();
+        assert!(mine.contains(&std::process::id()));
+        // A container may run everything as one user, so only a machine with another user's processes, such
+        // as root's init or launchd, shows them left out.
+        let mut system = system().unwrap();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind.with_user(UpdateKind::Always));
+        let me = system
+            .process(get_current_pid().unwrap())
+            .and_then(Process::user_id)
+            .cloned();
+        for (pid, process) in system.processes() {
+            if process.user_id().is_some() && process.user_id() != me.as_ref() {
+                assert!(!mine.contains(&pid.as_u32()), "{pid} is another user's");
+            }
+        }
     }
 }

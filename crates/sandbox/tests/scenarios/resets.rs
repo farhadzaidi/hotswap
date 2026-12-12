@@ -10,6 +10,7 @@ use hotswap_protocol::error::{ErrorCode, ErrorDetails};
 use hotswap_protocol::event::{Event, SwitchTrigger};
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::Request;
+use hotswap_protocol::settings::AutoSwapSetting;
 use hotswap_sandbox::{Action, Reply, Scenario, Verdict, by_name, codex_stop, entry, environment, name, stop_failure};
 use jiff::SignedDuration;
 
@@ -311,7 +312,10 @@ async fn nothing_is_sent_when_no_reset_can_be_used_now_and_the_refusal_says_why(
     let full = s.request(reset(Some(App::ClaudeCode), "work", None)).await;
     let error = full.unwrap_err();
     assert_eq!(error.code, ErrorCode::ResetNotUsable);
-    assert_eq!(error.message, "work's full reset can't be used now (cooldown)");
+    assert_eq!(
+        error.message,
+        "work's full reset can't be used now (usable in a few minutes)"
+    );
     let Some(ErrorDetails::ResetNotUsable { reasons, resets }) = error.details else {
         panic!("expected the reasons, got {:?}", error.details);
     };
@@ -320,7 +324,7 @@ async fn nothing_is_sent_when_no_reset_can_be_used_now_and_the_refusal_says_why(
     let named = s.request(reset(Some(App::ClaudeCode), "work", Some("g2"))).await;
     assert_eq!(
         named.unwrap_err().message,
-        "work's reset g2 can't be used now (blocked weekly)"
+        "work's reset g2 can't be used now (usable Tue 12 PM)"
     );
     assert_eq!(s.world.spends(Service::Anthropic, "work"), NONE);
 }
@@ -400,26 +404,35 @@ async fn a_spend_that_fails_is_never_retried_and_says_it_may_have_happened() {
 }
 
 #[tokio::test]
-async fn codex_spends_a_credit_while_the_account_says_one_applies() {
+async fn codex_spends_a_credit_even_when_the_account_says_none_applies_and_its_answer_decides() {
     let mut s = Scenario::two(App::Codex).await;
-    let credits = |usable_count| {
+    s.world.set_resets(
+        Service::OpenAi,
+        "work",
         Some(Resets {
             grants: vec![credit("c1"), credit("c2")],
-            usable_count: Some(usable_count),
-        })
-    };
-    s.world.set_resets(Service::OpenAi, "work", credits(0));
-    let none_apply = s.request(reset(Some(App::Codex), "work", None)).await;
-    assert_eq!(refused(&none_apply), ErrorCode::ResetNotUsable);
-    assert_eq!(s.world.spends(Service::OpenAi, "work"), NONE);
-
-    s.world.set_resets(Service::OpenAi, "work", credits(1));
+            usable_count: Some(0),
+        }),
+    );
     let reply = s.request(reset(Some(App::Codex), "work", Some("c2"))).await;
     assert!(
         matches!(&reply, Ok(Outcome::ResetSpent { windows_reset: Some(2), cleared, .. }) if cleared.is_empty()),
         "{reply:?}"
     );
     assert_eq!(s.world.spends(Service::OpenAi, "work"), ["c2"]);
+
+    s.advance(secs(60)).await;
+    s.world.answer_spends(
+        Service::OpenAi,
+        "work",
+        Ok(SpendAnswer::Refused {
+            answer: String::from("nothing_to_reset"),
+            reason: None,
+        }),
+    );
+    let refusal = s.request(reset(Some(App::Codex), "work", None)).await;
+    assert_eq!(refused(&refusal), ErrorCode::ResetRefused);
+    assert_eq!(s.world.spends(Service::OpenAi, "work"), ["c2", "c1"]);
 }
 
 #[tokio::test]
@@ -538,6 +551,71 @@ async fn a_spend_while_the_active_account_is_out_switches_to_the_account() {
         )),
         "{events:?}"
     );
+}
+
+#[tokio::test]
+async fn a_spend_switches_to_the_account_with_the_most_room_which_need_not_be_the_one_spent_on() {
+    let mut s = Scenario::with_accounts(App::ClaudeCode, &["work", "spare", "personal"]).await;
+    out_until(&s, Service::Anthropic, "personal", SignedDuration::from_mins(90));
+    s.world.set_used(Service::Anthropic, "work", 100.0, 60.0);
+    s.world.set_used(Service::Anthropic, "spare", 10.0, 10.0);
+    let session = Grant {
+        clears: vec!["five_hour".into()],
+        ..grant("g1", "session", 1)
+    };
+    s.world
+        .set_resets(Service::Anthropic, "work", Some(resets(vec![session])));
+
+    let reply = s.request(reset(Some(App::ClaudeCode), "work", Some("g1"))).await;
+
+    let (active, ..) = followed(&reply);
+    assert!(
+        matches!(
+            active,
+            AfterReset::Switched { from: Some(from), to, active_out: true, .. }
+                if from.name == "personal" && to.name == "spare"
+        ),
+        "{active:?}"
+    );
+    assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("spare"));
+}
+
+#[tokio::test]
+async fn a_spend_moves_off_an_active_account_near_its_limit_as_an_early_switch_would() {
+    let mut s = claude_code().await;
+    s.world.set_used(Service::Anthropic, "personal", 93.0, 10.0);
+    let reply = s.request(reset(Some(App::ClaudeCode), "work", None)).await;
+    let (active, ..) = followed(&reply);
+    assert!(
+        matches!(active, AfterReset::Switched { to, active_out: false, .. } if to.name == "work"),
+        "{active:?}"
+    );
+    assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("work"));
+}
+
+#[tokio::test]
+async fn with_auto_swap_off_a_spend_switches_nothing_and_no_thread_continues() {
+    let mut s = codex_every_account_out().await;
+    s.world.hit_codex_limit("t1");
+    s.hook(codex_stop("t1")).await;
+    s.request(Request::SettingsSetAutoSwap {
+        app: Some(api::App::Codex),
+        value: AutoSwapSetting::Off,
+    })
+    .await
+    .unwrap();
+
+    let reply = s.request(reset(Some(App::Codex), "work", None)).await;
+
+    let (active, waits_ended, threads_continuing) = followed(&reply);
+    assert!(
+        matches!(active, AfterReset::AutoSwapOff { on: Some(on) } if on.name == "personal"),
+        "{active:?}"
+    );
+    assert_eq!((waits_ended, threads_continuing), (0, 0));
+    assert_eq!(s.world.active_handle(App::Codex).as_deref(), Some("personal"));
+    s.advance(secs(60)).await;
+    assert_eq!(continued(&s), NONE);
 }
 
 #[tokio::test]

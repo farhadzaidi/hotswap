@@ -78,12 +78,14 @@ pub struct OutLogin<'a> {
 }
 
 /// What follows a new active login, `active`, among the app's saved logins: `None` when it has room or its
-/// usage is unknown. An out account gives way to the account the usual choice makes. Only usage counts:
-/// the sign-in that just made the login is the newest word on whether it works.
+/// usage is unknown. An out account gives way to the account the usual choice makes, which ranks by the
+/// early-switch percentage `threshold`. Only usage counts: the sign-in that just made the login is the
+/// newest word on whether it works.
 pub fn decide<'a>(
     logins: &'a [Candidate],
     active: &AccountKey,
     auto_swap: bool,
+    threshold: Option<u8>,
     now: Timestamp,
 ) -> Option<OutLogin<'a>> {
     let usage = logins.iter().find(|login| &login.key == active)?.usage?;
@@ -91,7 +93,7 @@ pub fn decide<'a>(
         return None;
     }
     let then = if auto_swap {
-        match pick::next(logins, Some(active), now) {
+        match pick::next(logins, Some(active), threshold, now) {
             Ok(Some(to)) => Then::Switch(to),
             Ok(None) | Err(pick::TooFewAccounts) => Then::Stay(StayReason::NoAccountWithRoom),
         }
@@ -110,7 +112,7 @@ mod tests {
     use crate::testing::{in_minutes, key, login, now, signed_out, unknown, usage};
 
     fn switches_to(logins: &[Candidate], active: &str) -> Option<String> {
-        match decide(logins, &key(active), true, now())?.then {
+        match decide(logins, &key(active), true, None, now())?.then {
             Then::Switch(to) => Some(to.key.as_str().replace("/org", "")),
             Then::Stay(_) => None,
         }
@@ -119,15 +121,15 @@ mod tests {
     #[test]
     fn a_new_login_with_room_or_unknown_usage_changes_nothing() {
         let logins = [login("new", 60.0, 99.0), unknown("other"), login("third", 0.0, 0.0)];
-        assert_eq!(decide(&logins, &key("new"), true, now()), None);
-        assert_eq!(decide(&logins, &key("other"), true, now()), None);
+        assert_eq!(decide(&logins, &key("new"), true, None, now()), None);
+        assert_eq!(decide(&logins, &key("other"), true, None, now()), None);
     }
 
     #[test]
     fn a_new_login_that_is_out_moves_to_the_account_with_the_most_room() {
         let logins = [login("a", 50.0, 0.0), login("new", 100.0, 10.0), login("b", 5.0, 0.0)];
         assert_eq!(switches_to(&logins, "new").as_deref(), Some("b"));
-        let out = decide(&logins, &key("new"), true, now()).unwrap();
+        let out = decide(&logins, &key("new"), true, None, now()).unwrap();
         assert_eq!(out.back_at, Some(in_minutes(60)));
     }
 
@@ -138,12 +140,12 @@ mod tests {
             login("b", 100.0, 0.0),
             signed_out(login("c", 0.0, 0.0)),
         ];
-        let out = decide(&logins, &key("new"), true, now()).unwrap();
+        let out = decide(&logins, &key("new"), true, None, now()).unwrap();
         assert_eq!(out.then, Then::Stay(StayReason::NoAccountWithRoom));
         assert_eq!(out.back_at, Some(in_minutes(60)));
         let alone = [login("new", 100.0, 0.0)];
         assert_eq!(
-            decide(&alone, &key("new"), true, now()).unwrap().then,
+            decide(&alone, &key("new"), true, None, now()).unwrap().then,
             Then::Stay(StayReason::NoAccountWithRoom)
         );
     }
@@ -151,7 +153,7 @@ mod tests {
     #[test]
     fn with_auto_swap_off_the_app_stays_on_an_out_account() {
         let logins = [login("new", 0.0, 100.0), login("b", 0.0, 0.0)];
-        let out = decide(&logins, &key("new"), false, now()).unwrap();
+        let out = decide(&logins, &key("new"), false, None, now()).unwrap();
         assert_eq!(out.then, Then::Stay(StayReason::AutoSwapOff));
         assert_eq!(out.back_at, Some(in_minutes(3 * 24 * 60)));
     }

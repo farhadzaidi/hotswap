@@ -91,6 +91,7 @@ impl Anthropic for AnthropicApi {
             // The usage response names no plan.
             plan: None,
             resets: usage.cedar_ember.as_ref().and_then(inventory),
+            unlisted_resets: None,
         })
     }
 
@@ -521,7 +522,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let held = resets.as_of("2026-11-13T12:00:00Z".parse().unwrap()).held;
+        let held = resets.as_of(None, "2026-11-13T12:00:00Z".parse().unwrap()).held;
         let kinds: Vec<(Kind, Option<&str>, u32)> = held
             .iter()
             .map(|reset| (reset.kind, reset.label.as_deref(), reset.count))

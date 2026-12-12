@@ -68,7 +68,7 @@ impl<P: Ports> Engine<P> {
             reads.extend(self.read_usage(others, &actives, false).await);
         }
         let candidates = self.candidates(app, &reads);
-        let Some(out) = new_login::decide(&candidates, key, auto_swap, now) else {
+        let Some(out) = new_login::decide(&candidates, key, auto_swap, self.settings.early_switch(), now) else {
             self.debug(|| format!("{app}: {arrival}, {label} has room ({usage})"));
             return None;
         };

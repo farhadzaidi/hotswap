@@ -34,7 +34,22 @@ impl Style {
     }
 }
 
+/// How many columns a line takes on screen: its characters, without the color codes in it.
+pub(crate) fn visible_width(line: &str) -> usize {
+    let mut width = 0;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            chars.by_ref().find(|&c| c == 'm');
+        } else {
+            width += 1;
+        }
+    }
+    width
+}
+
 /// Text with its width on screen, which color codes don't add to.
+#[derive(Clone)]
 pub(crate) struct Cell {
     pub(crate) text: String,
     pub(crate) width: usize,
@@ -91,5 +106,6 @@ mod tests {
         let cell = Style::Color.cell().plain("ab").paint("cd", Color::Red);
         assert_eq!(cell.text, "ab\x1b[38;5;203mcd\x1b[0m");
         assert_eq!(cell.padded(6), "ab\x1b[38;5;203mcd\x1b[0m  ");
+        assert_eq!(visible_width(&cell.padded(6)), 6);
     }
 }

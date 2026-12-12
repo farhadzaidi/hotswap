@@ -22,6 +22,8 @@ pub struct Systemd {
     unit: PathBuf,
     /// This home's `HOTSWAP_HOME`, which the unit must record to be this home's.
     moved_to: Option<PathBuf>,
+    /// The user the unit runs for, whose lingering `loginctl` reports.
+    user: Option<String>,
 }
 
 impl Systemd {
@@ -29,6 +31,7 @@ impl Systemd {
         Self {
             unit: env.home.join(".config/systemd/user").join(UNIT),
             moved_to: env.folders.moved_to.clone(),
+            user: env.user.clone(),
         }
     }
 
@@ -72,6 +75,18 @@ impl BackgroundService for Systemd {
     fn restart(&self) -> Result<(), PortError> {
         systemctl(&["restart", UNIT])
     }
+
+    /// systemd stops a user's units when the user's last session ends, unless lingering is on.
+    fn stops_at_logout(&self) -> Option<String> {
+        let user = self.user.as_deref()?;
+        let linger = command::run("loginctl", &["show-user", user, "--property=Linger", "--value"]).ok()?;
+        lingering_off(&linger).then(|| user.to_owned())
+    }
+}
+
+/// Whether `loginctl`'s answer for the `Linger` property says lingering is off.
+fn lingering_off(answer: &str) -> bool {
+    answer.trim() == "no"
 }
 
 fn systemctl(args: &[&str]) -> Result<(), PortError> {
@@ -162,6 +177,13 @@ fn systemd_unquote(word: &str) -> String {
 mod tests {
     use super::super::testing::{HOMES, env, env_at, spec, with_path};
     use super::*;
+
+    #[test]
+    fn only_loginctls_no_means_lingering_is_off() {
+        assert!(lingering_off("no\n"));
+        assert!(!lingering_off("yes\n"));
+        assert!(!lingering_off(""));
+    }
 
     #[test]
     fn the_unit_sets_the_path_from_install_time() {

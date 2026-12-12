@@ -22,7 +22,8 @@ Usage: hotswap [app] <command>
   list [--json]                   Saved accounts, usage, and banked resets. --json adds full emails,
                                   login expiry, and the plan.
   <app> use <name>                Switch to <name>.
-  <app> next                      Switch to the account with the most room.
+  <app> next                      Switch to the account with the most room, sparing the other Claude
+                                  app's account, or say why no account can take over.
   <app> rename <old> <new>        Rename an account.
   <app> remove <name>             Forget a saved login.
   [app] reset <name> [<kind|id>]  Spend a full banked reset on <name>, or the kind (fable, 5-hour,

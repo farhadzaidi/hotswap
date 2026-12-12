@@ -360,6 +360,7 @@ mod tests {
                     }],
                     usable_count: None,
                 }),
+                unlisted_resets: None,
             }),
             now(),
         );

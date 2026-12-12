@@ -14,8 +14,9 @@ use crate::session::hook::HeadlessStop;
 use crate::settings::{DebugSettings, EarlySwitch};
 use crate::switching::Restore;
 use crate::switching::new_login::StayReason;
+use crate::switching::pick::Skip;
 use crate::time::format_time;
-use crate::usage::resets::{Blocker, Kind, Which};
+use crate::usage::resets::{Banked, Blocker, Kind, Which};
 
 /// The longest client name or version the log keeps.
 const CLIENT_LABEL_CHARS: usize = 64;
@@ -95,11 +96,12 @@ pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
             format!("{app}: {name} is the active login. Switch to another account first.")
         }
         Refusal::TooFewAccounts => String::from("Need at least 2 saved accounts. Log in to another account first."),
-        Refusal::NoAccountWithRoom {
-            app,
-            any_signed_out,
-            first_back,
-        } => every_other_out(*app, *any_signed_out, *first_back, now, tz),
+        Refusal::NoAccountWithRoom { app, skipped, .. } => {
+            format!(
+                "No other {app} account can take over: {}.",
+                skip_reasons(skipped, now, tz)
+            )
+        }
         Refusal::AppDidNotQuit { app } => {
             format!("The {} did not quit. Quit it yourself and try again.", app_title(*app))
         }
@@ -133,24 +135,7 @@ pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
             asked,
             blockers,
             banked,
-        } => {
-            let why = blockers
-                .iter()
-                .map(|&blocker| blocker_text(blocker))
-                .collect::<Vec<_>>()
-                .join(", ");
-            match asked {
-                Which::Kind(kind) => {
-                    let several = banked
-                        .kinds
-                        .iter()
-                        .any(|counted| counted.kind == *kind && counted.count > 1);
-                    let resets = if several { "resets" } else { "reset" };
-                    format!("{name}'s {} {resets} can't be used now ({why})", kind_word(*kind))
-                }
-                Which::Id(id) => format!("{name}'s reset {id} can't be used now ({why})"),
-            }
-        }
+        } => not_usable(name, asked, blockers, banked, now, tz),
         Refusal::ResetRefused { name, answer, reason } => {
             let reason = reason
                 .as_deref()
@@ -159,6 +144,42 @@ pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
             format!("No reset spent on {name}: {}{reason}", spend_answer(answer))
         }
         Refusal::ResetFailed { name, failure } => spend_failed(name, *failure),
+    }
+}
+
+/// Why the reset asked for can't be spent now, with when it becomes usable.
+fn not_usable(
+    name: &AccountName,
+    asked: &Which,
+    blockers: &[Blocker],
+    banked: &Banked,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> String {
+    let kind = match asked {
+        Which::Kind(kind) => Some(*kind),
+        Which::Id(id) => banked.held.iter().find(|reset| &reset.id == id).map(|reset| reset.kind),
+    };
+    let usable_at = banked
+        .kinds
+        .iter()
+        .find(|counted| Some(counted.kind) == kind)
+        .and_then(|counted| counted.usable_at);
+    let why = blockers
+        .iter()
+        .map(|&blocker| usable_text(blocker, usable_at, now, tz))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match asked {
+        Which::Kind(kind) => {
+            let several = banked
+                .kinds
+                .iter()
+                .any(|counted| counted.kind == *kind && counted.count > 1);
+            let resets = if several { "resets" } else { "reset" };
+            format!("{name}'s {} {resets} can't be used now ({why})", kind_word(*kind))
+        }
+        Which::Id(id) => format!("{name}'s reset {id} can't be used now ({why})"),
     }
 }
 
@@ -183,13 +204,18 @@ pub(crate) fn kind_word(kind: Kind) -> &'static str {
     }
 }
 
-/// Why a banked reset can't be used now, in the words the list and the refusals share.
-pub(crate) fn blocker_text(blocker: Blocker) -> &'static str {
+/// When a banked reset that can't be used now becomes usable, in the words the list, `reset list`, and the
+/// refusals share. `usable_at` is when the weekly window frees the resets it holds, when that is known.
+pub(crate) fn usable_text(blocker: Blocker, usable_at: Option<Timestamp>, now: Timestamp, tz: &TimeZone) -> String {
     match blocker {
-        Blocker::Cooldown => "cooldown",
-        Blocker::BlockedWeekly => "blocked weekly",
-        Blocker::NeedsLimit => "needs a limit",
-        Blocker::Other => "not usable now",
+        Blocker::Cooldown => String::from("usable in a few minutes"),
+        Blocker::BlockedWeekly => usable_at.map_or_else(
+            || String::from("usable after the weekly reset"),
+            |at| format!("usable {}", format_time(at, now, tz)),
+        ),
+        Blocker::NeedsLimit => String::from("usable at a limit"),
+        Blocker::NotApplicable => String::from("Codex: not applicable now"),
+        Blocker::Other => String::from("not usable now"),
     }
 }
 
@@ -249,23 +275,27 @@ fn app_title(app: App) -> &'static str {
     }
 }
 
-/// Why `next` switched nothing, with when the first account is back when that is known.
-fn every_other_out(
-    app: App,
-    any_signed_out: bool,
-    first_back: Option<Timestamp>,
-    now: Timestamp,
-    tz: &TimeZone,
-) -> String {
-    let state = if any_signed_out {
-        "signed out or at its usage limit"
-    } else {
-        "at its usage limit"
-    };
-    let back = first_back
-        .map(|back| format!(" The first one is back at {}.", format_time(back, now, tz)))
-        .unwrap_or_default();
-    format!("Every other {app} account is {state}.{back}")
+/// Why hotswap can't switch to each account, the accounts with the same reason together, in the order they
+/// first come: `a: signed out (login expired) · b, c: out until Tue 10 AM`.
+pub fn skip_reasons(skipped: &[(AccountName, Skip)], now: Timestamp, tz: &TimeZone) -> String {
+    let mut reasons: Vec<(String, Vec<&str>)> = Vec::new();
+    for (name, skip) in skipped {
+        let reason = match skip {
+            Skip::SignedOut(SignedOutReason::Rejected) => String::from("signed out"),
+            Skip::SignedOut(reason) => format!("signed out ({})", signed_out_reason(*reason)),
+            Skip::Out { back_at: Some(back) } => format!("out until {}", format_time(*back, now, tz)),
+            Skip::Out { back_at: None } => String::from("out"),
+        };
+        match reasons.iter_mut().find(|(said, _)| *said == reason) {
+            Some((_, names)) => names.push(name.as_str()),
+            None => reasons.push((reason, vec![name.as_str()])),
+        }
+    }
+    reasons
+        .iter()
+        .map(|(reason, names)| format!("{}: {reason}", names.join(", ")))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 pub fn renamed(old: impl Display, new: impl Display) -> String {
@@ -409,6 +439,11 @@ pub fn debug_status(debug: &DebugSettings) -> Vec<String> {
 }
 
 /// How to approve hotswap's Codex hook, which Codex runs only once approved.
+/// The command that keeps `user`'s services running while they are logged out, which only root may run.
+pub(crate) fn enable_linger(user: &str) -> String {
+    format!("loginctl enable-linger {user}")
+}
+
 pub(crate) fn approve_codex_hook() -> &'static str {
     "approve it: run codex in a terminal and trust it, or use /hooks there"
 }
@@ -426,7 +461,6 @@ mod tests {
     use crate::settings::SettingsError;
     use crate::setup::SetupProblem;
     use crate::testing::now;
-    use crate::usage::resets::Banked;
 
     fn name(s: &str) -> AccountName {
         AccountName::new(s).unwrap()
@@ -594,6 +628,18 @@ mod tests {
                 count,
                 usable: 0,
                 blockers: vec![Blocker::Cooldown],
+                usable_at: None,
+            }],
+            ..Banked::default()
+        };
+        let weekly = Banked {
+            count: 1,
+            kinds: vec![crate::usage::resets::KindCount {
+                kind: Kind::Fable,
+                count: 1,
+                usable: 0,
+                blockers: vec![Blocker::BlockedWeekly],
+                usable_at: Some(now() + SignedDuration::from_hours(26)),
             }],
             ..Banked::default()
         };
@@ -621,7 +667,7 @@ mod tests {
                     blockers: vec![Blocker::Cooldown],
                     banked: Box::new(held(1)),
                 },
-                "work's full reset can't be used now (cooldown)",
+                "work's full reset can't be used now (usable in a few minutes)",
             ),
             (
                 Refusal::ResetNotUsable {
@@ -630,7 +676,7 @@ mod tests {
                     blockers: vec![Blocker::Cooldown],
                     banked: Box::new(held(2)),
                 },
-                "work's full resets can't be used now (cooldown)",
+                "work's full resets can't be used now (usable in a few minutes)",
             ),
             (
                 Refusal::ResetNotUsable {
@@ -639,7 +685,16 @@ mod tests {
                     blockers: vec![Blocker::NeedsLimit],
                     banked: Box::new(held(1)),
                 },
-                "work's reset g1 can't be used now (needs a limit)",
+                "work's reset g1 can't be used now (usable at a limit)",
+            ),
+            (
+                Refusal::ResetNotUsable {
+                    name: work.clone(),
+                    asked: kind(Kind::Fable),
+                    blockers: vec![Blocker::BlockedWeekly],
+                    banked: Box::new(weekly),
+                },
+                "work's Fable reset can't be used now (usable Sun 2 PM)",
             ),
         ] {
             assert_eq!(refused(&refusal), expected);
@@ -781,23 +836,23 @@ mod tests {
     }
 
     #[test]
-    fn next_with_every_other_account_out_says_when_the_first_is_back() {
+    fn next_with_no_other_account_with_room_says_why_for_each_with_shared_reasons_together() {
         let back = now() + SignedDuration::from_mins(90);
+        let skipped = vec![
+            (name("a"), Skip::SignedOut(SignedOutReason::Expired)),
+            (name("b"), Skip::Out { back_at: Some(back) }),
+            (name("c"), Skip::Out { back_at: Some(back) }),
+            (name("d"), Skip::SignedOut(SignedOutReason::Rejected)),
+            (name("e"), Skip::Out { back_at: None }),
+        ];
         assert_eq!(
             refused(&Refusal::NoAccountWithRoom {
                 app: App::ClaudeCode,
-                any_signed_out: false,
+                skipped,
                 first_back: Some(back)
             }),
-            "Every other claude-code account is at its usage limit. The first one is back at 1:30 PM."
-        );
-        assert_eq!(
-            refused(&Refusal::NoAccountWithRoom {
-                app: App::Codex,
-                any_signed_out: true,
-                first_back: None
-            }),
-            "Every other codex account is signed out or at its usage limit."
+            "No other claude-code account can take over: a: signed out (login expired) · b, c: out until 1:30 PM · \
+             d: signed out · e: out."
         );
     }
 

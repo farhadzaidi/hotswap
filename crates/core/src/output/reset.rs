@@ -1,16 +1,21 @@
 //! `hotswap reset`: what a spend did, as checklist lines, and why one didn't happen, as a report with what to
 //! do next.
 
-use hotswap_protocol::accounts::{self as api, AccountEntry, AfterReset, ResetKind, Resets, SpentReset, Usage};
+use hotswap_protocol::accounts::{
+    self as api, AccountEntry, AccountId, AfterReset, ResetKind, Resets, SpentReset, Usage,
+};
 use hotswap_protocol::error::{ApiError, ErrorCode, ErrorDetails};
 use hotswap_protocol::reply::Outcome;
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::model::App;
 use crate::output::app_name;
-use crate::output::checklist::{self, Mark, Report, Step};
-use crate::output::list::{and_list, clears_names, kind_rows, kind_word, short_usage};
-use crate::output::style::Style;
+use crate::output::checklist::{self, DETAIL_INDENT, Mark, Report, Step};
+use crate::output::list::{
+    Held, Holder, ResetTable, WIDTH, and_list, clears_names, kind_word, short_usage, wrap_parts,
+};
+use crate::output::style::{Color, Style};
 
 /// The facts of a spend, as the result carries them.
 pub(crate) struct Spent<'a> {
@@ -71,22 +76,37 @@ pub(crate) fn spent(spent: &Spent<'_>) -> Vec<String> {
         account_now(spent.account),
     ];
     let mut warnings = Vec::new();
+    let app = app_name(spent.app);
+    // The account the reset was spent on needs no line of its own when the app is on it.
+    let other = |on: &AccountId| on.key != spent.account.key;
     match spent.active {
-        AfterReset::Switched { from, .. } => lines.push(match from {
-            Some(from) => format!("Switched {} to {name}: {} was out", app_name(spent.app), from.name),
-            None => format!("Switched {} to {name}", app_name(spent.app)),
+        AfterReset::Switched {
+            from, to, active_out, ..
+        } => lines.push(match from {
+            Some(from) => {
+                let was = if *active_out { "was out" } else { "was near its limit" };
+                format!("Switched {app} to {}: {} {was}", to.name, from.name)
+            }
+            None => format!("Switched {app} to {}", to.name),
         }),
-        AfterReset::Banked { on: Some(on) } => {
+        AfterReset::Banked { on: Some(on) } if other(on) => {
             lines.push(format!(
-                "Stayed on {}, which has room; {name}'s reset is banked for later",
+                "Stayed on {}, which has room; {name} is ready when needed",
                 on.name
             ));
         }
-        AfterReset::Banked { on: None } => lines.push(format!("{name}'s reset is banked for later")),
-        AfterReset::SwitchFailed { message, .. } => {
-            warnings.push(format!("Couldn't switch {} to {name}: {message}", app_name(spent.app)));
+        AfterReset::Banked { on: None } => lines.push(format!("{name} is ready when needed")),
+        AfterReset::AutoSwapOff { on: Some(on) } if other(on) => {
+            lines.push(format!("Stayed on {}: auto-swap is off", on.name));
         }
-        AfterReset::AlreadyOn | AfterReset::Other => {}
+        AfterReset::StayedOut { on } => warnings.push(match on {
+            Some(on) => format!("Stayed on {}, which is out: no other account has room", on.name),
+            None => String::from("No other account has room"),
+        }),
+        AfterReset::SwitchFailed { to, message, .. } => {
+            warnings.push(format!("Couldn't switch {app} to {}: {message}", to.name));
+        }
+        AfterReset::Banked { .. } | AfterReset::AutoSwapOff { .. } | AfterReset::AlreadyOn | AfterReset::Other => {}
     }
     if spent.waits_ended > 0 {
         lines.push(format!(
@@ -137,8 +157,9 @@ fn count(count: u32, thing: &str) -> String {
 }
 
 /// What `reset <name>` ran into, as a report: the daemon's message as the headline, the account's resets
-/// when the error carries them, and what to do next. `name` is the account the command named.
-pub fn refused(error: &ApiError, name: &str, style: Style, tz: &TimeZone) -> Vec<String> {
+/// when the error carries them, as `reset list` shows them under their legend, and what to do next. `name` is
+/// the account the command named; times are relative to `now`.
+pub fn refused(error: &ApiError, name: &str, style: Style, now: Timestamp, tz: &TimeZone) -> Vec<String> {
     let mut report = Report {
         headline: error.message.clone(),
         ..Report::default()
@@ -153,7 +174,18 @@ pub fn refused(error: &ApiError, name: &str, style: Style, tz: &TimeZone) -> Vec
         _ => None,
     };
     if let Some(resets) = resets {
-        report.rows = kind_rows(resets, style, tz);
+        let room = WIDTH - DETAIL_INDENT.len();
+        let holder = Holder {
+            lead: None,
+            resets: Held::Listed(resets),
+        };
+        let table = ResetTable::of(&[holder], room, style, now, tz);
+        let legend = wrap_parts(table.legend.iter().map(String::as_str), room);
+        report.details = legend
+            .iter()
+            .map(|part| style.paint(part, Color::Dim))
+            .chain(table.lines)
+            .collect();
     }
     report.next = match (&error.code, &error.details) {
         // Another kind the account holds, and can spend now, is one command away.
@@ -215,10 +247,11 @@ fn other_kinds(resets: &Resets, asked: Option<ResetKind>) -> Vec<ResetKind> {
 
 #[cfg(test)]
 mod tests {
-    use hotswap_protocol::accounts::{AccountId, Reset, ResetGroup, UnusableReason};
+    use hotswap_protocol::accounts::{Reset, ResetGroup, UnusableReason};
 
     use super::*;
     use crate::testing::api::{account, usage};
+    use crate::testing::now;
 
     fn id(name: &str) -> AccountId {
         AccountId {
@@ -248,21 +281,26 @@ mod tests {
             kind: ResetKind::Full,
         };
         let cleared = ["five_hour".to_owned(), "seven_day".to_owned()];
-        let active = AfterReset::Switched {
+        let switched = |to: &str, active_out| AfterReset::Switched {
             from: Some(id("home")),
+            to: id(to),
+            active_out,
             warnings: vec![],
         };
-        assert_eq!(
+        let lines = |active: &AfterReset| {
             spent(&Spent {
                 app: api::App::ClaudeCode,
                 account: &work,
                 reset: &reset,
                 cleared: &cleared,
                 windows_reset: None,
-                active: &active,
+                active,
                 waits_ended: 2,
                 threads_continuing: 0,
-            }),
+            })
+        };
+        assert_eq!(
+            lines(&switched("work", true)),
             [
                 "  ✓ Spent a full reset on work: cleared 5h and weekly",
                 "  ✓ work now: 5h 0%, 7d 40% · 2 banked resets left",
@@ -270,10 +308,37 @@ mod tests {
                 "  ✓ Waking 2 sessions that waited at the usage limit",
             ]
         );
+        assert_eq!(
+            lines(&switched("spare", false))[2],
+            "  ✓ Switched claude-code to spare: home was near its limit"
+        );
     }
 
     #[test]
-    fn a_spend_that_leaves_the_app_says_the_reset_is_banked_and_counts_the_threads() {
+    fn a_spend_with_auto_swap_off_says_the_app_stayed_unless_it_is_on_the_account() {
+        let work = account("work", usage(0.0, 40.0));
+        let reset = SpentReset {
+            id: "g1".into(),
+            kind: ResetKind::Full,
+        };
+        let lines = |on: &str| {
+            spent(&Spent {
+                app: api::App::ClaudeCode,
+                account: &work,
+                reset: &reset,
+                cleared: &[],
+                windows_reset: None,
+                active: &AfterReset::AutoSwapOff { on: Some(id(on)) },
+                waits_ended: 0,
+                threads_continuing: 0,
+            })
+        };
+        assert_eq!(lines("home")[2], "  ✓ Stayed on home: auto-swap is off");
+        assert_eq!(lines("work").len(), 2);
+    }
+
+    #[test]
+    fn a_spend_that_leaves_the_app_says_the_account_is_ready_and_counts_the_threads() {
         let work = account(
             "work",
             Usage::Unknown {
@@ -302,18 +367,24 @@ mod tests {
             [
                 "  ✓ Spent a full reset on work: reset 2 windows",
                 "  ✓ work now: usage unknown",
-                "  ✓ Stayed on home, which has room; work's reset is banked for later",
+                "  ✓ Stayed on home, which has room; work is ready when needed",
                 "  ✓ Continuing 1 Codex thread that stopped at the usage limit",
             ]
         );
         assert_eq!(lines(&AfterReset::AlreadyOn, 0).len(), 2);
         let failed = AfterReset::SwitchFailed {
             on: Some(id("home")),
+            to: id("work"),
             message: "The Codex app did not quit. Quit it yourself and try again.".into(),
         };
         assert_eq!(
             lines(&failed, 0)[2],
             "  ! Couldn't switch codex to work: The Codex app did not quit. Quit it yourself and try again."
+        );
+        let out = AfterReset::StayedOut { on: Some(id("home")) };
+        assert_eq!(
+            lines(&out, 0)[2],
+            "  ! Stayed on home, which is out: no other account has room"
         );
     }
 
@@ -326,6 +397,7 @@ mod tests {
                 count: 3,
                 usable_count: 3,
                 reasons: vec![],
+                usable_at: None,
             }],
             next_expires_at: None,
             items: vec![Reset {
@@ -350,7 +422,7 @@ mod tests {
     }
 
     fn report(error: &ApiError) -> Vec<String> {
-        refused(error, "work", Style::Plain, &TimeZone::UTC)
+        refused(error, "work", Style::Plain, now(), &TimeZone::UTC)
     }
 
     #[test]
@@ -369,7 +441,8 @@ mod tests {
             [
                 "  ✗ work has no full reset",
                 "",
-                "      Fable   ×3   clears 5h and Fable weekly   expires Dec 10   usable now",
+                "      Fable clears 5h + Fable weekly",
+                "      Fable ×3   expires Dec 10",
                 "",
                 "    Next:  hotswap reset work fable",
             ]
@@ -386,24 +459,29 @@ mod tests {
                 count: 1,
                 usable_count: 0,
                 reasons: vec![UnusableReason::Cooldown],
+                usable_at: None,
             },
         );
         let cooling = error(
             ErrorCode::ResetNotUsable,
-            "work's full reset can't be used now (cooldown)",
+            "work's full reset can't be used now (usable in a few minutes)",
             Some(ErrorDetails::ResetNotUsable {
                 reasons: vec![UnusableReason::Cooldown],
                 resets: Some(Box::new(resets.clone())),
             }),
         );
-        let lines = report(&cooling);
-        assert_eq!(lines[0], "  ✗ work's full reset can't be used now (cooldown)");
-        assert!(
-            lines[2].starts_with("      full    ×1   clears every window"),
-            "{lines:?}"
+        assert_eq!(
+            report(&cooling),
+            [
+                "  ✗ work's full reset can't be used now (usable in a few minutes)",
+                "",
+                "      full clears every window · Fable clears 5h + Fable weekly",
+                "      full  ×1                    usable in a few minutes",
+                "      Fable ×3   expires Dec 10",
+                "",
+                "    Next:  hotswap reset work fable",
+            ]
         );
-        assert!(lines[2].ends_with("cooldown"), "{lines:?}");
-        assert_eq!(lines.last().unwrap(), "    Next:  hotswap reset work fable");
         resets.kinds[1].usable_count = 0;
         let nothing_else = error(
             ErrorCode::ResetNotUsable,
@@ -485,6 +563,7 @@ mod tests {
             ),
             "work",
             Style::Color,
+            now(),
             &TimeZone::UTC,
         );
         assert!(

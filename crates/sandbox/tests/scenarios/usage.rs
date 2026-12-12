@@ -64,6 +64,7 @@ async fn a_reused_or_standing_in_reading_keeps_the_time_the_service_gave_it() {
         fable: None,
         plan: None,
         resets: None,
+        unlisted_resets: None,
         at: read_at,
     };
     let cached = |s: &Scenario, fresh| {
