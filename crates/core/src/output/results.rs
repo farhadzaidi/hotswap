@@ -293,6 +293,8 @@ mod tests {
             windows_reset: Some(2),
             active: AfterReset::Switched {
                 from: Some(id("home")),
+                to: id("work"),
+                active_out: true,
                 warnings: vec![Warning {
                     code: WarningCode::RestartDaemonFailed,
                     message: "codex: couldn't restart Codex's background daemon.".into(),

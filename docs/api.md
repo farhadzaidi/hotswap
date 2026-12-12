@@ -525,7 +525,13 @@ that can be used now, and the request is never sent twice.
     "reset": {"id": "grant_8f2a", "kind": "full"},
     "cleared": ["five_hour", "seven_day"],
     "windows_reset": null,
-    "active": {"type": "switched", "from": {"key": "user-02aa/org-41f0", "name": "personal"}, "warnings": []},
+    "active": {
+      "type": "switched",
+      "from": {"key": "user-02aa/org-41f0", "name": "personal"},
+      "to": {"key": "user-7d1c/org-41f0", "name": "work"},
+      "active_out": true,
+      "warnings": []
+    },
     "waits_ended": 2,
     "threads_continuing": 0
   }
@@ -535,14 +541,20 @@ that can be used now, and the request is never sent twice.
 - `account` is the entry after the spend. The daemon drops the account's readings in every app, then
   reads this app's usage once more.
 - `cleared` names the windows Anthropic cleared; `windows_reset` is how many Codex reset.
-- `active` says what the app's active account did, as when an account comes back:
-  - `already_on`: the app uses the account already;
-  - `switched`: the active account was out, so the app switched to the account, `from` the account it
-    used (`null` when hotswap couldn't name it), with the switch's `warnings` (see `accounts.use`);
+- `active` says what the app's active account did, as when an account comes back. The daemon checks the
+  active account as a turn end's check would, only while the app's auto-swap is on:
+  - `auto_swap_off`: nothing followed the spend: no switch, no wait ended, and no thread continued. The
+    app stays `on` its account (`null` when it has no saved login active);
+  - `already_on`: the app uses the account already, and it has room;
+  - `switched`: the active account was out (`active_out`), or at the early-switch percentage, so the app
+    switched `to` the account hotswap chose, which need not be the one the reset was spent on, `from` the
+    account it used (`null` when hotswap couldn't name it), with the switch's `warnings` (see
+    `accounts.use`);
   - `banked`: the active account has room, or its usage is unknown, so the app stays `on` it (`null`
-    when the app has no saved login active), and the reset waits until it is needed;
-  - `switch_failed`: the active account was out, and the switch failed: the app stays `on` it, and
-    `message` says why.
+    when the app has no saved login active), and the account is ready when needed;
+  - `stayed_out`: the active account is out, and no other account has room, so the app stays `on` it;
+  - `switch_failed`: the switch `to` an account failed: the app stays `on` its account, and `message`
+    says why.
 - `waits_ended` is how many sessions' waits for an account (`session.turn_ended`'s `waiting` progress)
   ended. Each gets its verdict as at the end of its wait: `continue`, after the settle time when the
   app switched.

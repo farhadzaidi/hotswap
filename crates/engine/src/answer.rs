@@ -113,17 +113,28 @@ pub(crate) struct RoomBack {
 /// What the app's active account did after a spend.
 #[derive(Debug)]
 pub(crate) enum AfterSpent {
-    /// The app uses the account already.
+    /// Auto-swap is off, so nothing followed; the app stays on `on`, `None` when no saved login is active.
+    AutoSwapOff { on: Option<AccountKey> },
+    /// The app uses the account already, and it has room.
     AlreadyOn,
-    /// The active account was out, so the app switched to the account.
+    /// The active account was out, or near its limit when not `active_out`, so the app switched to `to`.
     Switched {
         from: Option<AccountKey>,
+        to: AccountKey,
+        active_out: bool,
         warnings: Vec<Restore>,
     },
-    /// The active account has room, or no saved login is active: the app stays, and the reset is banked.
+    /// The active account has room, or no saved login is active: the app stays, and the account the reset
+    /// was spent on is ready when needed.
     Banked { on: Option<AccountKey> },
-    /// The active account was out, and the switch to the account failed, for the reason given.
-    SwitchFailed { on: AccountKey, message: String },
+    /// The active account is out, and no other account has room.
+    StayedOut { on: AccountKey },
+    /// The switch to `to` failed, for the reason given.
+    SwitchFailed {
+        on: AccountKey,
+        to: AccountKey,
+        message: String,
+    },
 }
 
 /// A new active login that is out: when it is back, and what auto-swap did about it.

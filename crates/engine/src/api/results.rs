@@ -106,7 +106,7 @@ impl<P: Ports> Engine<P> {
             reset: api::SpentReset { id, kind: kind.into() },
             cleared,
             windows_reset,
-            active: self.after_reset(app, room_back.active),
+            active: self.after_reset(app, room_back.active)?,
             waits_ended: count(room_back.waits_ended),
             threads_continuing: count(room_back.threads_continuing),
         })
@@ -142,21 +142,35 @@ impl<P: Ports> Engine<P> {
     }
 
     /// What the app's active account did after a spend.
-    fn after_reset(&self, app: App, after: AfterSpent) -> api::AfterReset {
-        match after {
+    fn after_reset(&self, app: App, after: AfterSpent) -> Result<api::AfterReset, EngineError> {
+        let id = |key: &AccountKey| self.account_id(app, key);
+        let target = |key: &AccountKey| id(key).ok_or_else(|| EngineError::missing("find the account switched to"));
+        Ok(match after {
+            AfterSpent::AutoSwapOff { on } => api::AfterReset::AutoSwapOff {
+                on: on.and_then(|on| id(&on)),
+            },
             AfterSpent::AlreadyOn => api::AfterReset::AlreadyOn,
-            AfterSpent::Switched { from, warnings } => api::AfterReset::Switched {
-                from: from.and_then(|from| self.account_id(app, &from)),
+            AfterSpent::Switched {
+                from,
+                to,
+                active_out,
+                warnings,
+            } => api::AfterReset::Switched {
+                from: from.and_then(|from| id(&from)),
+                to: target(&to)?,
+                active_out,
                 warnings: api_warnings(app, &warnings),
             },
             AfterSpent::Banked { on } => api::AfterReset::Banked {
-                on: on.and_then(|on| self.account_id(app, &on)),
+                on: on.and_then(|on| id(&on)),
             },
-            AfterSpent::SwitchFailed { on, message } => api::AfterReset::SwitchFailed {
-                on: self.account_id(app, &on),
+            AfterSpent::StayedOut { on } => api::AfterReset::StayedOut { on: id(&on) },
+            AfterSpent::SwitchFailed { on, to, message } => api::AfterReset::SwitchFailed {
+                on: id(&on),
+                to: target(&to)?,
                 message,
             },
-        }
+        })
     }
 
     /// A switch, or none because the app was on the account already.

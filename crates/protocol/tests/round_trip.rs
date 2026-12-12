@@ -422,47 +422,43 @@ fn spent_resets() -> Vec<Outcome> {
             windows_reset: Some(2),
             active: AfterReset::Switched {
                 from: Some(id("user-2/org-1", "home")),
+                to: id("user-3/org-1", "spare"),
+                active_out: true,
                 warnings: warnings(),
             },
             waits_ended: 2,
             threads_continuing: 1,
         },
-        Outcome::ResetSpent {
-            app: App::Codex,
-            account: account(known_usage()),
-            reset: spent(),
-            cleared: vec![],
-            windows_reset: None,
-            active: AfterReset::Banked {
-                on: Some(id("user-2/org-1", "home")),
-            },
-            waits_ended: 0,
-            threads_continuing: 0,
-        },
-        Outcome::ResetSpent {
-            app: App::Codex,
-            account: account(known_usage()),
-            reset: spent(),
-            cleared: vec![],
-            windows_reset: None,
-            active: AfterReset::AlreadyOn,
-            waits_ended: 0,
-            threads_continuing: 0,
-        },
-        Outcome::ResetSpent {
-            app: App::Codex,
-            account: account(known_usage()),
-            reset: spent(),
-            cleared: vec![],
-            windows_reset: None,
-            active: AfterReset::SwitchFailed {
-                on: None,
-                message: "The Codex app did not quit.".into(),
-            },
-            waits_ended: 0,
-            threads_continuing: 0,
-        },
+        codex_spent(AfterReset::AutoSwapOff {
+            on: Some(id("user-2/org-1", "home")),
+        }),
+        codex_spent(AfterReset::Banked {
+            on: Some(id("user-2/org-1", "home")),
+        }),
+        codex_spent(AfterReset::AlreadyOn),
+        codex_spent(AfterReset::StayedOut {
+            on: Some(id("user-2/org-1", "home")),
+        }),
+        codex_spent(AfterReset::SwitchFailed {
+            on: None,
+            to: id("user-3/org-1", "spare"),
+            message: "The Codex app did not quit.".into(),
+        }),
     ]
+}
+
+/// A Codex spend after which the app did `active`, and nothing carried on.
+fn codex_spent(active: AfterReset) -> Outcome {
+    Outcome::ResetSpent {
+        app: App::Codex,
+        account: account(known_usage()),
+        reset: spent(),
+        cleared: vec![],
+        windows_reset: None,
+        active,
+        waits_ended: 0,
+        threads_continuing: 0,
+    }
 }
 
 fn signed_in_outs() -> Vec<AfterSignedInOut> {

@@ -539,10 +539,14 @@ carries that result (`api::Resets`), so the list and hosts word the same numbers
 5. On a spend, it logs, drops the account's readings in every app (`UsageCache::forget_reading`, which
    keeps a rate limit), reads this app's usage once more for the answer, and puts `ResetSpent` in the
    outbox. The entry's change goes out as `app_changed` from the usual comparison.
-6. Then the engine's one follow-up for a spent reset, `room_back` (`autoswap::room`), runs (`RESET-15`):
-   - `switching::reset` decides from the active account's reading whether the app moves to the account,
-     and the switch is the ordinary `switch` with the `command` trigger;
-   - the app's time of the last spent reset is recorded beside its last switch;
+6. Then the engine's one follow-up for a spent reset, `room_back` (`autoswap::room`), runs (`RESET-15`).
+   The app's time of the last spent reset is recorded beside its last switch. With the app's auto-swap off,
+   nothing else follows. Otherwise:
+   - `switching::reset` checks the active account as a turn end's check does: it reads the active account,
+     the others only when `reset::reads_others` says the active one may move, and `after_spend` decides
+     through `pick::early`, so an out account gives way to the account `pick::next` chooses and one at the
+     early-switch percentage to the early pick. The switch is the ordinary `switch` with the `command`
+     trigger;
    - every wait of the app's sessions has its `WaitEnd` timer moved to now, so `end_wait` runs as it
      would at the first account's reset time: it reads usage, then wakes or switches and wakes;
    - every Codex thread whose handled limit marker is newer than its last continuation, and which no client
@@ -571,6 +575,8 @@ carries that result (`api::Resets`), so the list and hosts word the same numbers
 | A grant without an id | The inventory is malformed. | Listing it: Claude Code needs the id to spend it, so it couldn't be spent either. |
 | Naming a reset | By its kind or its id; the request carries `kind` or `reset_id`. | By the service's type or the label too: the snapshot names kinds, never the service's types, so a person sees only kinds and ids, and a label isn't unique. |
 | What a spend takes by default | A full reset, decided where the request is read: no request spends another kind without naming it. | Any usable reset, as before: a Fable reset clears less and is often the one expiring first, so a bare `reset` would spend the wrong one. The default in the CLI only: a host's request would still spend a Fable reset. |
+| Where a spend switches to | The account `pick` chooses, as a turn end's check would, which need not be the account the reset was spent on. | Always the spent account: a reset that cleared only one window can leave that account with less room than another, and the next check would move again. |
+| A spend with auto-swap off | Nothing follows: no switch, no wait ends, no thread continues. | Following up anyway: auto-swap off means hotswap switches nothing and wakes nothing on its own, and a spend is no exception. |
 | Following up a spend | One engine step, `room_back`, that moves the waits' timers to now and plans the stalled threads' continuations. | A wake path of its own, such as a marker file the waiting hooks poll: the wake would skip the checks `end_wait` makes. A record of stalled Codex threads: the handled markers and continued threads already say which stopped and weren't continued. |
 | Which Codex threads are stalled | A handled limit marker newer than the thread's last continuation. | Re-reading each rollout's tail to confirm the thread is still stopped: it needs the rollout's path, which no record keeps, for a check `continue_thread`'s wake message already covers ("if nothing was interrupted, end your turn"). |
 | `reset list` | A view of `accounts.list`'s snapshot, with `refresh`. | A request of its own: the snapshot carries every count, reason, and item. |

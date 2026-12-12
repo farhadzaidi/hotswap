@@ -315,25 +315,42 @@ pub struct SpentReset {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AfterReset {
-    /// The app uses the account already.
+    /// The app's auto-swap is off, so nothing followed the spend: no switch, and no session or thread
+    /// carries on.
+    AutoSwapOff {
+        /// The active account; `null` when the app has no saved login active.
+        on: Option<AccountId>,
+    },
+    /// The app uses the account already, and it has room.
     AlreadyOn,
-    /// The active account was out, so the app switched to the account.
+    /// The active account was out, or near its limit, so the app switched to the account hotswap chose,
+    /// which need not be the one the reset was spent on.
     Switched {
         /// The account the app used; `null` when hotswap couldn't name it.
         from: Option<AccountId>,
+        to: AccountId,
+        /// Whether the account the app left was out; otherwise it was at the early-switch percentage.
+        active_out: bool,
         /// What the switch stopped and couldn't bring back.
         warnings: Vec<Warning>,
     },
-    /// The active account has room, or its usage is unknown, so the app stays on it and the reset waits
-    /// until it is needed.
+    /// The active account has room, or its usage is unknown, so the app stays on it, and the account the
+    /// reset was spent on is ready when needed.
     Banked {
         /// The active account; `null` when the app has no saved login active.
         on: Option<AccountId>,
     },
-    /// The active account was out, and the switch to the account failed.
+    /// The active account is out, and no other account has room, so the app stays on it.
+    StayedOut {
+        /// The active account; `null` when hotswap couldn't name it.
+        on: Option<AccountId>,
+    },
+    /// The switch failed.
     SwitchFailed {
         /// The active account, which the app still uses; `null` when hotswap couldn't name it.
         on: Option<AccountId>,
+        /// The account the switch was to.
+        to: AccountId,
         /// Why, for people.
         message: String,
     },
