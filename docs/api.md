@@ -419,8 +419,9 @@ Anthropic lists them in grants, and Codex as reset credits, each a grant of one:
 
 A kind is `full` (every window), `five_hour`, `weekly`, or `fable` (gives back weekly usage). A reason is
 `cooldown` (another reset was spent moments ago), `blocked_weekly` (the weekly window is full),
-`needs_limit` (held until the account reaches a limit), or `not_usable_now`. Grants that have ended or
-haven't started aren't listed.
+`needs_limit` (held until the account reaches a limit), `not_applicable` (Codex counts fewer credits as
+applying now than the account holds; this only informs, and a spend is still sent), or
+`not_usable_now`. Grants that have ended or haven't started aren't listed.
 
 Every value is as of `as_of`, the daemon's time. A window whose reset time has passed shows 0% and a
 `null` reset time: it starts again with the account's next message. Subscribers get a new entry at the

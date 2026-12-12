@@ -3239,6 +3239,11 @@
           "type": "string"
         },
         {
+          "const": "not_applicable",
+          "description": "Codex counts fewer credits as applying now than the account holds, and doesn't say why. It only\ninforms: a spend is still sent, and Codex's answer decides.",
+          "type": "string"
+        },
+        {
           "const": "not_usable_now",
           "description": "Any other reason, or none given.",
           "type": "string"

@@ -71,6 +71,9 @@ pub enum Blocker {
     BlockedWeekly,
     /// It is held until the account reaches a limit.
     NeedsLimit,
+    /// The service counts fewer resets as applying now than the account holds, without saying which or
+    /// why, as Codex does. It informs only: a spend is still sent, and the service's answer decides.
+    NotApplicable,
     /// Any other reason, or none given.
     Other,
 }
@@ -198,14 +201,14 @@ impl Resets {
                 Usability::Blocked(blocker) => add_blocker(&mut kind.blockers, blocker),
             }
         }
-        // A service that counts usable resets only for the whole account can still say that fewer are usable
-        // than held, which places them when every reset is of one kind.
+        // A service that counts usable resets only for the whole account can still say that fewer apply than
+        // held, which places them when every reset is of one kind.
         if let ([kind], Some(usable)) = (kinds.as_mut_slice(), self.usable_count)
             && held.iter().all(|reset| reset.usability == Usability::Unknown)
             && usable < kind.count
         {
             kind.usable = usable;
-            add_blocker(&mut kind.blockers, Blocker::Other);
+            add_blocker(&mut kind.blockers, Blocker::NotApplicable);
         }
         Banked {
             count: kinds.iter().map(|kind| kind.count).fold(0, u32::saturating_add),
@@ -282,7 +285,8 @@ impl Grant {
 
 impl Banked {
     /// The reset a spend takes: the one with the id, or, of the kind, the usable one that expires first, with
-    /// one that never expires last.
+    /// one that never expires last. A reset the service says nothing about for itself counts as usable: an
+    /// account's own count of those that apply only informs, and the service's answer to the spend decides.
     ///
     /// # Errors
     ///
@@ -301,9 +305,6 @@ impl Banked {
                     .ok_or(Unspendable::NoSuchReset)?;
                 return match reset.usability {
                     Usability::Blocked(blocker) => Err(Unspendable::NotUsable(vec![blocker])),
-                    Usability::Unknown if !self.any_usable(reset.kind) => {
-                        Err(Unspendable::NotUsable(self.blockers(reset.kind)))
-                    }
                     Usability::Now | Usability::Unknown => Ok(reset),
                 };
             }
@@ -314,20 +315,9 @@ impl Banked {
         }
         self.held
             .iter()
-            .filter(|reset| reset.kind == kind)
-            .filter(|reset| match reset.usability {
-                Usability::Now => true,
-                Usability::Unknown => self.any_usable(reset.kind),
-                Usability::Blocked(_) => false,
-            })
+            .filter(|reset| reset.kind == kind && reset.usability.blocker().is_none())
             .min_by_key(|reset| reset.expires_at.unwrap_or(Timestamp::MAX))
             .ok_or_else(|| Unspendable::NotUsable(self.blockers(kind)))
-    }
-
-    fn any_usable(&self, kind: Kind) -> bool {
-        self.kinds
-            .iter()
-            .any(|counted| counted.kind == kind && counted.usable > 0)
     }
 
     /// Why the resets of a kind can't be used now.
@@ -524,11 +514,11 @@ mod tests {
         assert_eq!(kinds(&codex(2).as_of(now())), [(Kind::Full, 2, 2, vec![])]);
         assert_eq!(
             kinds(&codex(1).as_of(now())),
-            [(Kind::Full, 2, 1, vec![Blocker::Other])]
+            [(Kind::Full, 2, 1, vec![Blocker::NotApplicable])]
         );
         assert_eq!(
             kinds(&codex(0).as_of(now())),
-            [(Kind::Full, 2, 0, vec![Blocker::Other])]
+            [(Kind::Full, 2, 0, vec![Blocker::NotApplicable])]
         );
     }
 
@@ -613,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_credits_are_spent_only_while_the_account_says_some_apply() {
+    fn codex_credits_are_spent_whatever_the_account_says_applies() {
         let codex = |usable_count| {
             Resets {
                 grants: vec![credit("c1"), ending_in(credit("c2"), 60)],
@@ -622,11 +612,8 @@ mod tests {
             .as_of(now())
         };
         assert_eq!(codex(1).pick(FULL).map(|reset| reset.id.as_str()), Ok("c2"));
-        assert_eq!(codex(0).pick(FULL), Err(Unspendable::NotUsable(vec![Blocker::Other])));
-        assert_eq!(
-            codex(0).pick(&id("c1")),
-            Err(Unspendable::NotUsable(vec![Blocker::Other]))
-        );
+        assert_eq!(codex(0).pick(FULL).map(|reset| reset.id.as_str()), Ok("c2"));
+        assert_eq!(codex(0).pick(&id("c1")).map(|reset| reset.id.as_str()), Ok("c1"));
     }
 
     #[test]

@@ -293,6 +293,9 @@ pub enum UnusableReason {
     BlockedWeekly,
     /// It is held until the account reaches a limit.
     NeedsLimit,
+    /// Codex counts fewer credits as applying now than the account holds, and doesn't say why. It only
+    /// informs: a spend is still sent, and Codex's answer decides.
+    NotApplicable,
     /// Any other reason, or none given.
     NotUsableNow,
     /// A reason from a newer daemon that this build doesn't know.

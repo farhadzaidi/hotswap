@@ -400,26 +400,35 @@ async fn a_spend_that_fails_is_never_retried_and_says_it_may_have_happened() {
 }
 
 #[tokio::test]
-async fn codex_spends_a_credit_while_the_account_says_one_applies() {
+async fn codex_spends_a_credit_even_when_the_account_says_none_applies_and_its_answer_decides() {
     let mut s = Scenario::two(App::Codex).await;
-    let credits = |usable_count| {
+    s.world.set_resets(
+        Service::OpenAi,
+        "work",
         Some(Resets {
             grants: vec![credit("c1"), credit("c2")],
-            usable_count: Some(usable_count),
-        })
-    };
-    s.world.set_resets(Service::OpenAi, "work", credits(0));
-    let none_apply = s.request(reset(Some(App::Codex), "work", None)).await;
-    assert_eq!(refused(&none_apply), ErrorCode::ResetNotUsable);
-    assert_eq!(s.world.spends(Service::OpenAi, "work"), NONE);
-
-    s.world.set_resets(Service::OpenAi, "work", credits(1));
+            usable_count: Some(0),
+        }),
+    );
     let reply = s.request(reset(Some(App::Codex), "work", Some("c2"))).await;
     assert!(
         matches!(&reply, Ok(Outcome::ResetSpent { windows_reset: Some(2), cleared, .. }) if cleared.is_empty()),
         "{reply:?}"
     );
     assert_eq!(s.world.spends(Service::OpenAi, "work"), ["c2"]);
+
+    s.advance(secs(60)).await;
+    s.world.answer_spends(
+        Service::OpenAi,
+        "work",
+        Ok(SpendAnswer::Refused {
+            answer: String::from("nothing_to_reset"),
+            reason: None,
+        }),
+    );
+    let refusal = s.request(reset(Some(App::Codex), "work", None)).await;
+    assert_eq!(refused(&refusal), ErrorCode::ResetRefused);
+    assert_eq!(s.world.spends(Service::OpenAi, "work"), ["c2", "c1"]);
 }
 
 #[tokio::test]

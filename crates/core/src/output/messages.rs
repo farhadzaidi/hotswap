@@ -189,6 +189,7 @@ pub(crate) fn blocker_text(blocker: Blocker) -> &'static str {
         Blocker::Cooldown => "cooldown",
         Blocker::BlockedWeekly => "blocked weekly",
         Blocker::NeedsLimit => "needs a limit",
+        Blocker::NotApplicable => "Codex: not applicable now",
         Blocker::Other => "not usable now",
     }
 }

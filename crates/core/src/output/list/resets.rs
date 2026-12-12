@@ -137,6 +137,7 @@ fn reason_text(reason: UnusableReason) -> &'static str {
         UnusableReason::Cooldown => Blocker::Cooldown,
         UnusableReason::BlockedWeekly => Blocker::BlockedWeekly,
         UnusableReason::NeedsLimit => Blocker::NeedsLimit,
+        UnusableReason::NotApplicable => Blocker::NotApplicable,
         UnusableReason::NotUsableNow | UnusableReason::Other => Blocker::Other,
     })
 }

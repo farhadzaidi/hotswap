@@ -91,6 +91,7 @@ impl From<Blocker> for api::UnusableReason {
             Blocker::Cooldown => api::UnusableReason::Cooldown,
             Blocker::BlockedWeekly => api::UnusableReason::BlockedWeekly,
             Blocker::NeedsLimit => api::UnusableReason::NeedsLimit,
+            Blocker::NotApplicable => api::UnusableReason::NotApplicable,
             Blocker::Other => api::UnusableReason::NotUsableNow,
         }
     }
