@@ -301,6 +301,13 @@ code or test names. A retired ID is never used again, and neither are the retire
   without Fable. A share that is missing, given twice, or out of range leaves out only the share. The
   Fable reading is part of the reading (`USAGE-04`–`USAGE-07`). It never changes the account's status,
   its peak usage, or which account hotswap chooses.
+- **USAGE-12** A plan has a short name for people, so a long id doesn't widen a column:
+  - Codex's business plans (`self_serve_business_prolite`, `self_serve_business_usage_based`) read
+    `Business`, its enterprise plans (`enterprise_cbp_automation`, `enterprise_cbp_trial`,
+    `enterprise_cbp_usage_based`) `Enterprise`, and `free_workspace` `Free`;
+  - an id of one word reads as that word, capitalized: `pro` reads `Pro`, `prolite` `Pro Lite`;
+  - any other id has no short name, and no view shows it, since a person should never see the service's
+    id.
 
 ## Banked resets (`RESET`)
 
@@ -327,6 +334,10 @@ hotswap shows them in the list and spends one on request. It never spends one on
     isn't a time;
   - OpenAI: `available_count` isn't a whole number of 0 or more, or the credit list can't be read, or a
     credit lacks a string `id`, `reset_type`, or `status`, or has an `expires_at` that isn't a time.
+
+  When Codex's `available_count` reads but its credit list doesn't, the resets are unknown, and hotswap
+  keeps that count beside them, so `list` and `reset list` can still say how many the account holds
+  (`LIST-13`, `RESET-17`).
 - **RESET-04** The resets an account holds are counted as of now. A grant that is paused, holds none,
   hasn't started, or has ended counts for nothing. The resets are part of a reading, so they are kept
   and stand in with it (`USAGE-04`–`USAGE-07`).
@@ -348,7 +359,12 @@ hotswap shows them in the list and spends one on request. It never spends one on
     window is full), `needs_limit`, or another reason. Without a reason, it needs a limit, unless
     `use_requires_limit` is `false`.
   - OpenAI: a credit doesn't say. When every credit is of one kind and the applicable count is lower
-    than the credits held, only that many can be used now, and the rest are not usable now.
+    than the credits held, only that many count as usable now, and the rest are **not applicable now**.
+    Codex doesn't say what that means, and has spent credits on accounts that weren't at a limit, so it
+    only informs: a spend never refuses on it, and Codex's answer to the spend decides (`RESET-12`).
+  - A reset that can't be used now becomes usable at a time hotswap can name or not. A reset blocked by
+    the weekly window becomes usable when the weekly window resets, which the reading gives. hotswap
+    keeps that time with the kind (`API-27`).
 - **RESET-07** For each kind, hotswap counts the resets and how many of them can be used now, and names
   why the others can't. The kinds go in this order: full, 5-hour, weekly, Fable.
 - **RESET-08** `hotswap [app] reset <name> [<kind|id>]` spends one of the account's banked resets with
@@ -377,7 +393,7 @@ hotswap shows them in the list and spends one on request. It never spends one on
   - no reset has that id, or none is of that kind. The refusal lists the account's resets, and says
     how to spend another kind;
   - the reset, or every reset of the kind, can't be used now. The refusal names why, and lists the
-    account's resets.
+    account's resets. A Codex credit that is only not applicable now (`RESET-06`) is sent.
 - **RESET-11** hotswap spends with the account's own login, as it reads usage: the app's active login
   when it is the account's, else the saved login, renewed first when its access token has expired
   (`LOGIN-06`, `LOGIN-07`).
@@ -403,12 +419,23 @@ hotswap shows them in the list and spends one on request. It never spends one on
   both commands. A name saved only for `claude-desktop` gets `RESET-08`'s refusal. An app of the two
   that isn't installed here is left out, with its absence line as a note, and the other one spends
   (`INST-06`).
-- **RESET-15** A spent reset gives the account room, and hotswap follows up as when an account comes back:
-  - When the app's active account is out, hotswap switches the app to the account, as `use` does
-    (`SWITCH-03`), and says so: `Switched <app> to <name>: <active> was out`. When the active account has
-    room, or its usage is unknown, hotswap stays and says the reset is banked: `Stayed on <active>,
-    which has room; <name>'s reset is banked for later`. When the account is the active one, there is
-    nothing to switch. A switch that fails leaves the spend done, and says why as a warning line.
+- **RESET-15** A spent reset gives the account room, and hotswap follows up as when an account comes back,
+  only while the app's auto-swap is on. With auto-swap off, nothing follows: no switch, no wake, and no
+  continued thread. The command says `Stayed on <active>: auto-swap is off` when the account isn't the
+  active one.
+
+  With auto-swap on:
+  - hotswap checks the active account as a turn end's check does (`EARLY-01`, `EARLY-02`), without its
+    spacing: it reads the other accounts only when the active account is out or at the early-switch
+    percentage. When the active account is out, it switches to the account `PICK-01`
+    chooses, which need not be the account the reset was spent on. When the active account is at the
+    early-switch percentage, it switches as an early switch does. A switch is made as `use` makes one
+    (`SWITCH-03`), and the command says so: `Switched <app> to <to>: <active> was out`, or `was near its
+    limit`. A switch that fails leaves the spend done, and says why as a warning line.
+  - Otherwise the app stays. When the active account has room, or its usage is unknown, the command says
+    `Stayed on <active>, which has room; <name> is ready when needed`, and nothing when the account is
+    the active one. When the active account is out and no other account has room, it warns `Stayed on
+    <active>, which is out: no other account has room`.
   - Every Claude Code session whose wait for the first account back (`WAIT-01`) is still on ends its
     wait at once, and the wait ends as `WAIT-02` says: the session wakes, after the settle time when the
     spend switched.
@@ -425,41 +452,82 @@ hotswap shows them in the list and spends one on request. It never spends one on
   ```
     ✗ work has no full reset
 
-        Fable   ×3   clears 5h and Fable weekly   expires Dec 10   usable now
+      Fable clears 5h + Fable weekly
+      Fable ×3   expires Dec 10
 
       Next:  hotswap reset work fable
   ```
 
-  A full reset that can't be used now says why in the headline: `work's full reset can't be used now
-  (cooldown)`.
+  The account's resets show as `reset list` shows them (`RESET-17`), without the name column, under the
+  legend of what each kind clears. A full reset that can't be used now says when it becomes usable in
+  the headline: `work's full reset can't be used now (usable in a few minutes)`.
 - **RESET-17** `hotswap [app] reset list [<name>]` shows the banked resets of every account, or of
   `<name>`, from the same snapshot as `list` (`API-32`), with its usage read fresh:
   - one section per service, as in `list` (`LIST-01`), with the accounts in the list's order;
-  - one line per kind an account holds (`RESET-07`): the kind, `×<count>`, what it clears, the earliest
-    end among them, and `usable now`, or why not, such as `cooldown`, or both counts when only some can
-    be used (`1 usable now, 2 cooldown`). A reset that names no window, such as a Codex credit, reads
-    `clears every window`. A column empty on every line takes no room;
-  - the account's name on its first line, with its plan dimmed after it, by a readable name such as
-    `Pro`, never the service's own id;
-  - the columns lined up across every section.
+  - the section's title, then on the same line a dimmed legend of what each kind in the section clears,
+    such as `CLAUDE   full clears 5h + weekly · Fable clears 5h + Fable weekly`. The kinds go in the
+    order full, Fable, 5-hour, weekly. A kind none of whose resets names a window, such as a Codex
+    credit, `clears every window`. A legend that would pass 100 columns goes on at its next part, on a
+    line of its own under the first part;
+  - one line per kind an account holds (`RESET-07`): the kind and `×<count>`, the earliest end among
+    them, and, only when some can't be used now, in yellow, when they become usable (`LIST-13`), with how
+    many when only some can be used (`2 usable in a few minutes`). A reset usable now shows no status. A
+    status that would take the line past 100 columns goes on the next line, under the kind;
+  - the account's name on its first line, with its plan dimmed after it, by its short name (`USAGE-12`);
+  - each section's columns sized to its own lines. A column empty on every line takes no room.
 
-  Accounts without resets, or whose resets are unknown, are left out. With none left, it says `No banked
-  resets.`, or `<name> has no banked resets.`. A name no app has saved is a refusal (`RESET-16`).
+  For example:
+
+  ```
+  CLAUDE   full clears 5h + weekly · Fable clears 5h + Fable weekly
+
+    work   full  ×1   expires Dec 12
+           Fable ×3   expires Dec 10   usable in a few minutes
+
+  CODEX   full clears every window
+
+    side · Pro   full ×2   1 Codex: not applicable now
+  ```
+
+  A Codex account whose credit count is known but whose credits can't be listed (`RESET-03`) shows one
+  line: `banked ×<count>`, and `details unavailable`. Accounts without resets, or whose resets are
+  unknown, are left out. With none left, it says `No banked resets.`, or `<name> has no banked resets.`. A
+  name no app has saved is a refusal (`RESET-16`).
 
 ## Choosing an account (`PICK`)
 
 - **PICK-01** To choose the next account for an app (`next`, a limit, the end of a wait, a new login
-  that is out), hotswap considers the app's other saved logins that have room. It ranks them in this
-  order:
-  1. The lowest peak usage.
-  2. Known usage before unknown usage.
-  3. Saved order, starting after the current account and wrapping around.
+  that is out, a spent reset), hotswap considers the app's other saved logins that have room. It ranks
+  them in this order:
+  1. Known usage below the early-switch percentage (`EARLY-04`), then known usage at or above it, then
+     unknown usage. With the early switch off, known usage comes before unknown usage, with no split.
+     The split keeps a choice off an account that the next early check would leave.
+  2. The lowest peak usage, counting the other Claude app's account as fuller (`PICK-05`).
+  3. Any account before the other Claude app's account.
+  4. Saved order, starting after the current account and wrapping around.
 
-  When no other account has room, hotswap does not switch.
+  Then the weekly reset can win a near tie (`PICK-06`). When no other account has room, hotswap does
+  not switch.
 - **PICK-02** Choosing needs at least two saved logins for the app. Otherwise hotswap says:
   "Need at least 2 saved accounts. Log in to another account first."
 - **PICK-04** When every account is out, the first one back is the account whose full windows reset
   soonest. hotswap names that time in messages and uses it for `WAIT`.
+- **PICK-05** A choice for `claude-code` or `claude-desktop` spares the account the other Claude app was
+  last seen using: it counts that account's peak usage as 20 points higher. Two apps on one account
+  drain its 5-hour window twice as fast. So the other app's account is chosen only when it has more than
+  20 points more room than every other account in its group (`PICK-01`), or when no other account has
+  room. Codex has no other app, so nothing is spared.
+- **PICK-06** Among near ties, the account whose weekly window resets first wins, since its unused room
+  expires first. When the best account by `PICK-01` isn't the other Claude app's account and its peak
+  usage is 75% or less, another account wins over it when that account:
+  - is in the same group of `PICK-01`'s first step, has known usage, and isn't the other Claude app's
+    account;
+  - has a peak usage of 75% or less, at most 10 points above the best account's;
+  - and has its weekly reset in an earlier 12-hour step, counted from now. A weekly window with no
+    reset time ahead counts as no reset, which comes last.
+
+  Among several such accounts, the one with the earliest step wins, and a tie keeps the `PICK-01` order.
+  This applies to every app.
 
 `PICK-03` is retired.
 
@@ -487,9 +555,14 @@ hotswap shows them in the list and spends one on request. It never spends one on
   a terminal keep the account they started with. When a step 5 action fails, hotswap prints a warning
   that says what to run, such as `codex app-server daemon restart`.
 - **SWITCH-06** hotswap makes one switch at a time, across every command and hook.
-- **SWITCH-07** `hotswap <app> next` switches to the account that `PICK-01` chooses. When every other
-  account is out, it switches nothing and says: "Every other <app> account is [signed out or] at its
-  usage limit. The first one is back at <time>."
+- **SWITCH-07** `hotswap <app> next` switches to the account that `PICK-01` chooses. When no other
+  account has room, it switches nothing and says why, account by account (`SWITCH-08`): "No other <app>
+  account can take over: <reasons>."
+- **SWITCH-08** Why hotswap can't switch to an account reads, for each other saved account without room:
+  `signed out`, with the reason when it isn't a plain rejection (`signed out (login expired)`,
+  `signed out (logged out)`), else `out until <time>` when its full windows' reset is known (`PICK-04`),
+  else `out`. Accounts with the same reason share it, in saved order:
+  `a: signed out (login expired) · b, c: out until Tue 10 AM`.
 
 ## Signing in (`SIGNIN`)
 
@@ -623,6 +696,10 @@ hotswap shows them in the list and spends one on request. It never spends one on
   - `claude-code: limit hit on work, staying: the session was still on the previous login`;
   - `claude-code: limit hit, the active account is out (5h 3%, 7d 20%): work -> personal`.
 
+  A decision that finds no other account with room (a wait, or a stay without a wake) adds why for each
+  account (`SWITCH-08`): `claude-code: limit hit on work, waiting until 2 PM: every account is out; home:
+  out until 1:30 PM · spare: signed out (login expired)`.
+
 ## Waking sessions (`WAKE`)
 
 - **WAKE-01** To wake a session, the hook exits with code 2 and writes the message to standard error.
@@ -688,7 +765,7 @@ session until you answer it. So hotswap switches before the active account reach
   few calls, so the check stays this sparse.
 - **EARLY-02** When the check reads the other accounts, it decides:
   - If the active account is out, it switches to the account `PICK-01` chooses.
-  - If another account with room is below the percentage, it switches to the one with the most room
+  - If another account with room is below the percentage, it switches to the one `PICK-01` chooses
     among those.
 - **EARLY-03** The turn ended normally, so an early switch wakes nothing. Sessions use the new account
   within 30 seconds.
@@ -753,9 +830,14 @@ session until you answer it. So hotswap switches before the active account reach
 - **CODEX-03** A `codex` switch:
   1. quits the Codex app if it is open;
   2. replaces `auth.json` (mode `0600`);
-  3. restarts Codex's background daemon when it runs. The daemon is any process whose command line
-     contains `app-server --listen unix://` and `--managed-daemon`, with any flags in between;
-  4. reopens the app if it was open.
+  3. restarts Codex's background daemon when it runs. The daemon is any process of the user hotswap runs
+     as whose command line contains `app-server --listen unix://` and `--managed-daemon`, with any flags
+     in between. Another user's daemon holds that user's login, not this one;
+  4. reopens the app if it was open. The app keeps running in the menu bar after its window closes, so
+     before it quits the app, hotswap counts the app's windows on screen. With none, it reopens the app
+     hidden, in the background, so it comes back to the menu bar without a window. When the windows can't
+     be counted, it reopens the app as usual. A minimized window, one on another Space, and one of an app
+     hidden with Cmd-H aren't on screen.
 
   The Codex app and its daemon read the login once, when they start. In testing, the daemon kept a
   revoked login for an hour until it restarted.
@@ -931,22 +1013,31 @@ session until you answer it. So hotswap switches before the active account reach
   - the percentage, right-aligned in four characters, in the same color;
   - the reset time, dimmed;
   - for an out window, `back <time>` instead of the reset time;
-  - for a window with no future reset time, `resets 5h after first use` (or `7d`): the window starts
-    with the account's next message.
+  - for a window with no future reset time, `starts on first use`: the window starts with the account's
+    next message.
 - **LIST-04** Each Claude app reads usage with its own login. When the other Claude app's reading
   differs in status, a line in the bar column after the bars shows it, such as
   `desktop: LOW (5h 81%, 7d 20%)`.
-- **LIST-05** Without a reading, the bar column shows `usage unknown` (dimmed), the error in red
-  (`signed out`, `login expired`), or `signed out` for a signed-out login. While the service asks hotswap
-  not to call, `usage unknown` says until when: `usage unknown (usage checks rate-limited until 1:34 PM)`.
+- **LIST-05** Without a reading, the bar column shows `usage unknown` (dimmed), or the signed-out mark's
+  message in red (`signed out`) for a signed-out login. An expired login (`LIST-07`) says so in the status
+  column instead, so an account whose login expired in every app it is saved on shows nothing more in
+  the bar column. While the service asks hotswap not to call, `usage unknown` says until when: `usage
+  unknown (usage checks rate-limited until 1:34 PM)`.
 - **LIST-06** Rows are ordered:
   1. accounts in use;
   2. ready accounts, then low accounts, each with the most room first;
   3. out accounts, the soonest back first;
   4. accounts with unknown usage.
 - **LIST-07** A login's expiry is its refresh token's expiry, when the app reports one. For the active
-  login, hotswap reads it live. When a login expires within 7 days, the row's second line shows a
-  yellow `! expires <date>` in the status column. The date itself is in `list --json` (`LIST-14`).
+  login, hotswap reads it live. The row's second line shows in the status column:
+  - a red `login expired` when the login expired: it is signed out because its renewal was refused
+    (`OUT-01`), or its expiry has passed. In the Claude section, when only one of the apps the account is
+    saved on has an expired login, it names that app: `login expired (code)`;
+  - otherwise, when a login expires within 7 days, a yellow `! expires <date>`. The date itself is in
+    `list --json` (`LIST-14`).
+
+  Another Claude app's reading (`LIST-04`) leaves out an app whose login expired, since the status column
+  says it.
 - **LIST-08** Notes appear above an app's accounts, indented like the rows and followed by a blank
   line. An absent app (`INST-06`) shows only its absence line, as `! <line>` without the short app
   name, since the line names the app. Otherwise an app with a setup problem shows only that problem,
@@ -955,8 +1046,13 @@ session until you answer it. So hotswap switches before the active account reach
   - `! not logged in`;
   - `! chat is signed out` (`DESK-03`);
   - `no saved accounts`;
+  - `! login expired: <names> · sign in again with hotswap <app> login`, naming the accounts whose saved
+    login in that app expired (`LIST-07`), in the list's order;
   - for `claude-code` within the settle time, `switched to <name> 12s ago · sessions catch up within
     30s`.
+
+  A note that would pass 100 columns goes on at its next ` · ` part, on a line of its own under the
+  note's first part.
 - **LIST-09** Colors appear only on a terminal, and only when `NO_COLOR` is unset. They come from the
   256-color palette, whose entries are fixed colors that a terminal theme can't remap: green 77,
   yellow 221, red 203, dim 245, faint 240, track 238.
@@ -977,17 +1073,26 @@ session until you answer it. So hotswap switches before the active account reach
 - **LIST-13** The resets line, under the email, shows an account's banked resets by kind, dimmed:
   `↻ 1 full · 3 Fable · next expires Dec 10`.
   - Each kind (`RESET-07`) shows its count and its name: `full`, `5-hour`, `weekly`, or `Fable`.
-  - A kind with no reset usable now is fainter still, with why in parentheses: `3 Fable (cooldown)`.
-    The reasons read `cooldown`, `blocked weekly`, `needs a limit`, and `not usable now` for any other.
-  - A kind with some usable shows the usable count, then the rest and why: `1 Fable (+1 blocked weekly)`.
+  - A kind with no reset usable now is fainter still, with when it becomes usable in parentheses:
+    `3 Fable (usable in a few minutes)`. The reasons (`RESET-06`) read:
+    - a cooldown: `usable in a few minutes`;
+    - blocked by the weekly window: `usable <time>`, the weekly window's reset time (`LIST-10`), or
+      `usable after the weekly reset` when that isn't known;
+    - held until a limit: `usable at a limit`;
+    - Codex's applicable count: `Codex: not applicable now`;
+    - any other: `not usable now`.
+  - A kind with some usable shows the usable count, then the rest and why:
+    `1 Fable (+1 usable Sat 2 PM)`.
   - Last comes the earliest end of any reset: `next expires <date>`, or `expires <date>` when the account
     holds one reset.
 
-  An account without resets, or whose resets are unknown, has no resets line.
+  An account whose resets are unknown but whose Codex credit count is known (`RESET-03`) shows the count
+  alone: `↻ 2 resets`. An account without resets, or whose resets are unknown otherwise, has no resets
+  line.
 - **LIST-14** The list has one view; there is no `-v`. What it leaves out stays in `list --json`
   (`API-32`): each full email, each login's expiry date, the plan, and Fable's share of the weekly limit.
   Each kind of banked reset, with what it clears and when it expires, is in `reset list` (`RESET-17`),
-  which also shows the plan. The windows a reset clears read `5h`, `weekly`, `Opus weekly`, and `Sonnet
+  which also shows the plan's short name (`USAGE-12`). The windows a reset clears read `5h`, `weekly`, `Opus weekly`, and `Sonnet
   weekly` there; the extra weekly usage (`seven_day_overage_included`) reads `Fable weekly` for a Fable
   reset and `weekly` otherwise.
 - **LIST-15** Every field of the snapshot is drawn by `list` or `reset list`, or named, with the reason,
@@ -995,14 +1100,14 @@ session until you answer it. So hotswap switches before the active account reach
   `reset list` shows it; a test checks both, so the views and the API can't drift apart.
 - **LIST-16** An account with a Fable reading (`USAGE-11`) shows a third bar, labelled `fable`, for
   Fable's own weekly allowance, under the weekly bar. It is drawn as `LIST-03` draws a window, with
-  `resets 7d after first use` when it has no reset time.
+  `starts on first use` when it has no reset time.
 - **LIST-17** A reading that stands in after a failed refresh (`USAGE-05`, `USAGE-06`) shows as plain
   bars, with no note, as a fresh one does. It stands in for at most 10 minutes after the service gave
   it; after that, the account's usage is unknown (`LIST-05`). The list applies no age of its own: the
   daemon's snapshot says whether a reading still stands in (`API-29`).
-- **LIST-18** Every line of the list that shows a reset time fits in 100 columns, with both Claude apps'
-  marks, a 30-character email, and Fable bars. A window that hasn't started (`resets 5h after first
-  use`) shows no time, and may be wider.
+- **LIST-18** Every line of the list that shows a window fits in 100 columns, with both Claude apps'
+  marks, a 30-character email, Fable bars, and a red `login expired` in the status column: one with a
+  reset time, and one that hasn't started (`starts on first use`).
 
 ## Settings (`SET`)
 
@@ -1206,14 +1311,14 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   - Fable's own weekly allowance (`USAGE-11`), or `null`: the percentage used, the reset time, whether
     it is full, and its share of the whole weekly limit, or `null`. It is apart from the windows and
     counts toward neither the status nor the peak;
-  - the plan the service reports (`USAGE-02`), or `null`: its id as the service gives it, and a readable
-    name, such as `Pro` for `pro`. An id hotswap doesn't know is named from its words
-    (`self_serve_business_prolite` reads `Self-serve Business Pro Lite`), so no client shows the
-    service's id to a person;
+  - the plan the service reports (`USAGE-02`), or `null`: its id as the service gives it, and its short
+    name (`USAGE-12`), or `null` when it has none, so no client shows the service's id to a person;
   - the banked resets of the reading, or `null` when they are unknown (`RESET-03`): how many the account
-    holds and how many can be used now; each kind (`RESET-07`) with its count, its usable count, and why
-    the others can't be used; the earliest end of any; and each reset with its id, kind, label, the
-    windows it clears, its count, its end, and whether it can be used now and why not (`RESET-06`).
+    holds and how many can be used now; each kind (`RESET-07`) with its count, its usable count, why
+    the others can't be used, and when a blocked one becomes usable, when that is known (`RESET-06`); the
+    earliest end of any; and each reset with its id, kind, label, the windows it clears, its count, its
+    end, and whether it can be used now and why not;
+  - when the resets are unknown but Codex gave their count, that count (`RESET-03`), or `null`.
 - **API-28** Every value is as of `as_of`. A window whose reset time has passed shows 0% and no reset
   time, as `list` does (`LIST-03`), and so does Fable's allowance. A reset that has ended, or hasn't
   started, isn't listed (`RESET-04`).
@@ -1246,8 +1351,11 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   daemon finds it (`RESET-14`). Its result, `reset_spent`, carries:
   - the app, the account's entry after the spend, the reset it spent (id and kind), the windows
     Anthropic says it cleared, and how many windows Codex says it reset;
-  - what the app's active account did (`RESET-15`): it is the account, it switched to the account (from
-    which, with the warnings of `SWITCH-05`), or it stayed and the reset is banked (on which);
+  - what the app's active account did (`RESET-15`): nothing, because auto-swap is off (on which); it is
+    the account; it switched (from which, to which, whether the account it left was out or near its
+    limit, and the warnings of `SWITCH-05`); it stayed, with room, and the account is ready when needed
+    (on which); it stayed on an out account, with no other account with room (on which); or the switch
+    failed (on which, to which, and why);
   - how many waits ended, and how many Codex threads continue.
 
   Each refusal has its own code (`API-39`); those that list the account's resets carry them in their
@@ -1474,7 +1582,10 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
      - approve the Codex hook: run `codex` in a terminal and trust it, or use `/hooks` there;
      - start a new Claude Code session, so it loads the hooks;
      - sign in to each account once (`SIGNIN`), naming `hotswap <app> login` for each app that isn't
-       absent.
+       absent;
+     - on Linux, when systemd doesn't keep this user's services running while the user is logged out
+       (lingering is off), have root run `loginctl enable-linger <user>`, so the background service
+       keeps switching then. A lingering state `loginctl` can't report adds no step.
 - **INST-02** A hook's command is `<install path> hook <app> <event>`, with the path quoted for the shell
   when it needs quoting. The events are `stop-failure` and `stop` for Claude Code, and `stop` for Codex.
   The install path never changes between builds, so the command stays the same.
@@ -1505,6 +1616,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
       CLI needs (`API-15`), and whether it is this build;
     - whether the background service is installed, and for this home: one installed for another home
       warns;
+    - on Linux, whether lingering is on: off warns, with the `loginctl enable-linger <user>` step of
+      `INST-01`;
     - the last log line;
     - whether debug logging or any debug override is on.
   - **One section per app.** An absent app's section is one warning: its absence line (`INST-06`).
@@ -1636,9 +1749,15 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     `Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex` inside the app.
 
   For both apps, hotswap goes only by the configured app path (`SET-06`). An app is running when a
-  process runs from inside its bundle. hotswap quits it with `osascript` by its path, and opens it with
-  `open -a <path>`. When the configured app doesn't exist, the app is not installed: it is never
-  running, and nothing is quit or opened.
+  process of this user runs from inside its bundle. hotswap quits it with `osascript` by its path, and
+  opens it with `open -a <path>`, or `open -g -j -a <path>` to open it hidden (`CODEX-03`). It counts an
+  app's windows on screen in the window server's list (`CGWindowListCopyWindowInfo` through
+  `osascript -l JavaScript`), which sends the app no Apple event and needs no permission; the menu bar
+  icon is on another layer and doesn't count. When the configured app doesn't exist, the app is not
+  installed: it is never running, and nothing is quit or opened.
+
+  Only the Codex app reopens hidden. Whether the desktop app, which also keeps running after its window
+  closes, needs the same is unconfirmed (see [Open questions](#open-questions)), so it reopens as usual.
   - **Linux:** the Codex command-line tool only; there is no Codex app and no default location.
   - **Windows:** the Codex command-line tool only, as on Linux: `codex.exe` from Codex's installer, or
     npm's `codex.cmd`, is found on `PATH` through `PATHEXT` (`INST-06`). hotswap neither quits nor
@@ -1845,3 +1964,6 @@ These get answered during the build. Each answer lands in this spec.
     as Codex's daemon does (`CODEX-05`), and how long.
 14. **Windows pipe checks for hosts:** Node.js can't check a named pipe's owner. `API-23` narrows what a
     pipe made by another user could do, but a native check for hosts would close it.
+15. **The desktop app after a switch:** whether a desktop app that was running without a window should
+    come back hidden, as the Codex app does (`CODEX-03`). Until someone confirms the app is used that way,
+    it reopens with its window (`PLAT-04`).
