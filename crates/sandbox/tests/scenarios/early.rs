@@ -4,7 +4,7 @@ use hotswap_core::model::{App, Service};
 use hotswap_engine::ports::StoreFile;
 use hotswap_protocol::request::Request;
 use hotswap_protocol::settings::EarlySwitch;
-use hotswap_sandbox::{Scenario, Verdict, by_name, stop, stop_failure};
+use hotswap_sandbox::{Scenario, Verdict, stop, stop_failure};
 
 use crate::mins;
 
@@ -13,18 +13,6 @@ const ANTHROPIC: Service = Service::Anthropic;
 
 fn active(s: &Scenario) -> Option<String> {
     s.world.active_handle(CODE)
-}
-
-async fn reserve(s: &mut Scenario, account: &str) {
-    let reply = s
-        .request(Request::AccountsSetReserve {
-            app: CODE.into(),
-            account: by_name(account),
-            on: true,
-            environment: None,
-        })
-        .await;
-    assert!(reply.is_ok(), "{reply:?}");
 }
 
 #[tokio::test]
@@ -105,10 +93,10 @@ async fn with_the_early_switch_off_no_check_runs() {
 }
 
 #[tokio::test]
-async fn it_never_moves_to_a_reserve_account_near_the_limit() {
+async fn it_stays_when_no_other_account_is_below_the_percentage() {
     let mut s = Scenario::two(CODE).await;
-    reserve(&mut s, "work").await;
     s.world.set_used(ANTHROPIC, "personal", 95.0, 0.0);
+    s.world.set_used(ANTHROPIC, "work", 92.0, 0.0);
 
     s.hook(stop("s1")).await;
 
@@ -117,22 +105,10 @@ async fn it_never_moves_to_a_reserve_account_near_the_limit() {
 }
 
 #[tokio::test]
-async fn it_never_moves_away_from_a_reserve_account_with_room() {
+async fn an_out_active_account_switches_as_at_a_limit_even_to_one_above_the_percentage() {
     let mut s = Scenario::two(CODE).await;
-    reserve(&mut s, "personal").await;
-    s.world.set_used(ANTHROPIC, "personal", 95.0, 0.0);
-    s.world.set_used(ANTHROPIC, "work", 10.0, 0.0);
-
-    s.hook(stop("s1")).await;
-
-    assert_eq!(active(&s).as_deref(), Some("personal"));
-}
-
-#[tokio::test]
-async fn an_out_active_account_switches_as_at_a_limit_even_to_a_reserve() {
-    let mut s = Scenario::two(CODE).await;
-    reserve(&mut s, "work").await;
     s.world.set_used(ANTHROPIC, "personal", 100.0, 0.0);
+    s.world.set_used(ANTHROPIC, "work", 95.0, 0.0);
 
     assert_eq!(s.hook(stop("s1")).await, Verdict::Done);
 

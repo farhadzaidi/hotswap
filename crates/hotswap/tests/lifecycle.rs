@@ -379,16 +379,12 @@ fn without_its_command_the_commands_on_an_apps_live_login_refuse_without_asking_
 }
 
 #[test]
-fn without_codex_its_saved_logins_can_still_be_renamed_reserved_and_removed() {
+fn without_codex_its_saved_logins_can_still_be_renamed_and_removed() {
     let machine = two_codex_accounts();
     machine.uninstall_codex();
 
     for (args, out) in [
         ("codex rename work job", "renamed work to job\n"),
-        (
-            "codex reserve job",
-            "codex: job is a reserve account: hotswap switches to it only when every other account is out\n",
-        ),
         ("codex remove job", "codex: removed job\n"),
     ] {
         let run = machine.run(args);

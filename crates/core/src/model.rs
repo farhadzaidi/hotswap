@@ -1,4 +1,4 @@
-//! Apps, services, accounts, and their names, and the IDs the apps give their sessions, threads, and jobs.
+//! Apps, services, accounts, and their names, and the IDs the apps give their sessions and threads.
 
 use std::borrow::Borrow;
 use std::fmt;
@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{paths, remote};
+use crate::paths;
 
 /// A program whose login hotswap manages. The order of the variants is the order hotswap shows them in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -61,7 +61,7 @@ impl App {
     /// only where its command is found.
     pub const fn command(self) -> Option<&'static str> {
         match self {
-            App::ClaudeCode => Some(remote::command::PROGRAM),
+            App::ClaudeCode => Some(paths::CLAUDE_PROGRAM),
             App::ClaudeDesktop => None,
             App::Codex => Some(paths::CODEX_PROGRAM),
         }
@@ -316,11 +316,6 @@ app_id!(
 app_id!(
     /// A Codex thread, as its rollout file and `codex` name it.
     ThreadId
-);
-
-app_id!(
-    /// A Claude Code background job, as `claude --bg` prints it and its job folder is named.
-    JobId
 );
 
 /// A Codex session and its thread share one ID.

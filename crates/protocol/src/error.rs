@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::accounts::{App, ResetKind, Resets, SetupProblem, SignedOutReason, UnusableReason};
-use crate::remote::AccountChoice;
 use crate::time::Time;
 
 /// A request the daemon didn't carry out.
@@ -72,54 +71,11 @@ pub enum ErrorCode {
     ResetRefused,
     /// The request to spend failed; the reset may have been spent.
     ResetFailed,
-    /// Remote isn't set up, or its config isn't signed in yet.
-    RemoteNotSetUp,
-    /// No running session has that name.
-    NoSuchSession,
-    /// The name matches several running sessions.
-    AmbiguousSession,
-    /// The session is the orchestrator, which hotswap keeps running.
-    OrchestratorSession,
-    /// The request comes from inside the orchestrator, which it would stop.
-    InsideOrchestrator,
-    /// The folder can't hold the orchestrator or a new remote session.
-    FolderRefused,
-    /// The remote config has a `projects` folder of its own.
-    RemoteProjectsFolder,
-    /// Setup needs a saved account to sign the remote config in to.
-    RemoteAccountNeeded,
-    /// The account isn't a reserve account, and the request didn't confirm it.
-    RemoteAccountNotReserve,
-    /// The remote config is signed in to another account.
-    RemoteOtherAccount,
-    /// The sign-in ended on another account, which hotswap signed out.
-    WrongRemoteAccount,
-    /// The sign-in ended without a login.
-    RemoteSignInIncomplete,
-    /// A process of remote didn't stop, so nothing else was removed.
-    RemoteDidNotStop,
     /// The daemon stopped before it answered.
     ShuttingDown,
     /// Something failed inside hotswap; its log says what.
     Internal,
     /// A code from a newer daemon that this build doesn't know.
-    #[serde(other)]
-    #[schemars(skip)]
-    Other,
-}
-
-/// Why a folder can't hold the orchestrator or a new remote session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum FolderProblem {
-    /// Claude Code never saves folder trust in the home folder.
-    Home,
-    /// Claude Code doesn't trust the folder or one above it.
-    Untrusted,
-    /// The request named no folder, and none was kept.
-    NotGiven,
-    /// There is no folder at that path.
-    NotAFolder,
     #[serde(other)]
     #[schemars(skip)]
     Other,
@@ -172,36 +128,6 @@ pub enum ErrorDetails {
         /// What the service answered, such as `cooldown` or `nothing_to_reset`.
         answer: String,
         reason: Option<String>,
-    },
-    NoSuchSession {
-        /// The running sessions, each as `<name> (<short id>)`, or its short ID alone without a name.
-        running: Vec<String>,
-    },
-    AmbiguousSession {
-        /// The sessions the name matches, as above.
-        matches: Vec<String>,
-    },
-    FolderRefused {
-        folder: String,
-        why: FolderProblem,
-    },
-    RemoteAccountNeeded {
-        /// The name the request gave, which no saved account has; `null` when it gave none.
-        given: Option<String>,
-        /// The saved `claude-code` accounts to choose from.
-        accounts: Vec<AccountChoice>,
-    },
-    RemoteAccountNotReserve {
-        account: AccountChoice,
-    },
-    // Boxed, so every error stays small.
-    RemoteOtherAccount {
-        signed_in: Box<AccountChoice>,
-        asked: Box<AccountChoice>,
-    },
-    WrongRemoteAccount {
-        expected: Box<AccountChoice>,
-        got: Box<AccountChoice>,
     },
     /// Details from a newer daemon that this build doesn't know.
     #[serde(other)]

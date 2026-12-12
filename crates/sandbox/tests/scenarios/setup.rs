@@ -1,13 +1,13 @@
 //! Each app's setup, judged by the daemon from what the app's files say and from the names of the
 //! variables set where the client runs the app.
 
-use hotswap_core::model::{App, Service};
+use hotswap_core::model::App;
 use hotswap_core::setup::Setup;
 use hotswap_protocol::accounts::{self as api, ActiveAccount, SetupProblem, SetupProblemCode};
 use hotswap_protocol::error::{ErrorCode, ErrorDetails};
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::{Environment, Request};
-use hotswap_sandbox::{Scenario, by_name, environment, key};
+use hotswap_sandbox::{Scenario, by_name, environment};
 
 use crate::refusal;
 
@@ -31,12 +31,6 @@ fn changing_requests(app: App) -> Vec<Request> {
             environment: None,
         },
         Request::AccountsNext { app, environment: None },
-        Request::AccountsSetReserve {
-            app,
-            account: by_name("work"),
-            on: true,
-            environment: None,
-        },
         Request::AccountsRename {
             app,
             account: by_name("work"),
@@ -109,11 +103,6 @@ async fn every_request_that_changes_an_app_is_refused_while_its_files_have_a_pro
 
     assert_eq!(s.engine().state(), &state);
     assert_eq!(s.world.actions(), actions);
-    assert!(
-        !s.engine()
-            .settings()
-            .is_reserve(App::Codex, &key(Service::OpenAi, "work"))
-    );
     assert_eq!(s.world.sign_in_homes().len(), 0);
 }
 
@@ -130,12 +119,8 @@ async fn an_absent_apps_records_still_change_but_its_live_login_is_refused() {
     );
     let absent = "claude-desktop: not installed at /Applications/Claude.app";
 
-    let records = |request: &Request| {
-        matches!(
-            request,
-            Request::AccountsSetReserve { .. } | Request::AccountsRename { .. } | Request::AccountsRemove { .. }
-        )
-    };
+    let records =
+        |request: &Request| matches!(request, Request::AccountsRename { .. } | Request::AccountsRemove { .. });
     for request in changing_requests(DESKTOP)
         .into_iter()
         .filter(|request| !records(request))
@@ -145,12 +130,6 @@ async fn an_absent_apps_records_still_change_but_its_live_login_is_refused() {
 
     let app = DESKTOP.into();
     for request in [
-        Request::AccountsSetReserve {
-            app,
-            account: by_name("work"),
-            on: true,
-            environment: None,
-        },
         Request::AccountsRename {
             app,
             account: by_name("work"),

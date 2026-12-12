@@ -5,12 +5,10 @@ use std::fmt::Display;
 
 use hotswap_core::model::App;
 use hotswap_core::output::messages;
-use hotswap_core::refusal::{Refusal, RemoteRefusal};
-use hotswap_core::remote::setup::{FolderProblem, RemoteAccount};
+use hotswap_core::refusal::Refusal;
 use hotswap_core::settings::SettingsError;
 use hotswap_core::usage::resets::Which;
-use hotswap_protocol::error::{self as api_error, ApiError, ErrorCode, ErrorDetails};
-use hotswap_protocol::remote::AccountChoice;
+use hotswap_protocol::error::{ApiError, ErrorCode, ErrorDetails};
 
 use super::snapshot::{api_resets, setup_problem_value};
 use crate::engine::{Engine, EngineError};
@@ -161,75 +159,6 @@ fn code(refusal: &Refusal) -> (ErrorCode, Option<ErrorDetails>) {
             }),
         ),
         Refusal::ResetFailed { .. } => (ErrorCode::ResetFailed, None),
-        Refusal::Remote(refusal) => remote_code(refusal),
-    }
-}
-
-fn remote_code(refusal: &RemoteRefusal) -> (ErrorCode, Option<ErrorDetails>) {
-    let unsaved = |account: &RemoteAccount| AccountChoice {
-        name: None,
-        email: Some(account.email.clone()),
-        reserve: false,
-    };
-    match refusal {
-        RemoteRefusal::NotSetUp { .. } => (ErrorCode::RemoteNotSetUp, None),
-        RemoteRefusal::NoSuchSession { running, .. } => (
-            ErrorCode::NoSuchSession,
-            Some(ErrorDetails::NoSuchSession {
-                running: running.clone(),
-            }),
-        ),
-        RemoteRefusal::AmbiguousSession { matches, .. } => (
-            ErrorCode::AmbiguousSession,
-            Some(ErrorDetails::AmbiguousSession {
-                matches: matches.clone(),
-            }),
-        ),
-        RemoteRefusal::OrchestratorSession { .. } => (ErrorCode::OrchestratorSession, None),
-        RemoteRefusal::InsideOrchestrator => (ErrorCode::InsideOrchestrator, None),
-        RemoteRefusal::FolderRefused { folder, why } => (
-            ErrorCode::FolderRefused,
-            Some(ErrorDetails::FolderRefused {
-                folder: folder.display().to_string(),
-                why: match why {
-                    FolderProblem::Home => api_error::FolderProblem::Home,
-                    FolderProblem::Untrusted => api_error::FolderProblem::Untrusted,
-                    FolderProblem::NotGiven => api_error::FolderProblem::NotGiven,
-                    FolderProblem::NotAFolder => api_error::FolderProblem::NotAFolder,
-                },
-            }),
-        ),
-        RemoteRefusal::ProjectsFolder { .. } => (ErrorCode::RemoteProjectsFolder, None),
-        RemoteRefusal::PermissionMode { .. } => (ErrorCode::InvalidSetting, None),
-        RemoteRefusal::AccountNeeded { given, accounts } => (
-            ErrorCode::RemoteAccountNeeded,
-            Some(ErrorDetails::RemoteAccountNeeded {
-                given: given.clone(),
-                accounts: accounts.iter().map(super::remote::choice).collect(),
-            }),
-        ),
-        RemoteRefusal::NotReserve { account } => (
-            ErrorCode::RemoteAccountNotReserve,
-            Some(ErrorDetails::RemoteAccountNotReserve {
-                account: super::remote::choice(account),
-            }),
-        ),
-        RemoteRefusal::OtherAccount { signed_in, asked } => (
-            ErrorCode::RemoteOtherAccount,
-            Some(ErrorDetails::RemoteOtherAccount {
-                signed_in: Box::new(unsaved(signed_in)),
-                asked: Box::new(super::remote::choice(asked)),
-            }),
-        ),
-        RemoteRefusal::WrongAccount { expected, got } => (
-            ErrorCode::WrongRemoteAccount,
-            Some(ErrorDetails::WrongRemoteAccount {
-                expected: Box::new(super::remote::choice(expected)),
-                got: Box::new(unsaved(got)),
-            }),
-        ),
-        RemoteRefusal::SignInIncomplete => (ErrorCode::RemoteSignInIncomplete, None),
-        RemoteRefusal::DidNotStop { .. } => (ErrorCode::RemoteDidNotStop, None),
     }
 }
 

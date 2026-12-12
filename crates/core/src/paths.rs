@@ -1,5 +1,5 @@
-//! The names of the files, folders, and environment variables that more than one crate uses: hotswap's
-//! own, and the apps' that hotswap reads and writes.
+//! The names of the files, folders, environment variables, and programs that more than one crate uses:
+//! hotswap's own, and the apps' that hotswap reads, writes, and runs.
 
 /// The variable that moves both of hotswap's folders to one folder.
 pub const HOTSWAP_HOME_VAR: &str = "HOTSWAP_HOME";
@@ -17,6 +17,8 @@ pub const CODEX_PROGRAM: &str = "codex";
 /// Codex's login, in its folder.
 pub const CODEX_AUTH_FILE: &str = "auth.json";
 
+/// Claude Code's command, which `PATH` finds it by.
+pub const CLAUDE_PROGRAM: &str = "claude";
 /// Claude Code's folder in the home folder.
 pub const CLAUDE_FOLDER: &str = ".claude";
 /// Claude Code's account and preferences file: beside its folder in the home folder, and inside a config

@@ -1,14 +1,13 @@
 //! What `settings.json` holds, its defaults, and its rules.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::model::{AccountKey, App};
-use crate::remote::setup::RemoteSettings;
+use crate::model::App;
 
 /// How long after a switch every running Claude Code session uses the new login. Sessions re-read the
 /// login at most every 30 seconds.
@@ -32,14 +31,8 @@ pub struct Settings {
     /// Apps whose auto-swap differs from the default.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) app_auto_swap: BTreeMap<App, bool>,
-    /// Reserve accounts per app, by account key so a rename keeps them.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    reserves: BTreeMap<App, BTreeSet<AccountKey>>,
     pub paths: Paths,
     pub debug: DebugSettings,
-    /// The orchestrator's folder, mode, and title, once remote is set up.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub remote: Option<RemoteSettings>,
 }
 
 impl Default for Settings {
@@ -47,10 +40,8 @@ impl Default for Settings {
         Self {
             auto_swap: true,
             app_auto_swap: BTreeMap::new(),
-            reserves: BTreeMap::new(),
             paths: Paths::default(),
             debug: DebugSettings::default(),
-            remote: None,
         }
     }
 }
@@ -240,21 +231,6 @@ impl Settings {
         Ok(())
     }
 
-    pub fn is_reserve(&self, app: App, account: &AccountKey) -> bool {
-        self.reserves.get(&app).is_some_and(|keys| keys.contains(account))
-    }
-
-    pub fn set_reserve(&mut self, app: App, account: &AccountKey, reserve: bool) {
-        if reserve {
-            self.reserves.entry(app).or_default().insert(account.clone());
-        } else if let Some(keys) = self.reserves.get_mut(&app) {
-            keys.remove(account);
-            if keys.is_empty() {
-                self.reserves.remove(&app);
-            }
-        }
-    }
-
     /// The early-switch percentage, or `None` when the early switch is off.
     pub fn early_switch(&self) -> Option<u8> {
         match self.debug.early_switch {
@@ -286,10 +262,6 @@ fn is_http_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn key(name: &str) -> AccountKey {
-        AccountKey::new(name, "org")
-    }
 
     fn parse(json: &str) -> Settings {
         serde_json::from_str(json).unwrap()
@@ -338,17 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn reserve_marks_belong_to_one_app_and_account() {
-        let mut settings = Settings::default();
-        settings.set_reserve(App::ClaudeCode, &key("a"), true);
-        assert!(settings.is_reserve(App::ClaudeCode, &key("a")));
-        assert!(!settings.is_reserve(App::ClaudeDesktop, &key("a")));
-        settings.set_reserve(App::ClaudeCode, &key("a"), false);
-        assert!(!settings.is_reserve(App::ClaudeCode, &key("a")));
-        assert!(settings.reserves.is_empty());
-    }
-
-    #[test]
     fn the_early_switch_can_move_or_turn_off() {
         let settings = parse(r#"{"debug":{"early_switch":75}}"#);
         assert_eq!(settings.early_switch(), Some(75));
@@ -392,7 +353,6 @@ mod tests {
     #[test]
     fn settings_survive_a_save_and_load() {
         let mut settings = Settings::default();
-        settings.set_reserve(App::Codex, &key("a"), true);
         settings.set_auto_swap(App::ClaudeCode, Some(false)).unwrap();
         settings.debug.early_switch = Some(EarlySwitch::Off);
         settings.paths.codex = Some(PathBuf::from("/opt/codex"));

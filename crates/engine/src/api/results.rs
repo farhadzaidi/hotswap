@@ -20,10 +20,6 @@ impl<P: Ports> Engine<P> {
     pub(super) fn outcome(&self, answer: Answer) -> Result<Outcome, EngineError> {
         Ok(match answer {
             Answer::Used(used) => self.used(used)?,
-            Answer::ReserveSet { app, key } => Outcome::ReserveSet {
-                app: app.into(),
-                account: self.entry(app, &key)?,
-            },
             Answer::Renamed { app, key, old } => Outcome::Renamed {
                 app: app.into(),
                 old_name: old.to_string(),
@@ -90,7 +86,6 @@ impl<P: Ports> Engine<P> {
             Answer::Done(reason) => Outcome::Done {
                 reason: done_reason(reason),
             },
-            Answer::Remote(answer) => self.remote_outcome(*answer),
         })
     }
 
@@ -251,7 +246,6 @@ fn done_reason(reason: DoneReason) -> api_session::DoneReason {
         DoneReason::AccountUnknown => api_session::DoneReason::AccountUnknown,
         DoneReason::SetupProblem => api_session::DoneReason::SetupProblem,
         DoneReason::HandedOff => api_session::DoneReason::HandedOff,
-        DoneReason::RemoteLimit => api_session::DoneReason::RemoteLimit,
     }
 }
 

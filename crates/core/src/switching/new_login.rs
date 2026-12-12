@@ -78,9 +78,8 @@ pub struct OutLogin<'a> {
 }
 
 /// What follows a new active login, `active`, among the app's saved logins: `None` when it has room or its
-/// usage is unknown. An out account gives way to the account the usual choice makes, which takes reserves
-/// into account. Only usage counts: the sign-in that just made the login is the newest word on whether it
-/// works.
+/// usage is unknown. An out account gives way to the account the usual choice makes. Only usage counts:
+/// the sign-in that just made the login is the newest word on whether it works.
 pub fn decide<'a>(
     logins: &'a [Candidate],
     active: &AccountKey,
@@ -108,7 +107,7 @@ pub fn decide<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{in_minutes, key, login, now, reserve, signed_out, unknown, usage};
+    use crate::testing::{in_minutes, key, login, now, signed_out, unknown, usage};
 
     fn switches_to(logins: &[Candidate], active: &str) -> Option<String> {
         match decide(logins, &key(active), true, now())?.then {
@@ -130,22 +129,6 @@ mod tests {
         assert_eq!(switches_to(&logins, "new").as_deref(), Some("b"));
         let out = decide(&logins, &key("new"), true, now()).unwrap();
         assert_eq!(out.back_at, Some(in_minutes(60)));
-    }
-
-    #[test]
-    fn a_reserve_account_is_chosen_only_when_every_other_account_is_out() {
-        let logins = [
-            reserve(login("r", 0.0, 0.0)),
-            login("new", 100.0, 0.0),
-            login("b", 90.0, 0.0),
-        ];
-        assert_eq!(switches_to(&logins, "new").as_deref(), Some("b"));
-        let logins = [
-            reserve(login("r", 0.0, 0.0)),
-            login("new", 100.0, 0.0),
-            login("b", 100.0, 0.0),
-        ];
-        assert_eq!(switches_to(&logins, "new").as_deref(), Some("r"));
     }
 
     #[test]

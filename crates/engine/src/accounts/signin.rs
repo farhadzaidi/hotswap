@@ -10,11 +10,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hotswap_core::login::{SIGN_IN_LIFETIME, SaveReason};
+use hotswap_core::login::{CLAUDE_SIGN_IN_ARGS, SIGN_IN_LIFETIME, SaveReason};
 use hotswap_core::model::{AccountKey, App};
-use hotswap_core::paths::CODEX_HOME_VAR;
+use hotswap_core::paths::{CLAUDE_PROGRAM, CODEX_HOME_VAR};
 use hotswap_core::refusal::Refusal;
-use hotswap_core::remote::command::{PROGRAM, SIGN_IN_ARGS};
 use hotswap_core::switching::Restore;
 use hotswap_core::switching::new_login::Arrival;
 use hotswap_core::time::shift;
@@ -106,8 +105,8 @@ impl<P: Ports> Engine<P> {
             App::ClaudeCode => {
                 self.save_active(app, SaveReason::Outgoing).await?;
                 let step = SignInStep::Run {
-                    program: PathBuf::from(PROGRAM),
-                    args: SIGN_IN_ARGS.map(String::from).to_vec(),
+                    program: PathBuf::from(CLAUDE_PROGRAM),
+                    args: CLAUDE_SIGN_IN_ARGS.map(String::from).to_vec(),
                     add_env: BTreeMap::new(),
                 };
                 (step, None, Vec::new())

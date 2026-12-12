@@ -17,14 +17,7 @@ No test, sandbox, or VM run touches the real machine:
 - **Apps and terminals:** app paths point at stand-ins whose names are no real app's, and fake sessions
   run without a terminal.
 - **Service manager:** tests pass `install --no-service`, and the sandbox refuses `uninstall` and any
-  `install` without it. launchd and systemd know one service per user, not per home. Remote has no
-  service of its own.
-- **Remote:** the `claude` stand-in plays the remote config's sign-in, background sessions with their
-  job records and background process, `claude stop`, `rm`, `agents`, and `attach`, inside the sandbox
-  only, with its files under the sandbox's folders (`TEST-12`). Scenario tests fake the remote config,
-  Claude Code's files, its background process, and `claude` instead.
-- **Shell hook:** a test runs the hook `hotswap init` prints in a real zsh and bash, in a pseudo-terminal
-  from `script`, with a recorder in place of `hotswap` (`TEST-13`).
+  `install` without it. launchd and systemd know one service per user, not per home.
 - **Cleanup:** a test stops what it started and removes its folders, however it ends.
 
 ## Layers
@@ -36,7 +29,7 @@ No test, sandbox, or VM run touches the real machine:
 | Engine and adapter unit tests | `crates/engine`, `crates/adapters` | State saving and migration, the API boundary's error codes and snapshot values, the vault, the apps' files, the service files and commands, and the HTTP adapters against local `tiny_http` servers. |
 | Scenario tests | `crates/sandbox/tests/scenarios/` | The real engine with a fake of every port and a fake clock, driven through the API's requests as any client sends them. One scenario per rule; a six-hour wait runs instantly. `stopping.rs` runs the loop itself and stops it from outside while a login read never returns (`World::stall_login_reads`). |
 | Binary end-to-end tests | `crates/hotswap/tests/` | The real `hotswap` binary and daemon in a throwaway machine (`tests/support`): commands, hooks, install and uninstall, the desktop app, and the API on the daemon's socket (the handshake, unknown and malformed requests, `list --json`, `api endpoint`, a host's turn end with its progress and verdict). `stopping.rs` starts the daemon as an application would (below). On Windows, `windows.rs` covers the daemon on a named pipe of its own, `api endpoint`, commands and the hook client reaching it, a switch, `install`'s hooks, and a stop by `daemon.shutdown` with a subscriber and a hold. The tests in `tests/shared` are written once and run on both, on the endpoint `api endpoint` names: a host's hold, whose connection stays open with nothing more on it until the daemon stops, and the log noting when each hold ends. |
-| Live sandbox | `crates/sandbox/src/live` | The real binary and daemon in a throwaway home, with fake servers and stand-ins for `claude`, `codex`, and the apps. `crates/sandbox/tests/live/remote.rs` runs `hotswap remote` end to end in one. |
+| Live sandbox | `crates/sandbox/src/live` | The real binary and daemon in a throwaway home, with fake servers and stand-ins for `claude`, `codex`, and the apps. |
 | Scenario scripts | `crates/sandbox/scenarios/` | Short scripts the sandbox runs end to end. `crates/sandbox/tests/live/scenario_files.rs` runs every one, so none rots. |
 | Node client | `crates/sandbox/tests/live/node_client.rs` | The example host client, `docs/examples/node/hotswap.mjs`, run by Node in a live sandbox: it lists accounts, follows a switch as events, holds a session, gets a session's verdict, and reports a refusal's code. It passes with a note when `node` isn't on `PATH`. |
 | Linux container | `tools/linux/` | Every test above on Debian, with no D-Bus session, so the vault key uses the folder store. |
@@ -142,6 +135,5 @@ same shape, with the `task_started` entry from Codex's event protocol.
 
 Not covered yet: the Codex `Stop` hook's input, and that Codex runs no hook for a turn that fails at a
 limit, because Codex runs a hook only after it is approved with a hash of its command;
-`codex queue --resume` against a running Codex daemon (the check confirms only the flags); how often
-running Claude Code sessions re-read the login; and the Remote Control dialogs, since the fake servers
-don't serve Remote Control.
+`codex queue --resume` against a running Codex daemon (the check confirms only the flags); and how often
+running Claude Code sessions re-read the login.

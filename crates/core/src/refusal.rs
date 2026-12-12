@@ -1,12 +1,9 @@
 //! What hotswap refuses to do for a request, and the facts behind each refusal. `output::messages`
 //! writes their words.
 
-use std::path::PathBuf;
-
 use jiff::Timestamp;
 
 use crate::model::{AccountKey, AccountName, App, SignedOutReason};
-use crate::remote::setup::{FolderProblem, RemoteAccount, SavedAccount};
 use crate::service::SpendFailure;
 use crate::settings::SettingsError;
 use crate::setup::SetupProblem;
@@ -122,54 +119,4 @@ pub enum Refusal {
         name: AccountName,
         failure: SpendFailure,
     },
-    /// A remote request hotswap won't carry out.
-    Remote(RemoteRefusal),
-}
-
-/// A remote request hotswap won't carry out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteRefusal {
-    /// Remote isn't set up, or, with `needs_sign_in`, it is but its config isn't signed in.
-    NotSetUp { needs_sign_in: bool },
-    /// No running session has that name; `running` are the lines of those that do.
-    NoSuchSession { name: String, running: Vec<String> },
-    /// The name matches several sessions; `matches` are their lines.
-    AmbiguousSession { name: String, matches: Vec<String> },
-    /// The session is the orchestrator, which hotswap keeps running.
-    OrchestratorSession { session: String },
-    /// The request comes from inside the orchestrator, which it would stop.
-    InsideOrchestrator,
-    /// The folder can't hold the orchestrator or a new remote session.
-    FolderRefused { folder: PathBuf, why: FolderProblem },
-    /// The remote config has a `projects` folder of its own, so it wouldn't share your conversations.
-    ProjectsFolder { path: PathBuf },
-    /// The permission mode isn't one Claude Code knows.
-    PermissionMode { given: String },
-    /// Setup needs a saved account to sign the remote config in to: none was named, or `given` isn't one.
-    AccountNeeded {
-        given: Option<String>,
-        accounts: Vec<SavedAccount>,
-    },
-    /// The account isn't a reserve account, and the request didn't confirm it.
-    NotReserve { account: Box<SavedAccount> },
-    /// The remote config is signed in to another account than the one asked for.
-    OtherAccount {
-        signed_in: Box<RemoteAccount>,
-        asked: Box<SavedAccount>,
-    },
-    /// The sign-in ended on another account, which hotswap signed out again.
-    WrongAccount {
-        expected: Box<SavedAccount>,
-        got: Box<RemoteAccount>,
-    },
-    /// The sign-in ended without a login.
-    SignInIncomplete,
-    /// A process of remote didn't stop, so `remote remove` removed nothing else.
-    DidNotStop { what: String },
-}
-
-impl From<RemoteRefusal> for Refusal {
-    fn from(refusal: RemoteRefusal) -> Self {
-        Refusal::Remote(refusal)
-    }
 }

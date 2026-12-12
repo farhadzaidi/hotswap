@@ -6,7 +6,6 @@ pub mod doctor;
 pub mod install;
 pub mod list;
 pub mod messages;
-pub mod remote;
 pub mod reset;
 pub mod results;
 pub mod style;
@@ -21,11 +20,6 @@ use crate::setup::SetupProblem;
 pub struct Printout {
     pub lines: Vec<String>,
     pub failed: bool,
-}
-
-/// How every view marks a reserve account: ` · reserve` after a status word, or `reserve` alone.
-pub(crate) fn reserve_mark(after_word: bool) -> &'static str {
-    if after_word { " · reserve" } else { "reserve" }
 }
 
 /// The app's name in messages, for an app the API names.

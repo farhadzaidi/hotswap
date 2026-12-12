@@ -16,9 +16,7 @@ use thiserror::Error;
 
 use crate::cli::InstallOptions;
 use crate::client::{Client, ClientError};
-use crate::local::{
-    self, InstallPathError, codex_hook_approved, commands_not_found, hook_files, on_path, program, remote_hook_file,
-};
+use crate::local::{self, InstallPathError, codex_hook_approved, commands_not_found, hook_files, on_path, program};
 
 #[derive(Debug, Error)]
 pub enum InstallError {
@@ -129,12 +127,9 @@ pub fn uninstall(
     purge: bool,
 ) -> Result<Vec<String>, InstallError> {
     let mut changed = Vec::new();
-    let remote_settings = remote_hook_file(env);
-    let files = hook_files(env).map(|file| file.path);
-    for path in files.iter().chain([&remote_settings]) {
-        // The remote config exists only once remote was set up.
-        if (path != &remote_settings || path.exists()) && edit_hooks(path, hook_files::remove)? {
-            changed.push(env.tilde(path));
+    for path in hook_files(env).map(|file| file.path) {
+        if edit_hooks(&path, hook_files::remove)? {
+            changed.push(env.tilde(&path));
         }
     }
     let service_removed = remove_service(service)?;

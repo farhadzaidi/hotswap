@@ -8,8 +8,7 @@ use jiff::tz::TimeZone;
 
 use crate::model::{AccountName, App, SignedOutReason};
 use crate::output::Absence;
-use crate::refusal::{Refusal, RemoteRefusal};
-use crate::remote::setup::FolderProblem;
+use crate::refusal::Refusal;
 use crate::service::SpendFailure;
 use crate::session::hook::HeadlessStop;
 use crate::settings::{DebugSettings, EarlySwitch};
@@ -160,55 +159,6 @@ pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
             format!("No reset spent on {name}: {}{reason}", spend_answer(answer))
         }
         Refusal::ResetFailed { name, failure } => spend_failed(name, *failure),
-        Refusal::Remote(refusal) => remote_refusal(refusal),
-    }
-}
-
-/// A remote refusal as a headline: the remote commands print rows and what to do next under it
-/// (`output::remote`).
-fn remote_refusal(refusal: &RemoteRefusal) -> String {
-    match refusal {
-        RemoteRefusal::NotSetUp { needs_sign_in: false } => String::from("Remote isn't set up"),
-        RemoteRefusal::NotSetUp { needs_sign_in: true } => {
-            String::from("Remote isn't set up: the remote config isn't signed in")
-        }
-        RemoteRefusal::NoSuchSession { name, .. } => format!("No running Claude Code session is named {name}"),
-        RemoteRefusal::AmbiguousSession { name, .. } => format!("{name} names several sessions"),
-        RemoteRefusal::OrchestratorSession { session } => {
-            format!("{session} is the orchestrator, which hotswap keeps running")
-        }
-        RemoteRefusal::InsideOrchestrator => {
-            String::from("hotswap remote remove can't run inside the orchestrator, which it would stop")
-        }
-        RemoteRefusal::FolderRefused { folder, why } => match why {
-            FolderProblem::Home => String::from(
-                "The orchestrator can't work in your home folder, where Claude Code never saves folder trust",
-            ),
-            FolderProblem::Untrusted => format!("Claude Code doesn't trust {} yet", folder.display()),
-            FolderProblem::NotGiven => String::from("The orchestrator has no folder yet"),
-            FolderProblem::NotAFolder => format!("{} isn't a folder", folder.display()),
-        },
-        RemoteRefusal::ProjectsFolder { path } => format!(
-            "{} is a folder of its own, so the remote config can't share your conversations",
-            path.display()
-        ),
-        RemoteRefusal::PermissionMode { given } => format!("{given} isn't a permission mode"),
-        RemoteRefusal::AccountNeeded { accounts, .. } if accounts.is_empty() => {
-            String::from("No saved claude-code accounts yet")
-        }
-        RemoteRefusal::AccountNeeded { given: None, .. } => {
-            String::from("Remote isn't set up yet. Pick the account it should use:")
-        }
-        RemoteRefusal::AccountNeeded { given: Some(name), .. } => {
-            format!("No saved claude-code account is named {name}. Pick one of these:")
-        }
-        RemoteRefusal::NotReserve { account } => format!("{} isn't a reserve account", account.name),
-        RemoteRefusal::OtherAccount { .. } => String::from("Remote is signed in to another account"),
-        RemoteRefusal::WrongAccount { .. } => {
-            String::from("Signed in as the wrong account, so hotswap signed it out and started nothing")
-        }
-        RemoteRefusal::SignInIncomplete => String::from("The sign-in didn't complete, so remote isn't set up"),
-        RemoteRefusal::DidNotStop { what } => format!("{what} didn't stop, so nothing else was removed"),
     }
 }
 
@@ -505,26 +455,6 @@ mod tests {
         assert_eq!(
             said(back, OutFollowUp::SwitchFailed { message: "it broke" }),
             "claude-code: syed3 is out until 1:40 PM, and hotswap couldn't switch to another account: it broke"
-        );
-    }
-
-    #[test]
-    fn remote_refusals_are_headlines_that_leave_what_to_do_next_to_the_command() {
-        let headline = |refusal: RemoteRefusal| refused(&Refusal::Remote(refusal));
-        assert_eq!(
-            headline(RemoteRefusal::NotSetUp { needs_sign_in: true }),
-            "Remote isn't set up: the remote config isn't signed in"
-        );
-        assert_eq!(
-            headline(RemoteRefusal::PermissionMode { given: "yolo".into() }),
-            "yolo isn't a permission mode"
-        );
-        assert_eq!(
-            headline(RemoteRefusal::AccountNeeded {
-                given: Some("x".into()),
-                accounts: vec![]
-            }),
-            "No saved claude-code accounts yet"
         );
     }
 

@@ -13,14 +13,11 @@ pub mod services;
 mod world;
 
 pub use fakes::{
-    FakeAnthropic, FakeAppControl, FakeAttachMarkers, FakeClaudeCli, FakeClaudeSessions, FakeClock, FakeLoginSlot,
-    FakeOpenAi, FakePorts, FakeProcesses, FakeRemoteConfig, FakeSignInHomes, FakeStore, FakeTranscripts, FakeVault,
-    FakeWatcher, REMOTE_CONFIG,
+    FakeAnthropic, FakeAppControl, FakeClock, FakeLoginSlot, FakeOpenAi, FakePorts, FakeProcesses, FakeSignInHomes,
+    FakeStore, FakeTranscripts, FakeVault, FakeWatcher,
 };
 pub use scenario::{
     Hold, PendingHook, PendingRequest, Reply, Reported, Scenario, Subscription, Verdict, by_name, codex_stop, entry,
     environment, headless, name, stop, stop_failure, use_request,
 };
-pub use world::{
-    Action, CODEX_PROGRAM, FakeJob, REFRESH_LIFETIME, RemoteWorld, Resumed, UsageAnswer, World, codex_limit_line, key,
-};
+pub use world::{Action, CODEX_PROGRAM, REFRESH_LIFETIME, UsageAnswer, World, codex_limit_line, key};

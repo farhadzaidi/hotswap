@@ -1,7 +1,6 @@
 //! The stand-ins in a sandbox's `bin` folder, which are links to the sandbox binary:
 //!
-//! - `claude` signs in with `claude auth login`, stands in for a headless session with `-p`, plays what
-//!   remote needs (see [`super::remote`]);
+//! - `claude` signs in with `claude auth login`, and stands in for a headless session with `-p`;
 //! - `codex` signs in with `codex login`, plays Codex's background daemon, which only needs to run, and
 //!   records every other command it is asked to run;
 //! - `hotswap` runs the real hotswap, but never `uninstall` or an `install` that sets up the background
@@ -15,10 +14,8 @@ use std::process::ExitCode;
 
 use hotswap_core::model::Service;
 use hotswap_core::paths::{CODEX_HOME_VAR, HOTSWAP_HOME_VAR};
-use hotswap_core::remote::command::CONFIG_VARIABLE;
 
 use super::commands::find_account;
-use super::remote;
 use super::root::{HOME_VAR, ROOT_VAR, Root};
 use super::{SandboxError, io_error};
 use crate::logins::AppHomes;
@@ -63,12 +60,6 @@ pub fn run_as(program: &Path, args: &[String]) -> Option<ExitCode> {
 fn claude(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
     match args {
         ["--version"] => println!("2.1.0 (Claude Code)"),
-        // Another config folder keeps a login of its own, as the remote config does.
-        ["auth", "login", ..] if std::env::var_os(CONFIG_VARIABLE).is_some() => {
-            let (name, email) = signing_in_as(root, Service::Anthropic)?;
-            remote::signs_in(root, &name, &email)?;
-            println!("Signed in as {email}");
-        }
         ["auth", "login", ..] => {
             let (name, email) = signing_in_as(root, Service::Anthropic)?;
             root.app_homes()
@@ -76,21 +67,10 @@ fn claude(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
                 .map_err(io_error("write the login"))?;
             println!("Signed in as {email}");
         }
-        ["auth", "logout"] => return remote::signs_out(root),
-        ["--bg", rest @ ..] => return remote::start_background(root, rest),
-        [remote::BACKGROUND_COMMAND, id, job, name, connected] => {
-            return remote::background(root, id, job, name, *connected == remote::CONNECTED);
-        }
-        [remote::DAEMON_COMMAND] => return Ok(remote::daemon(root)),
-        ["stop", job] => return remote::stop(root, job),
-        ["rm", job] => return remote::remove(root, job),
-        ["agents", "--json"] => return remote::agents(root),
-        ["attach", job] => return Ok(remote::attach(root, job)),
-        ["session", name] => return remote::session(root, name),
         // A headless session's process, which lives until it is stopped.
         [HEADLESS_FLAG, ..] => super::until_stopped(),
         _ => {
-            eprintln!("the sandbox's claude plays only sign-in, headless runs, and what remote needs");
+            eprintln!("the sandbox's claude plays only sign-in and headless runs");
             return Ok(ExitCode::from(UNSUPPORTED));
         }
     }

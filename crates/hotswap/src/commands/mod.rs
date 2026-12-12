@@ -4,5 +4,4 @@
 pub mod api_endpoint;
 pub mod doctor;
 pub mod install;
-pub mod remote;
 pub mod sign_in;

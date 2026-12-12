@@ -1,6 +1,6 @@
 //! `doctor`: gathers what this process can see (files, `PATH`, the apps' versions, the services) and what
-//! the daemon reports (each app's entry in `accounts.list`, `accounts.verify`, and
-//! once remote is set up `remote.status`), and has `core::output::doctor` judge them.
+//! the daemon reports (each app's entry in `accounts.list`, and `accounts.verify`), and has
+//! `core::output::doctor` judge them.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -8,23 +8,19 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use hotswap_adapters::service::BackgroundService;
-use hotswap_adapters::{Env, FileVault, Object, SystemClock, read_app_json};
+use hotswap_adapters::{Env, FileVault, SystemClock, read_app_json};
 use hotswap_core::model::App;
 use hotswap_core::output::Printout;
-use hotswap_core::output::doctor::{
-    self, AppFacts, AppReport, Daemon, Fact, HookFacts, HotswapFacts, RemoteFacts, Section,
-};
+use hotswap_core::output::doctor::{self, AppFacts, AppReport, Daemon, Fact, HookFacts, HotswapFacts, Section};
 use hotswap_core::settings::Settings;
-use hotswap_core::setup::hook_files::{self, HookCheck, Platform, Program, ShapeError};
+use hotswap_core::setup::hook_files::{self, Platform, Program};
 use hotswap_engine::ports::Clock;
 use hotswap_protocol::accounts::Misfiled;
-use hotswap_protocol::remote::RemoteStatus;
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::{Environment, Request};
 
 use crate::client::{Client, ClientError, Reply, needed};
-use crate::local::{self, codex_hook_approved, hook_files, on_path, program, remote_hook_file, version};
-use crate::output;
+use crate::local::{self, codex_hook_approved, hook_files, on_path, program, version};
 
 /// The end of the log read for its last line.
 const LOG_TAIL_BYTES: u64 = 4096;
@@ -34,18 +30,7 @@ const LOG_TAIL_BYTES: u64 = 4096;
 pub fn run(env: &Env, client: &Client, service: &impl BackgroundService, environment: Environment) -> Printout {
     let loaded = local::settings(env);
     let paths = loaded.as_ref().map(|s| s.paths.clone()).unwrap_or_default();
-    // Remote is checked only once it is set up; the settings say so with or without a daemon.
-    let remote = loaded
-        .as_ref()
-        .ok()
-        .and_then(|s| Some(s.remote.as_ref()?.title.clone()));
-    let (
-        daemon,
-        Reports {
-            mut apps,
-            remote: remote_status,
-        },
-    ) = ask_daemon(client, environment, remote.is_some());
+    let (daemon, mut apps) = ask_daemon(client, environment);
     let install_path = env.install_path();
     let hotswap = HotswapFacts {
         os: std::env::consts::OS,
@@ -72,43 +57,29 @@ pub fn run(env: &Env, client: &Client, service: &impl BackgroundService, environ
         };
         sections.push(doctor::app_section(&facts, now, &tz));
     }
-    if let Some(title) = remote {
-        let facts = RemoteFacts {
-            title,
-            hooks: read_hooks(env, &remote_hook_file(env), None, hook_files::check_remote),
-            shell_hook: output::shell_hook(),
-            status: remote_status,
-        };
-        sections.push(doctor::remote_section(&facts, now, &tz));
-    }
     Printout {
         lines: doctor::render(&sections),
         failed: !doctor::passed(&sections),
     }
 }
 
-/// What the daemon reports: on each app it and this build know, and on remote.
-#[derive(Default)]
-struct Reports {
-    apps: BTreeMap<App, AppReport>,
-    /// `None` when the daemon didn't answer, or remote isn't set up.
-    remote: Option<Result<RemoteStatus, String>>,
-}
+/// What the daemon reports on each app it and this build know.
+type Reports = BTreeMap<App, AppReport>;
 
 /// Whether the daemon answers and can serve this build, and its report when it does. `doctor` starts no
 /// daemon: one that isn't running is a finding.
-fn ask_daemon(client: &Client, environment: Environment, remote: bool) -> (Daemon, Reports) {
-    match report(client, environment, remote) {
-        Ok(Some((daemon, reports))) => (daemon, reports),
-        Ok(None) => (Daemon::NotRunning, Reports::default()),
-        Err(ClientError::OtherVersion | ClientError::Lacks(_)) => (Daemon::OtherVersion, Reports::default()),
-        Err(error) => (Daemon::Unreachable(error.to_string()), Reports::default()),
+fn ask_daemon(client: &Client, environment: Environment) -> (Daemon, Reports) {
+    match report(client, environment) {
+        Ok(Some(report)) => report,
+        Ok(None) => (Daemon::NotRunning, Reports::new()),
+        Err(ClientError::OtherVersion | ClientError::Lacks(_)) => (Daemon::OtherVersion, Reports::new()),
+        Err(error) => (Daemon::Unreachable(error.to_string()), Reports::new()),
     }
 }
 
-/// Each app's entry, judged where this command runs the apps, the misfiled logins among its saved ones,
-/// and with `remote` remote's status; `None` when no daemon runs.
-fn report(client: &Client, environment: Environment, remote: bool) -> Result<Option<(Daemon, Reports)>, ClientError> {
+/// Each app's entry, judged where this command runs the apps, and the misfiled logins among its saved
+/// ones; `None` when no daemon runs.
+fn report(client: &Client, environment: Environment) -> Result<Option<(Daemon, Reports)>, ClientError> {
     let list = Request::AccountsList {
         apps: None,
         refresh: false,
@@ -125,11 +96,10 @@ fn report(client: &Client, environment: Environment, remote: bool) -> Result<Opt
         }) => misfiled,
         _ => Vec::new(),
     };
-    let remote = if remote { remote_status(client) } else { None };
     let Outcome::Accounts { accounts } = listed.outcome else {
         return Ok(Some((
             Daemon::Unreachable(String::from("it answered something unexpected")),
-            Reports::default(),
+            Reports::new(),
         )));
     };
     let apps = accounts
@@ -145,21 +115,7 @@ fn report(client: &Client, environment: Environment, remote: bool) -> Result<Opt
             Some((app, AppReport { entry, misfiled }))
         })
         .collect();
-    Ok(Some((daemon, Reports { apps, remote })))
-}
-
-/// Remote's status, or why the daemon didn't give it. A refusal is a finding of the remote section, not of
-/// the daemon, which answered the rest.
-fn remote_status(client: &Client) -> Option<Result<RemoteStatus, String>> {
-    match client.call_if_running(&Request::RemoteStatus) {
-        Ok(None) => None,
-        Ok(Some(Reply {
-            outcome: Outcome::RemoteStatus { status },
-            ..
-        })) => Some(Ok(status)),
-        Ok(Some(_)) => Some(Err(String::from("the daemon answered something unexpected"))),
-        Err(error) => Some(Err(error.to_string())),
-    }
+    Ok(Some((daemon, apps)))
 }
 
 /// Whether the daemon that answered is this build, or another one that still serves it. A daemon that
@@ -180,25 +136,18 @@ fn hook_facts(env: &Env, app: App) -> Fact<HookFacts> {
         return Fact::NotApplicable;
     };
     let approved = (app == App::Codex).then(|| codex_hook_approved(env));
-    read_hooks(env, &file.path, approved, |root, program| {
-        hook_files::check(root, app, program)
-    })
-    .into()
+    read_hooks(env, app, &file.path, approved).into()
 }
 
-/// A hook file, as `check` finds hotswap's hooks in it.
-fn read_hooks(
-    env: &Env,
-    path: &Path,
-    approved: Option<bool>,
-    check: impl FnOnce(&Object, Program) -> Result<HookCheck, ShapeError>,
-) -> Result<HookFacts, String> {
+/// The app's hook file, as `hook_files::check` finds hotswap's hooks in it.
+fn read_hooks(env: &Env, app: App, path: &Path, approved: Option<bool>) -> Result<HookFacts, String> {
     let shown = env.tilde(path);
     let program = program(env).map_err(|error| error.to_string())?;
     let root = read_app_json(path)
         .map_err(|error| error.to_string())?
         .unwrap_or_default();
-    let check = check(&root, Program::new(&program, Platform::CURRENT)).map_err(|error| format!("{shown}: {error}"))?;
+    let check = hook_files::check(&root, app, Program::new(&program, Platform::CURRENT))
+        .map_err(|error| format!("{shown}: {error}"))?;
     Ok(HookFacts {
         file: shown,
         check,
@@ -251,7 +200,7 @@ mod tests {
     #[test]
     fn a_daemon_that_lacks_a_request_this_build_sends_is_another_version() {
         for missing in [
-            "remote.status",
+            "accounts.list",
             "accounts.reset",
             "daemon.shutdown",
             "accounts.reset.kind",

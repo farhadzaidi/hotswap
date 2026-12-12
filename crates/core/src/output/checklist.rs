@@ -86,7 +86,7 @@ impl Step {
 }
 
 /// `    Next:  <step>`, then each further step aligned under the first.
-pub(crate) fn next_lines(steps: &[Step], style: Style) -> Vec<String> {
+fn next_lines(steps: &[Step], style: Style) -> Vec<String> {
     steps
         .iter()
         .enumerate()

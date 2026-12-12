@@ -63,11 +63,10 @@ pub(crate) fn key(name: &str) -> AccountKey {
     AccountKey::new(name, "org")
 }
 
-/// A saved login with this usage, neither reserve nor signed out.
+/// A saved login with this usage that isn't signed out.
 pub(crate) fn login(name: &str, five_hour: f64, weekly: f64) -> Candidate {
     Candidate {
         key: key(name),
-        reserve: false,
         signed_out: false,
         usage: Some(usage(five_hour, weekly)),
     }
@@ -81,13 +80,6 @@ pub(crate) fn unknown(name: &str) -> Candidate {
     }
 }
 
-pub(crate) fn reserve(candidate: Candidate) -> Candidate {
-    Candidate {
-        reserve: true,
-        ..candidate
-    }
-}
-
 pub(crate) fn signed_out(candidate: Candidate) -> Candidate {
     Candidate {
         signed_out: true,
@@ -98,10 +90,8 @@ pub(crate) fn signed_out(candidate: Candidate) -> Candidate {
 /// The contract's shapes, as the daemon sends them.
 pub(crate) mod api {
     use hotswap_protocol::accounts::{
-        AccountEntry, AccountId, ActiveAccount, App, AppEntry, KnownUsage, Period, Service, Status, Usage, UsageSource,
-        Window,
+        AccountEntry, ActiveAccount, App, AppEntry, KnownUsage, Period, Service, Status, Usage, UsageSource, Window,
     };
-    use hotswap_protocol::remote::RemoteAccount;
     use hotswap_protocol::time::Time;
 
     use super::{in_minutes, now};
@@ -165,7 +155,6 @@ pub(crate) mod api {
             name: name.to_owned(),
             email: None,
             in_use: false,
-            reserve: false,
             expires_at: None,
             signed_out: None,
             usage,
@@ -187,18 +176,6 @@ pub(crate) mod api {
             settling_until: None,
             chat_signed_out: false,
             accounts,
-        }
-    }
-
-    /// The remote config's account, saved as `phone`.
-    pub(crate) fn remote_account(reserve: bool) -> RemoteAccount {
-        RemoteAccount {
-            email: "phone@home.example".into(),
-            saved: Some(AccountId {
-                key: "u/o".into(),
-                name: "phone".into(),
-            }),
-            reserve,
         }
     }
 }

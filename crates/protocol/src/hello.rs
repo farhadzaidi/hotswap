@@ -97,8 +97,7 @@ mod tests {
         }
         let events_end = Request::KINDS.len() + Event::KINDS.len();
         assert_eq!(capabilities[events_end - 1], "event.daemon_stopping");
-        assert_eq!(capabilities[events_end], "session.turn_ended.remote");
-        assert_eq!(capabilities.last().map(String::as_str), Some("accounts.reset.kind"));
+        assert_eq!(capabilities[events_end], "accounts.reset.kind");
         assert_eq!(capabilities.len(), events_end + Request::FIELDS.len());
     }
 }

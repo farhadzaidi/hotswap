@@ -8,10 +8,6 @@ use crate::accounts::{AccountEntry, AccountId, Accounts, AfterReset, App, Misfil
 use crate::error::ApiError;
 use crate::event::EventEnvelope;
 use crate::hello::DaemonHello;
-use crate::remote::{
-    ClaudeCommand, Mirror, MovedSession, OrchestratorChange, OrchestratorSetUp, RemoteAccount, RemoteSettingsView,
-    RemoteSignIn, RemoteStatus, Removed,
-};
 use crate::session::DoneReason;
 use crate::settings::SettingsView;
 use crate::sign_in::{SignInStep, SignedInOut};
@@ -74,10 +70,6 @@ pub enum Outcome {
     },
     /// The app already used the account; nothing changed.
     AlreadyOn {
-        app: App,
-        account: AccountEntry,
-    },
-    ReserveSet {
         app: App,
         account: AccountEntry,
     },
@@ -161,44 +153,6 @@ pub enum Outcome {
         run_id: String,
         settings: SettingsView,
         accounts: Accounts,
-    },
-    RemoteStatus {
-        status: RemoteStatus,
-    },
-    /// Remote is set up, or, with `sign_in`, waits for the remote config to be signed in: run that step, then
-    /// send `remote.setup` again with `after_sign_in`.
-    RemoteSetUp {
-        settings: RemoteSettingsView,
-        mirror: Mirror,
-        account: Option<RemoteAccount>,
-        sign_in: Option<RemoteSignIn>,
-        /// What setup did with the orchestrator, once the remote config is signed in.
-        orchestrator: Option<OrchestratorSetUp>,
-    },
-    /// Sessions were made remote, or a new one started.
-    RemoteMoved {
-        sessions: Vec<MovedSession>,
-        /// The orchestrator wasn't running, and this started it.
-        orchestrator_started: bool,
-    },
-    /// Sessions were made local.
-    RemoteMovedBack {
-        sessions: Vec<MovedSession>,
-        /// What became of the orchestrator, when the request asked to stop it.
-        orchestrator: Option<OrchestratorChange>,
-    },
-    RemoteRemoved {
-        removed: Removed,
-    },
-    /// Run `command` to show the session in this terminal.
-    RemoteAttach {
-        session_id: String,
-        name: Option<String>,
-        command: ClaudeCommand,
-    },
-    /// No attach is queued for the terminal; `message` says why, when its move failed.
-    NothingQueued {
-        message: Option<String>,
     },
     ShuttingDown,
     /// A result from a newer daemon that this build doesn't know.

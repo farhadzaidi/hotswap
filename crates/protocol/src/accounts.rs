@@ -131,8 +131,6 @@ pub struct AccountEntry {
     pub email: Option<String>,
     /// The app uses this account now.
     pub in_use: bool,
-    /// Chosen only when every other account is out.
-    pub reserve: bool,
     /// When the login stops working unless it is used.
     pub expires_at: Option<Time>,
     /// Set when the login no longer works; signing in to the account again repairs it.

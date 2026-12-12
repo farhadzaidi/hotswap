@@ -7,7 +7,7 @@ use std::rc::Rc;
 use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::output::messages;
 use hotswap_core::paths::{SETTINGS_FILE, STATE_FILE};
-use hotswap_core::refusal::{Refusal, RemoteRefusal};
+use hotswap_core::refusal::Refusal;
 use hotswap_core::settings::Settings;
 use hotswap_core::time::shift;
 use hotswap_protocol::request::Request;
@@ -20,10 +20,8 @@ use crate::accounts::signin::SignIns;
 use crate::api::{Holds, Responder, Subscriptions};
 use crate::login::LoginError;
 use crate::ports::{Clock, LoginSlot, PortError, Ports, SignInHomes, Store, StoreFile, Transcripts, Watcher};
-use crate::remote::Attaches;
 use crate::state::{self, LoadError, State};
 use crate::stop::{self, Stops, step_within};
-use crate::tasks::{TaskDone, Tasks};
 use crate::timers::{Timer, Timers};
 
 /// Several writes to a login file within this long are handled once.
@@ -93,12 +91,6 @@ impl From<Refusal> for EngineError {
     }
 }
 
-impl From<RemoteRefusal> for EngineError {
-    fn from(refusal: RemoteRefusal) -> Self {
-        EngineError::Refused(refusal.into())
-    }
-}
-
 impl EngineError {
     pub(crate) fn port(what: &'static str) -> impl FnOnce(PortError) -> Self {
         move |source| EngineError::Failed(Failure::Port { what, source })
@@ -116,12 +108,11 @@ impl EngineError {
 /// The daemon's state and the ports it reaches the outside world through. It handles one event at a
 /// time, so nothing else touches the state while a handler awaits a port, and switches never overlap.
 pub struct Engine<P: Ports> {
-    /// Shared with the tasks that run beside the loop.
+    /// Shared with the loop, which reads the clock while a step changes the engine.
     pub(crate) ports: Rc<P>,
     pub(crate) state: State,
     pub(crate) settings: Settings,
     pub(crate) timers: Timers,
-    pub(crate) tasks: Tasks,
     /// What each file last held on disk, so unchanged state isn't written again.
     written: BTreeMap<StoreFile, Vec<u8>>,
     /// The sign-ins under way. They aren't saved, because a restart ends every sign-in.
@@ -137,16 +128,6 @@ pub struct Engine<P: Ports> {
     pub(crate) run_id: String,
     /// Set by a shutdown request; the loop ends once that request is answered.
     pub(crate) stopping: bool,
-    /// What remote keeps only while the daemon runs.
-    pub(crate) remote: RemoteRun,
-}
-
-/// What remote keeps only while the daemon runs: the attaches queued for terminals, and whether a restart
-/// of the orchestrator is under way.
-#[derive(Debug, Default)]
-pub(crate) struct RemoteRun {
-    pub(crate) attaches: Attaches,
-    pub(crate) restarting: bool,
 }
 
 impl<P: Ports> Engine<P> {
@@ -178,7 +159,6 @@ impl<P: Ports> Engine<P> {
             state,
             settings,
             timers: Timers::default(),
-            tasks: Tasks::default(),
             written: BTreeMap::new(),
             sign_ins: SignIns::default(),
             looks: BTreeMap::new(),
@@ -186,7 +166,6 @@ impl<P: Ports> Engine<P> {
             holds: Holds::default(),
             run_id,
             stopping: false,
-            remote: RemoteRun::default(),
         };
         // A state.json from an older hotswap differs from what this build would write, so the first save
         // brings it up to date.
@@ -215,11 +194,9 @@ impl<P: Ports> Engine<P> {
     }
 
     /// Readies the engine to run: removes the sign-in folders an earlier run left, since a restart ends
-    /// every sign-in, starts watching the login files of the apps whose logins are watched, and Codex's
-    /// rollouts, where a turn that failed at a usage limit leaves its only sign, and picks remote up where
-    /// the last run left it.
+    /// every sign-in, and starts watching the login files of the apps whose logins are watched, and Codex's
+    /// rollouts, where a turn that failed at a usage limit leaves its only sign.
     pub fn start(&mut self, events: &EventSender) {
-        self.start_remote();
         if let Err(error) = self.ports.sign_in_homes().remove_all() {
             self.log(&format!(
                 "couldn't remove the sign-in folders left from before: {error}"
@@ -237,10 +214,9 @@ impl<P: Ports> Engine<P> {
         }
     }
 
-    /// Handles events, timers, the ends of tasks, and the ends of holds until a stop, or until every sender
-    /// is gone. Its steps are public too (`handle`, `next_timer`, `fire_due_timers`, `has_tasks`,
-    /// `finish_task`, and `finish_closed_hold`), so a caller with a clock of its own can drive the loop one
-    /// step at a time.
+    /// Handles events, timers, and the ends of holds until a stop, or until every sender is gone. Its steps
+    /// are public too (`handle`, `next_timer`, `fire_due_timers`, and `finish_closed_hold`), so a caller with
+    /// a clock of its own can drive the loop one step at a time.
     ///
     /// A stop from `stops` doesn't wait its turn behind queued events. The step under way, and the events
     /// queued before the stop, get [`hotswap_core::stop::STEP_GRACE`] between them; a step still waiting
@@ -276,7 +252,6 @@ impl<P: Ports> Engine<P> {
                         Some(event) => Step::Event(event),
                         None => break,
                     },
-                    done = self.tasks.next() => Step::Task(done),
                     () = self.holds.closing() => Step::HoldsClosed,
                     () = sleep_until(clock, next_timer) => Step::Timers,
                 }
@@ -305,7 +280,6 @@ impl<P: Ports> Engine<P> {
     async fn step(&mut self, step: Step) {
         match step {
             Step::Event(event) => self.handle(event).await,
-            Step::Task(done) => self.task_done(done).await,
             Step::HoldsClosed => self.end_closed_holds(),
             Step::Timers => self.fire_due_timers().await,
         }
@@ -349,33 +323,7 @@ impl<P: Ports> Engine<P> {
                 Timer::ContinueThread { thread } => self.continue_thread(thread).await,
                 // Publishing at the end of the step sends what changed.
                 Timer::EntriesChange => {}
-                Timer::OrchestratorCheck => self.check_orchestrator().await,
-                Timer::ClaudeProcessesCheck => self.check_claude_processes().await,
-                Timer::RefreshMirror => self.refresh_mirror().await,
-                Timer::AttachEnds { key, at } => self.attach_ended(&key, at),
             }
-        }
-        self.end_step();
-    }
-
-    /// Whether a task runs beside the loop.
-    pub fn has_tasks(&self) -> bool {
-        !self.tasks.is_empty()
-    }
-
-    /// Waits for the next task to end, handles what it found, then saves what changed and tells the
-    /// subscribers.
-    pub async fn finish_task(&mut self) {
-        let done = self.tasks.next().await;
-        self.task_done(done).await;
-    }
-
-    async fn task_done(&mut self, done: TaskDone) {
-        self.state.expire(self.now());
-        match done {
-            TaskDone::Moves(moved) => self.moves_done(*moved).await,
-            TaskDone::Restarted(restarted) => self.orchestrator_restarted(*restarted).await,
-            TaskDone::Removed(removed) => self.removed(*removed).await,
         }
         self.end_step();
     }
@@ -486,10 +434,9 @@ pub fn log_line(clock: &impl Clock, message: &str) -> String {
     format!("{stamp} {message}")
 }
 
-/// One step of the loop: an event, the end of a task, the end of a hold, or the timers that are due.
+/// One step of the loop: an event, the end of a hold, or the timers that are due.
 enum Step {
     Event(Event),
-    Task(TaskDone),
     HoldsClosed,
     Timers,
 }
@@ -501,7 +448,6 @@ impl Step {
             Step::Event(Event::Request { request, .. }) => request.kind().to_owned(),
             Step::Event(Event::LoginChanged(app)) => format!("reading {app}'s changed login"),
             Step::Event(Event::RolloutsWritten(_)) => String::from("reading Codex's rollouts"),
-            Step::Task(_) => String::from("a background task's result"),
             Step::HoldsClosed => String::from("the holds whose clients went away"),
             Step::Timers => String::from("the timers due"),
         }

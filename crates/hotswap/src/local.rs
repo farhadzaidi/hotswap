@@ -8,7 +8,7 @@ use hotswap_adapters::{Env, FileStore, codex_config};
 use hotswap_core::model::App;
 use hotswap_core::output::absence_here;
 use hotswap_core::output::doctor::Version;
-use hotswap_core::paths::{CLAUDE_SETTINGS_FILE, SETTINGS_FILE};
+use hotswap_core::paths::SETTINGS_FILE;
 use hotswap_core::session;
 use hotswap_core::settings::{Paths, Settings};
 use hotswap_core::setup::{self, hook_files};
@@ -77,11 +77,6 @@ pub fn hook_files(env: &Env) -> [HookFile; 2] {
             path: env.codex_hooks(),
         },
     ]
-}
-
-/// The remote config's `settings.json`, which holds the remote hooks once remote is set up.
-pub fn remote_hook_file(env: &Env) -> PathBuf {
-    env.folders.remote_config().join(CLAUDE_SETTINGS_FILE)
 }
 
 /// The installed binary's path as the hook commands name it.

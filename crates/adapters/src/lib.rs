@@ -22,9 +22,6 @@ use hotswap_core::settings::{Paths, Settings};
 use hotswap_core::setup::Setup;
 use hotswap_engine::ports::{PortError, Ports};
 
-pub use apps::claude_code::cli::ClaudeProgram;
-pub use apps::claude_code::remote::RemoteFolders;
-pub use apps::claude_code::sessions::SessionFiles;
 pub use apps::codex::sign_in::CodexSignInHomes;
 pub use apps::codex::{CodexConfig, codex_config};
 pub use apps::{AppLoginSlot, AppProcess};
@@ -39,7 +36,6 @@ pub use services::openai::OpenAiApi;
 pub use storage::password_store::PasswordStore;
 pub use storage::store::FileStore;
 pub use storage::vault::FileVault;
-pub use system::attach::AttachFiles;
 pub use system::clock::SystemClock;
 pub use system::interrupt;
 pub use system::processes::OsProcesses;
@@ -60,13 +56,9 @@ pub struct RealPorts {
     anthropic: AnthropicApi,
     openai: OpenAiApi,
     processes: OsProcesses,
-    claude_sessions: SessionFiles,
     transcripts: TranscriptFiles,
     watcher: FileWatcher,
     sign_in_homes: CodexSignInHomes,
-    remote_config: RemoteFolders,
-    claude_cli: ClaudeProgram,
-    attach_markers: AttachFiles,
 }
 
 impl RealPorts {
@@ -85,7 +77,6 @@ impl RealPorts {
             env.program_search(),
         );
         let passwords = PasswordStore::new(&env.folders, debug.file_stores);
-        let remote_config = RemoteFolders::new(env, &passwords);
         Self {
             clock: SystemClock,
             store: FileStore::new(&env.folders),
@@ -102,13 +93,9 @@ impl RealPorts {
             anthropic: AnthropicApi::new(&endpoints),
             openai: OpenAiApi::new(&endpoints),
             processes: OsProcesses,
-            claude_sessions: SessionFiles::new(env.claude_dir(), env.folders.remote_config()),
             transcripts: TranscriptFiles::new(&env.codex_home),
             watcher: FileWatcher::default(),
             sign_in_homes: CodexSignInHomes::new(&env.folders),
-            remote_config,
-            claude_cli: ClaudeProgram::new(env.program_search()),
-            attach_markers: AttachFiles::new(&env.folders),
         }
     }
 }
@@ -122,13 +109,9 @@ impl Ports for RealPorts {
     type Anthropic = AnthropicApi;
     type OpenAi = OpenAiApi;
     type Processes = OsProcesses;
-    type ClaudeSessions = SessionFiles;
     type Transcripts = TranscriptFiles;
     type Watcher = FileWatcher;
     type SignInHomes = CodexSignInHomes;
-    type RemoteConfig = RemoteFolders;
-    type ClaudeCli = ClaudeProgram;
-    type AttachMarkers = AttachFiles;
 
     fn clock(&self) -> &SystemClock {
         &self.clock
@@ -170,10 +153,6 @@ impl Ports for RealPorts {
         &self.processes
     }
 
-    fn claude_sessions(&self) -> &SessionFiles {
-        &self.claude_sessions
-    }
-
     fn transcripts(&self) -> &TranscriptFiles {
         &self.transcripts
     }
@@ -184,18 +163,6 @@ impl Ports for RealPorts {
 
     fn sign_in_homes(&self) -> &CodexSignInHomes {
         &self.sign_in_homes
-    }
-
-    fn remote_config(&self) -> &RemoteFolders {
-        &self.remote_config
-    }
-
-    fn claude_cli(&self) -> &ClaudeProgram {
-        &self.claude_cli
-    }
-
-    fn attach_markers(&self) -> &AttachFiles {
-        &self.attach_markers
     }
 }
 

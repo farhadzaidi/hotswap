@@ -4,11 +4,9 @@
 use std::io::{self, IsTerminal, Write};
 
 use hotswap_adapters::{Env, SystemClock};
-use hotswap_core::output::remote::ShellHook;
 use hotswap_core::output::results::{self, Text};
 use hotswap_core::output::style::Style;
 use hotswap_core::output::{Printout, list, messages, reset};
-use hotswap_core::remote::attach::HOOK_VARIABLE;
 use hotswap_core::settings::{DebugSettings, EarlySwitch};
 use hotswap_engine::ports::Clock;
 use hotswap_protocol::error::ApiError;
@@ -36,19 +34,19 @@ pub enum Failed {
 }
 
 /// How text is drawn: in color or not, and in which time zone.
-pub struct Format {
-    pub style: Style,
-    pub tz: TimeZone,
+struct Format {
+    style: Style,
+    tz: TimeZone,
 }
 
 impl Format {
     /// For standard output: colors only on a terminal, and only when `NO_COLOR` is unset.
-    pub fn for_stdout() -> Self {
+    fn for_stdout() -> Self {
         Self::on(io::stdout().is_terminal())
     }
 
     /// For standard error, where a report goes.
-    pub fn for_stderr() -> Self {
+    fn for_stderr() -> Self {
         Self::on(io::stderr().is_terminal())
     }
 
@@ -67,7 +65,7 @@ impl Format {
 /// # Errors
 ///
 /// Returns an error when the result isn't the one the view shows, as from a newer daemon.
-pub fn text(reply: &Reply, view: &View, format: &Format, env: &Env) -> Result<Text, Failed> {
+fn text(reply: &Reply, view: &View, format: &Format, env: &Env) -> Result<Text, Failed> {
     let lines = |lines: Vec<String>| Text {
         lines,
         ..Text::default()
@@ -178,14 +176,6 @@ pub fn finish(printout: &Printout) -> Result<(), Failed> {
     if printout.failed { Err(Failed::Shown) } else { Ok(()) }
 }
 
-/// Whether this shell loaded the shell hook, and which shell it is.
-pub fn shell_hook() -> ShellHook {
-    ShellHook::new(
-        std::env::var(HOOK_VARIABLE).ok().as_deref(),
-        std::env::var("SHELL").ok().as_deref(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -284,8 +274,16 @@ mod tests {
 
     #[test]
     fn the_list_says_an_app_whose_command_isnt_on_this_commands_path_isnt_installed() {
-        // The test's machine has no `PATH`, so no `codex`, whatever the daemon's snapshot says.
-        let shown = text(&reply(snapshot()), &list(false), &format(), &env()).unwrap();
+        // No `PATH`, and the settings put the Codex app, whose bundled `codex` also counts, where nothing
+        // is: so no `codex` on any machine, whatever the daemon's snapshot says.
+        let dir = tempfile::tempdir().unwrap();
+        let settings = json!({"paths": {"codex_app": dir.path().join("ChatGPT.app")}});
+        std::fs::write(dir.path().join("settings.json"), settings.to_string()).unwrap();
+        let env = Env {
+            folders: Folders::moved_to(dir.path().to_owned()),
+            ..env()
+        };
+        let shown = text(&reply(snapshot()), &list(false), &format(), &env).unwrap();
         assert!(
             shown
                 .lines

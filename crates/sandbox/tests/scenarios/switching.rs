@@ -4,8 +4,7 @@ use hotswap_core::model::{App, Service};
 use hotswap_protocol::accounts::{self as api, Usage, WarningCode};
 use hotswap_protocol::error::{ErrorCode, ErrorDetails};
 use hotswap_protocol::reply::Outcome;
-use hotswap_protocol::request::Request;
-use hotswap_sandbox::{Action, Scenario, World, by_name};
+use hotswap_sandbox::{Action, Scenario, World};
 use jiff::SignedDuration;
 
 use crate::{refusal, switched_to};
@@ -117,27 +116,6 @@ async fn next_switches_to_the_account_with_the_most_room() {
     s.world.set_used(Service::Anthropic, "personal", 90.0, 10.0);
     assert_eq!(switched_to(&s.next(App::ClaudeCode).await), "spare");
     assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("spare"));
-}
-
-#[tokio::test]
-async fn next_uses_a_reserve_account_only_when_every_other_is_out() {
-    let mut s = Scenario::with_accounts(App::ClaudeCode, &["work", "spare", "personal"]).await;
-    s.request(Request::AccountsSetReserve {
-        app: api::App::ClaudeCode,
-        account: by_name("spare"),
-        on: true,
-        environment: None,
-    })
-    .await
-    .unwrap();
-    s.world.set_used(Service::Anthropic, "spare", 0.0, 0.0);
-    s.world.set_used(Service::Anthropic, "work", 70.0, 0.0);
-    assert_eq!(switched_to(&s.next(App::ClaudeCode).await), "work");
-
-    s.advance(SignedDuration::from_mins(1)).await;
-    s.world.set_used(Service::Anthropic, "personal", 100.0, 0.0);
-    s.world.set_used(Service::Anthropic, "work", 100.0, 0.0);
-    assert_eq!(switched_to(&s.next(App::ClaudeCode).await), "spare");
 }
 
 #[tokio::test]

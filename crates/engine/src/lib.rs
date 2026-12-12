@@ -15,11 +15,9 @@ mod join;
 pub mod login;
 mod notice;
 pub mod ports;
-mod remote;
 mod settings;
 pub mod state;
 mod stop;
-mod tasks;
 mod timers;
 
 pub use api::{Responder, Responses};

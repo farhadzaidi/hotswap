@@ -13,7 +13,6 @@ use crate::usage::Usage;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub key: AccountKey,
-    pub reserve: bool,
     pub signed_out: bool,
     /// `None` when the usage is unknown.
     pub usage: Option<Usage>,
@@ -30,8 +29,8 @@ impl Candidate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooFewAccounts;
 
-/// The account to switch to from `current`: another login with room, preferring accounts that aren't
-/// reserves, then the lowest peak usage, then known usage, then saved order starting after `current`.
+/// The account to switch to from `current`: another login with room, preferring the lowest peak usage,
+/// then known usage, then saved order starting after `current`.
 /// `None` when no other account has room. `current` is `None` when the active account is unknown.
 ///
 /// # Errors
@@ -137,9 +136,8 @@ pub fn early_reads_others(active: &Usage, threshold: Option<u8>, now: Timestamp)
 }
 
 /// The check's switch, once it has read every account. An out active account switches as at a limit.
-/// Otherwise it moves only off an account at `threshold` percent, only to a known account below it with
-/// the most room, never to a reserve account, and never away from a reserve account with room. With the
-/// early switch off, only an out account moves.
+/// Otherwise it moves only off an account at `threshold` percent, and only to a known account below it
+/// with the most room. With the early switch off, only an out account moves.
 pub fn early<'a>(
     logins: &'a [Candidate],
     current: &AccountKey,
@@ -156,11 +154,11 @@ pub fn early<'a>(
     }
     let threshold = f64::from(threshold?);
     let active_peak = active.usage?.peak(now);
-    if active.reserve || active_peak < threshold {
+    if active_peak < threshold {
         return None;
     }
     let to = ranked(logins, Some(current), now, |login| {
-        !login.reserve && login.has_room(now) && login.usage.is_some_and(|usage| usage.peak(now) < threshold)
+        login.has_room(now) && login.usage.is_some_and(|usage| usage.peak(now) < threshold)
     })?;
     Some(EarlySwitch {
         to,
@@ -212,16 +210,13 @@ struct Ranked<'a> {
 
 impl Ranked<'_> {
     fn compare(a: &Self, b: &Self) -> Ordering {
-        a.login
-            .reserve
-            .cmp(&b.login.reserve)
-            .then_with(|| match (a.peak, b.peak) {
-                (Some(a), Some(b)) => a.total_cmp(&b),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            })
-            .then_with(|| a.after_current.cmp(&b.after_current))
+        let by_peak = match (a.peak, b.peak) {
+            (Some(a), Some(b)) => a.total_cmp(&b),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        };
+        by_peak.then_with(|| a.after_current.cmp(&b.after_current))
     }
 }
 
@@ -230,7 +225,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::testing::{in_minutes, key, login, now, reserve, signed_out, unknown, usage, window};
+    use crate::testing::{in_minutes, key, login, now, signed_out, unknown, usage, window};
     use crate::usage::Window;
 
     fn next_name(logins: &[Candidate], current: &str) -> Option<String> {
@@ -306,36 +301,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reserve_account_loses_to_any_other_account_with_room() {
-        let logins = [
-            login("a", 100.0, 0.0),
-            reserve(login("r", 0.0, 0.0)),
-            login("b", 99.0, 0.0),
-        ];
-        assert_eq!(next_name(&logins, "a").as_deref(), Some("b"));
-    }
-
-    #[test]
-    fn a_reserve_account_is_chosen_when_every_other_account_is_out() {
-        let logins = [
-            login("a", 100.0, 0.0),
-            reserve(login("r", 30.0, 0.0)),
-            login("b", 100.0, 0.0),
-        ];
-        assert_eq!(next_name(&logins, "a").as_deref(), Some("r"));
-    }
-
-    #[test]
-    fn among_reserve_accounts_the_one_with_the_most_room_wins() {
-        let logins = [
-            login("a", 100.0, 0.0),
-            reserve(login("r1", 60.0, 0.0)),
-            reserve(login("r2", 10.0, 0.0)),
-        ];
-        assert_eq!(next_name(&logins, "a").as_deref(), Some("r2"));
-    }
-
-    #[test]
     fn the_first_account_back_is_the_one_whose_full_windows_reset_soonest() {
         let mut a = login("a", 100.0, 0.0);
         a.usage = Some(Usage {
@@ -401,26 +366,10 @@ mod tests {
     }
 
     #[test]
-    fn an_early_check_never_moves_to_a_reserve_account_near_the_limit() {
-        let logins = [login("a", 95.0, 0.0), reserve(login("r", 0.0, 0.0))];
-        assert_eq!(early(&logins, &key("a"), Some(90), now()), None);
-    }
-
-    #[test]
-    fn an_early_check_never_moves_away_from_a_reserve_account_with_room() {
-        let logins = [reserve(login("r", 95.0, 0.0)), login("b", 0.0, 0.0)];
-        assert_eq!(early(&logins, &key("r"), Some(90), now()), None);
-    }
-
-    #[test]
     fn an_early_check_moves_off_an_out_account_as_at_a_limit() {
-        let logins = [
-            reserve(login("r", 100.0, 0.0)),
-            login("b", 100.0, 0.0),
-            reserve(login("s", 5.0, 0.0)),
-        ];
-        let early = early(&logins, &key("r"), Some(90), now()).unwrap();
-        assert_eq!(early.to.key, key("s"));
+        let logins = [login("a", 100.0, 0.0), login("b", 100.0, 0.0), login("c", 95.0, 0.0)];
+        let early = early(&logins, &key("a"), Some(90), now()).unwrap();
+        assert_eq!(early.to.key, key("c"));
         assert_eq!(early.reason, EarlyReason::ActiveOut);
     }
 
@@ -530,7 +479,6 @@ mod tests {
 
     fn arb_logins() -> impl Strategy<Value = Vec<Candidate>> {
         let login = (
-            any::<bool>(),
             proptest::bool::weighted(0.15),
             proptest::option::weighted(0.85, (arb_window(), arb_window())),
         );
@@ -538,9 +486,8 @@ mod tests {
             logins
                 .into_iter()
                 .enumerate()
-                .map(|(i, (reserve, signed_out, usage))| Candidate {
+                .map(|(i, (signed_out, usage))| Candidate {
                     key: key(&format!("acct{i}")),
-                    reserve,
                     signed_out,
                     usage: usage.map(|(five_hour, weekly)| Usage { five_hour, weekly }),
                 })
@@ -573,31 +520,13 @@ mod tests {
         }
 
         #[test]
-        fn a_reserve_is_chosen_only_when_every_other_non_reserve_lacks_room(
-            logins in arb_logins(),
-            current in 0usize..8,
-        ) {
-            let current = &logins[current % logins.len()].key;
-            if let Some(chosen) = next(&logins, Some(current), now()).unwrap()
-                && chosen.reserve
-            {
-                prop_assert!(logins
-                    .iter()
-                    .filter(|l| &l.key != current && !l.reserve)
-                    .all(|l| !l.has_room(now())));
-            }
-        }
-
-        #[test]
         fn no_other_account_with_room_has_a_lower_known_peak(logins in arb_logins(), current in 0usize..8) {
             let current = &logins[current % logins.len()].key;
             if let Some(chosen) = next(&logins, Some(current), now()).unwrap()
                 && let Some(chosen_usage) = chosen.usage
             {
                 let chosen_peak = chosen_usage.peak(now());
-                let rivals = logins
-                    .iter()
-                    .filter(|l| &l.key != current && l.has_room(now()) && l.reserve == chosen.reserve);
+                let rivals = logins.iter().filter(|l| &l.key != current && l.has_room(now()));
                 for usage in rivals.filter_map(|l| l.usage) {
                     prop_assert!(usage.peak(now()) >= chosen_peak);
                 }
@@ -605,7 +534,7 @@ mod tests {
         }
 
         #[test]
-        fn an_early_switch_near_the_limit_never_involves_a_reserve(
+        fn an_early_switch_near_the_limit_moves_to_an_account_below_the_percentage(
             logins in arb_logins(),
             current in 0usize..8,
             threshold in 50u8..=99,
@@ -615,8 +544,6 @@ mod tests {
                 prop_assert_ne!(&early.to.key, &current.key);
                 prop_assert!(early.to.has_room(now()));
                 if early.reason == EarlyReason::NearLimit {
-                    prop_assert!(!early.to.reserve);
-                    prop_assert!(!current.reserve);
                     prop_assert!(early.to.usage.is_some_and(|u| u.peak(now()) < f64::from(threshold)));
                 }
             }

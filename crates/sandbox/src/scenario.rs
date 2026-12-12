@@ -146,15 +146,11 @@ impl Scenario {
         }
     }
 
-    /// Runs the engine until the request is answered: a task to its end, or time to the next timer.
+    /// Runs the engine until the request is answered, moving time to each next timer.
     async fn run_to_answer(&mut self, pending: &mut PendingRequest) -> Reply {
         loop {
             if let Some(reply) = pending.answer() {
                 return reply;
-            }
-            if self.engine.has_tasks() {
-                self.engine.finish_task().await;
-                continue;
             }
             let Some(at) = self.engine.next_timer() else {
                 panic!("the request has no answer and nothing to wait for");
@@ -230,19 +226,12 @@ impl Scenario {
         self.engine.finish_closed_hold().await;
     }
 
-    /// Lets time pass, running the timers that fall due on the way, in order. A task that runs meanwhile
-    /// runs to its end first; its waits move the clock themselves.
+    /// Lets time pass, running the timers that fall due on the way, in order.
     pub async fn advance(&mut self, by: SignedDuration) {
         let until = self.world.now() + by;
-        loop {
-            if self.engine.has_tasks() {
-                self.engine.finish_task().await;
-            } else if let Some(at) = self.engine.next_timer().filter(|&at| at <= until) {
-                self.world.set_now(at);
-                self.engine.fire_due_timers().await;
-            } else {
-                break;
-            }
+        while let Some(at) = self.engine.next_timer().filter(|&at| at <= until) {
+            self.world.set_now(at);
+            self.engine.fire_due_timers().await;
         }
         self.world.set_now(until);
     }
@@ -601,7 +590,6 @@ fn turn_end(outcome: TurnOutcome, session: &str) -> TurnEnded {
         waits: true,
         app_pid: None,
         environment: None,
-        remote: false,
     }
 }
 

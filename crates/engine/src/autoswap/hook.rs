@@ -42,8 +42,6 @@ pub(crate) struct TurnEnd {
     pub(crate) app_pid: Option<u32>,
     /// The session's environment makes the app bypass its saved login, so the turn end does nothing.
     pub(crate) bypasses_saved_login: bool,
-    /// The session runs on the remote config, where only the remote account's limit applies.
-    pub(crate) remote: bool,
 }
 
 /// How a turn ended.
@@ -112,9 +110,6 @@ impl<P: Ports> Engine<P> {
     /// Handles a turn end. The verdict may wait in a timer, so the handler sends it itself.
     pub(crate) async fn turn_ended(&mut self, turn: TurnEnd, responder: Responder) {
         let (app, kind, session) = (turn.app, turn.kind, turn.session_id.clone());
-        if turn.remote && app == App::ClaudeCode {
-            return self.remote_turn_ended(turn, responder).await;
-        }
         if turn.bypasses_saved_login {
             self.debug(|| format!("{app}: session {session} bypasses the saved login, so its turn end does nothing"));
             return self.done(responder, DoneReason::SetupProblem);
@@ -173,7 +168,7 @@ impl<P: Ports> Engine<P> {
 
     /// Whether the turn ended at a usage limit: it failed at one, or it ended on a usage-limit note that
     /// wasn't handled before. Either way the note is handled from now on.
-    pub(crate) fn is_limit(&mut self, turn: &TurnEnd, note: Option<NoteId>) -> bool {
+    fn is_limit(&mut self, turn: &TurnEnd, note: Option<NoteId>) -> bool {
         let now = self.now();
         match turn.kind {
             // A failed turn is the limit the session's latest note told of.
@@ -456,7 +451,7 @@ impl<P: Ports> Engine<P> {
     }
 
     /// The usage-limit notes in the session's transcript that still apply.
-    pub(crate) async fn latest_notes(&self, turn: &TurnEnd) -> Notes {
+    async fn latest_notes(&self, turn: &TurnEnd) -> Notes {
         let Some(path) = turn.transcript_path.as_deref() else {
             return Notes::default();
         };

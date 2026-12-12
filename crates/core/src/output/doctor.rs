@@ -2,24 +2,21 @@
 //! which of them fail.
 
 use hotswap_protocol::accounts::{AccountId, ActiveAccount, AppEntry, SetupProblem};
-use hotswap_protocol::remote::{Orchestrator, OrchestratorRestart, OrchestratorState, RemoteAccount, RemoteStatus};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::login::EXPIRY_WARNING;
 use crate::model::{self, App};
 use crate::output::checklist::{self, Mark};
-use crate::output::remote::ShellHook;
 use crate::output::style::Style;
-use crate::output::{absence, messages, remote};
+use crate::output::{absence, messages};
 use crate::settings::DebugSettings;
 use crate::setup::ServiceState;
 use crate::setup::hook_files::HookCheck;
-use crate::time::{format_date, format_time, shift};
+use crate::time::{format_date, shift};
 
-/// The commands that write the hooks: the apps', and the remote config's.
+/// The command that writes the hooks.
 const INSTALL: &str = "hotswap install";
-const REMOTE_SETUP: &str = "hotswap remote setup";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Check {
@@ -264,8 +261,8 @@ pub fn app_section(facts: &AppFacts, now: Timestamp, tz: &TimeZone) -> Section {
         Version::NotFound | Version::NoCommand => {}
     }
     match &facts.hooks {
-        Fact::Known(hooks) => hook_checks(Ok(hooks), INSTALL, &mut checks),
-        Fact::Unknown(error) => hook_checks(Err(error), INSTALL, &mut checks),
+        Fact::Known(hooks) => hook_checks(hooks, &mut checks),
+        Fact::Unknown(error) => checks.push(fail(error.clone())),
         Fact::NotApplicable => {}
     }
     match &facts.accounts {
@@ -285,12 +282,8 @@ fn setup_check(problem: Option<&SetupProblem>) -> Check {
     }
 }
 
-/// The checks of one hook file; `fix` is the command that writes its hooks.
-fn hook_checks(hooks: Result<&HookFacts, &str>, fix: &str, checks: &mut Vec<Check>) {
-    let hooks = match hooks {
-        Ok(hooks) => hooks,
-        Err(error) => return checks.push(fail(error)),
-    };
+/// The checks of the app's hook file.
+fn hook_checks(hooks: &HookFacts, checks: &mut Vec<Check>) {
     let file = &hooks.file;
     if hooks.all_disabled {
         checks.push(fail(format!("disableAllHooks is on in {file}, so no hook runs")));
@@ -300,7 +293,7 @@ fn hook_checks(hooks: Result<&HookFacts, &str>, fix: &str, checks: &mut Vec<Chec
     if !missing.is_empty() {
         let noun = if missing.len() == 1 { "hook" } else { "hooks" };
         checks.push(fail(format!(
-            "{file} lacks hotswap's {} {noun}; run {fix}",
+            "{file} lacks hotswap's {} {noun}; run {INSTALL}",
             missing.join(" and ")
         )));
     }
@@ -311,7 +304,7 @@ fn hook_checks(hooks: Result<&HookFacts, &str>, fix: &str, checks: &mut Vec<Chec
             ("", "hooks")
         };
         checks.push(fail(format!(
-            "{file} has {article}outdated hotswap {} {noun}; run {fix}",
+            "{file} has {article}outdated hotswap {} {noun}; run {INSTALL}",
             outdated.join(" and ")
         )));
     }
@@ -377,105 +370,6 @@ fn account_checks(app: App, report: &AppReport, now: Timestamp, tz: &TimeZone, c
     }
 }
 
-/// What `doctor` finds out about remote, once it is set up.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RemoteFacts {
-    /// The orchestrator's title, from the settings.
-    pub title: String,
-    /// The hooks in the remote config's `settings.json`.
-    pub hooks: Result<HookFacts, String>,
-    /// Whether `doctor`'s own shell loaded the shell hook, and which shell it is.
-    pub shell_hook: ShellHook,
-    /// The daemon's `remote.status`, or why it didn't give one; `None` when no daemon answered.
-    pub status: Option<Result<RemoteStatus, String>>,
-}
-
-/// The remote section: the sign-in, the remote hooks, the orchestrator, and the shell hook.
-pub fn remote_section(facts: &RemoteFacts, now: Timestamp, tz: &TimeZone) -> Section {
-    let mut checks = Vec::new();
-    let status = facts.status.as_ref().and_then(|status| status.as_ref().ok());
-    if let Some(status) = status {
-        checks.extend(sign_in_checks(status.account.as_ref()));
-    }
-    hook_checks(facts.hooks.as_ref().map_err(String::as_str), REMOTE_SETUP, &mut checks);
-    if let Some(status) = status {
-        orchestrator_checks(&facts.title, &status.orchestrator, now, tz, &mut checks);
-    }
-    match &facts.status {
-        None => checks.push(warn(
-            "the remote account and the orchestrator are unknown while the daemon isn't running",
-        )),
-        Some(Err(error)) => checks.push(warn(format!(
-            "the remote account and the orchestrator are unknown: {error}"
-        ))),
-        Some(Ok(_)) => {}
-    }
-    checks.push(match facts.shell_hook {
-        ShellHook {
-            loaded: true,
-            shell: Some(shell),
-        } => pass(format!("the shell hook is loaded in this {} shell", shell.as_str())),
-        ShellHook { loaded: true, .. } => pass("the shell hook is loaded"),
-        ShellHook { loaded: false, shell } => warn(remote::hook_hint(shell)),
-    });
-    Section {
-        title: String::from("remote"),
-        checks,
-    }
-}
-
-fn sign_in_checks(account: Option<&RemoteAccount>) -> Vec<Check> {
-    let Some(account) = account else {
-        return vec![fail(
-            "the remote config isn't signed in; run hotswap remote setup <name> to sign it in",
-        )];
-    };
-    let mut checks = vec![pass(format!(
-        "the remote config is signed in to {}",
-        remote::account_label(account)
-    ))];
-    checks.extend(remote::not_reserve(account).map(warn));
-    checks
-}
-
-/// Whether the orchestrator is connected, and the daemon's last restart of it.
-fn orchestrator_checks(
-    title: &str,
-    orchestrator: &Orchestrator,
-    now: Timestamp,
-    tz: &TimeZone,
-    checks: &mut Vec<Check>,
-) {
-    checks.push(match (orchestrator.state, &orchestrator.link) {
-        (OrchestratorState::Stopped, _) => pass(format!(
-            "the orchestrator \"{title}\" is stopped; hotswap remote <session> starts it"
-        )),
-        (OrchestratorState::Connected, Some(link)) => {
-            pass(format!("the orchestrator \"{title}\" is connected: {link}"))
-        }
-        (OrchestratorState::Connected, None) => pass(format!("the orchestrator \"{title}\" is connected")),
-        (OrchestratorState::Connecting, _) => warn(format!(
-            "the orchestrator \"{title}\" isn't connected yet; hotswap.log says why when it restarts it"
-        )),
-        (OrchestratorState::Other, _) => warn(format!(
-            "the orchestrator \"{title}\" is in a state this hotswap doesn't know"
-        )),
-    });
-    if let Some(restart) = &orchestrator.last_restart {
-        let why = match restart.reason {
-            OrchestratorRestart::Gone => ", because its process was gone",
-            OrchestratorRestart::Offline => ", because Remote Control was not connected",
-            OrchestratorRestart::Slept => ", because the machine slept",
-            OrchestratorRestart::LimitReset => ", because its usage limit reset",
-            OrchestratorRestart::Other => "",
-        };
-        checks.push(pass(format!(
-            "last restart by hotswap: {}{why}",
-            format_time(restart.at.into(), now, tz)
-        )));
-    }
-}
-
 fn os_name(os: &str) -> &str {
     match os {
         "macos" => "macOS",
@@ -488,13 +382,11 @@ fn os_name(os: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use hotswap_protocol::accounts::{self as api, AccountEntry, SetupProblemCode, SignedOut, SignedOutReason, Usage};
-    use hotswap_protocol::remote::LastRestart;
     use jiff::SignedDuration;
 
     use super::*;
-    use crate::remote::attach::Shell;
     use crate::setup::hook_files::EventState;
-    use crate::testing::api::{entry, remote_account};
+    use crate::testing::api::entry;
     use crate::testing::now;
 
     fn healthy() -> HotswapFacts {
@@ -522,7 +414,6 @@ mod tests {
             name: name.to_owned(),
             email: None,
             in_use: false,
-            reserve: false,
             expires_at: None,
             signed_out: None,
             usage: Usage::Unknown {
@@ -962,180 +853,6 @@ mod tests {
             ["the accounts are unknown while the daemon isn't running"]
         );
         assert_eq!(section.checks.len(), 1, "no setup line without the daemon's judgment");
-    }
-
-    fn remote_status(state: OrchestratorState) -> RemoteStatus {
-        RemoteStatus {
-            settings: None,
-            config: "/data/claude-remote".into(),
-            account: Some(remote_account(true)),
-            state: hotswap_protocol::remote::RemoteState::Running,
-            orchestrator: Orchestrator {
-                state,
-                link: (state == OrchestratorState::Connected).then(|| "https://claude.ai/code/session_01".into()),
-                job_id: Some("0f3c9a21".into()),
-                last_restart: None,
-            },
-            remote: vec![],
-            local: vec![],
-        }
-    }
-
-    /// Remote signed in with current hooks, its orchestrator connected, in a zsh with the hook.
-    fn remote_facts() -> RemoteFacts {
-        let mut hooks = hook_facts(
-            vec![("StopFailure", EventState::Current), ("Stop", EventState::Current)],
-            None,
-        );
-        hooks.file = "/data/claude-remote/settings.json".into();
-        RemoteFacts {
-            title: "Remote orchestrator".into(),
-            hooks: Ok(hooks),
-            shell_hook: ShellHook {
-                loaded: true,
-                shell: Some(Shell::Zsh),
-            },
-            status: Some(Ok(remote_status(OrchestratorState::Connected))),
-        }
-    }
-
-    fn remote_lines(facts: &RemoteFacts) -> Vec<String> {
-        render(&[remote_section(facts, now(), &TimeZone::UTC)])
-    }
-
-    #[test]
-    fn a_signed_in_remote_with_current_hooks_a_connected_orchestrator_and_the_shell_hook_passes() {
-        let section = remote_section(&remote_facts(), now(), &TimeZone::UTC);
-        assert_eq!(
-            render(std::slice::from_ref(&section)),
-            [
-                "remote",
-                "  ✓ the remote config is signed in to phone@home.example (phone · reserve)",
-                "  ✓ the hooks in /data/claude-remote/settings.json are current",
-                "  ✓ the orchestrator \"Remote orchestrator\" is connected: https://claude.ai/code/session_01",
-                "  ✓ the shell hook is loaded in this zsh shell",
-            ]
-        );
-        assert!(passed(&[section]));
-    }
-
-    #[test]
-    fn a_remote_config_signed_out_fails_and_an_account_that_isnt_a_reserve_warns() {
-        let mut facts = remote_facts();
-        let mut status = remote_status(OrchestratorState::Stopped);
-        status.account = None;
-        facts.status = Some(Ok(status));
-        let section = remote_section(&facts, now(), &TimeZone::UTC);
-        assert_eq!(
-            texts(&section, Mark::Fail),
-            ["the remote config isn't signed in; run hotswap remote setup <name> to sign it in"]
-        );
-        let mut facts = remote_facts();
-        let mut status = remote_status(OrchestratorState::Connected);
-        status.account = Some(remote_account(false));
-        facts.status = Some(Ok(status));
-        assert_eq!(
-            texts(&remote_section(&facts, now(), &TimeZone::UTC), Mark::Warn),
-            [
-                "hotswap switches Claude Code to phone like any account; make it a reserve account with hotswap \
-                 claude-code reserve phone"
-            ]
-        );
-    }
-
-    #[test]
-    fn missing_or_outdated_remote_hooks_fail_with_remote_setup_as_the_fix() {
-        let mut facts = remote_facts();
-        let mut hooks = hook_facts(
-            vec![("StopFailure", EventState::Missing), ("Stop", EventState::Outdated)],
-            None,
-        );
-        hooks.file = "/data/claude-remote/settings.json".into();
-        facts.hooks = Ok(hooks);
-        let section = remote_section(&facts, now(), &TimeZone::UTC);
-        assert_eq!(
-            texts(&section, Mark::Fail),
-            [
-                "/data/claude-remote/settings.json lacks hotswap's StopFailure hook; run hotswap remote setup",
-                "/data/claude-remote/settings.json has an outdated hotswap Stop hook; run hotswap remote setup",
-            ]
-        );
-        assert!(!passed(&[section]));
-    }
-
-    #[test]
-    fn a_loaded_hook_in_a_shell_this_build_does_not_know_still_passes() {
-        let facts = RemoteFacts {
-            shell_hook: ShellHook {
-                loaded: true,
-                shell: None,
-            },
-            ..remote_facts()
-        };
-        assert!(remote_lines(&facts).contains(&"  ✓ the shell hook is loaded".to_owned()));
-    }
-
-    #[test]
-    fn a_stopped_orchestrator_passes_and_one_still_connecting_warns_with_its_last_restart() {
-        let stopped = RemoteFacts {
-            status: Some(Ok(remote_status(OrchestratorState::Stopped))),
-            ..remote_facts()
-        };
-        assert!(remote_lines(&stopped).contains(
-            &"  ✓ the orchestrator \"Remote orchestrator\" is stopped; hotswap remote <session> starts it".to_owned()
-        ));
-        let mut status = remote_status(OrchestratorState::Connecting);
-        status.orchestrator.last_restart = Some(LastRestart {
-            at: "2026-11-07T11:40:00Z".parse::<Timestamp>().unwrap().into(),
-            reason: OrchestratorRestart::Gone,
-        });
-        let connecting = RemoteFacts {
-            status: Some(Ok(status)),
-            ..remote_facts()
-        };
-        let section = remote_section(&connecting, now(), &TimeZone::UTC);
-        assert_eq!(
-            texts(&section, Mark::Warn),
-            ["the orchestrator \"Remote orchestrator\" isn't connected yet; hotswap.log says why when it restarts it"]
-        );
-        assert!(
-            texts(&section, Mark::Pass).contains(&"last restart by hotswap: 11:40 AM, because its process was gone")
-        );
-    }
-
-    #[test]
-    fn a_shell_without_the_hook_warns_with_the_line_to_add() {
-        let facts = RemoteFacts {
-            shell_hook: ShellHook {
-                loaded: false,
-                shell: Some(Shell::Zsh),
-            },
-            ..remote_facts()
-        };
-        assert_eq!(
-            texts(&remote_section(&facts, now(), &TimeZone::UTC), Mark::Warn),
-            [
-                "the shell hook isn't loaded, so a moved session doesn't come back in its terminal by itself; add \
-                 eval \"$(hotswap init zsh)\" to ~/.zshrc"
-            ]
-        );
-    }
-
-    #[test]
-    fn without_the_daemon_the_remote_account_and_the_orchestrator_are_unknown() {
-        let facts = RemoteFacts {
-            status: None,
-            ..remote_facts()
-        };
-        assert_eq!(
-            remote_lines(&facts),
-            [
-                "remote",
-                "  ✓ the hooks in /data/claude-remote/settings.json are current",
-                "  ! the remote account and the orchestrator are unknown while the daemon isn't running",
-                "  ✓ the shell hook is loaded in this zsh shell",
-            ]
-        );
     }
 
     #[test]

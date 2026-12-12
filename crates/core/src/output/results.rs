@@ -49,7 +49,6 @@ pub fn text(outcome: &Outcome) -> Text {
             app, account, warnings, ..
         } => Text::warned(switched(*app, account), warnings),
         Outcome::AlreadyOn { app, account } => Text::line(format!("{}: already on {}", app_name(*app), account.name)),
-        Outcome::ReserveSet { app, account } => Text::line(reserve_set(*app, account)),
         Outcome::Renamed { old_name, account, .. } => Text::line(messages::renamed(old_name, &account.name)),
         Outcome::Removed { app, account } => Text::line(messages::removed(app_name(*app), &account.name)),
         Outcome::ResetSpent { active, .. } => {
@@ -85,15 +84,7 @@ pub fn text(outcome: &Outcome) -> Text {
             text
         }
         Outcome::SignInUnconfirmed { app } => Text::line(messages::sign_in_unconfirmed(app_name(*app))),
-        // The remote commands print their results in their own view, which knows the command's shell.
-        Outcome::RemoteStatus { .. }
-        | Outcome::RemoteSetUp { .. }
-        | Outcome::RemoteMoved { .. }
-        | Outcome::RemoteMovedBack { .. }
-        | Outcome::RemoteRemoved { .. }
-        | Outcome::RemoteAttach { .. }
-        | Outcome::NothingQueued { .. }
-        | Outcome::Accounts { .. }
+        Outcome::Accounts { .. }
         | Outcome::Verified { .. }
         | Outcome::Settings { .. }
         | Outcome::Continue { .. }
@@ -124,15 +115,6 @@ fn switched(app: api::App, account: &AccountEntry) -> String {
         ""
     };
     format!("{}: switched to {}{email}{usage}{codex}", app_name(app), account.name)
-}
-
-fn reserve_set(app: api::App, account: &AccountEntry) -> String {
-    let (app, name) = (app_name(app), &account.name);
-    if account.reserve {
-        format!("{app}: {name} is a reserve account: hotswap switches to it only when every other account is out")
-    } else {
-        format!("{app}: {name} is no longer a reserve account")
-    }
 }
 
 /// What to do once the desktop app is open at its sign-in screen.
@@ -234,29 +216,6 @@ mod tests {
 
     #[test]
     fn account_results_read_as_specified() {
-        let spare = AccountEntry {
-            reserve: true,
-            ..account("spare", usage(1.0, 1.0))
-        };
-        assert_eq!(
-            text(&Outcome::ReserveSet {
-                app: api::App::Codex,
-                account: spare.clone()
-            })
-            .lines,
-            ["codex: spare is a reserve account: hotswap switches to it only when every other account is out"]
-        );
-        assert_eq!(
-            text(&Outcome::ReserveSet {
-                app: api::App::Codex,
-                account: AccountEntry {
-                    reserve: false,
-                    ..spare
-                }
-            })
-            .lines,
-            ["codex: spare is no longer a reserve account"]
-        );
         assert_eq!(
             text(&Outcome::Renamed {
                 app: api::App::Codex,

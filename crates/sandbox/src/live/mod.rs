@@ -10,7 +10,6 @@
 //! `bin` folder, it acts as that program (see [`stand_in`]).
 
 mod commands;
-mod remote;
 mod root;
 mod script;
 mod setup;

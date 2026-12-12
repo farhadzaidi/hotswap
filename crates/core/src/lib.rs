@@ -13,7 +13,6 @@ pub mod naming;
 pub mod output;
 pub mod paths;
 pub mod refusal;
-pub mod remote;
 pub mod secret;
 pub mod service;
 pub mod session;

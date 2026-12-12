@@ -161,26 +161,17 @@ fn next_with_one_account_says_another_is_needed() {
 }
 
 #[test]
-fn rename_reserve_and_remove_change_the_list() {
+fn rename_and_remove_change_the_list() {
     let machine = two_claude_code_accounts();
 
     assert_eq!(
         machine.run("claude-code rename work job").stdout,
         "renamed work to job\n"
     );
-    assert_eq!(
-        machine.run("claude-code reserve job").stdout,
-        "claude-code: job is a reserve account: hotswap switches to it only when every other account is out\n"
-    );
     let list = machine.run("claude-code list").stdout;
     assert!(list.contains("job"), "{list}");
-    assert!(list.contains("reserve"), "{list}");
     // The email still names the old handle; no row is named `work`.
     assert!(!list.contains(" work "), "{list}");
-    assert_eq!(
-        machine.run("claude-code reserve job off").stdout,
-        "claude-code: job is no longer a reserve account\n"
-    );
 
     let refused = machine.run("claude-code remove personal");
     assert_eq!(refused.code, Some(1));
@@ -203,7 +194,6 @@ fn commands_that_change_claude_code_refuse_while_their_environment_bypasses_the_
     for args in [
         "claude-code use work",
         "claude-code next",
-        "claude-code reserve work",
         "claude-code rename work job",
         "claude-code remove work",
         "claude-code login",
@@ -225,10 +215,7 @@ fn commands_that_change_claude_code_refuse_while_their_environment_bypasses_the_
 
     assert_eq!(machine.claude_code_active().as_deref(), Some("personal"));
     let list = machine.run("claude-code list").stdout;
-    assert!(
-        list.contains("work") && !list.contains("job") && !list.contains("reserve"),
-        "{list}"
-    );
+    assert!(list.contains("work") && !list.contains("job"), "{list}");
     assert!(machine.run("claude-code use work").succeeded());
 }
 
@@ -266,11 +253,7 @@ fn a_missing_desktop_apps_records_commands_still_reach_its_saved_accounts() {
 
     // Nothing is saved for the desktop app here, so reaching its accounts at all says no account is
     // named so, where the app's absence used to refuse first.
-    for args in [
-        "claude-desktop reserve work",
-        "claude-desktop rename work job",
-        "claude-desktop remove work",
-    ] {
+    for args in ["claude-desktop rename work job", "claude-desktop remove work"] {
         let run = machine.run(args);
         assert_eq!(run.code, Some(1), "{args}: {run:?}");
         assert_eq!(

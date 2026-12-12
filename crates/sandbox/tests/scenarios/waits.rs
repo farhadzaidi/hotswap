@@ -5,7 +5,7 @@ use hotswap_core::model::{App, Service};
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::Request;
 use hotswap_protocol::settings::AutoSwapSetting;
-use hotswap_sandbox::{Scenario, Verdict, by_name, stop_failure};
+use hotswap_sandbox::{Scenario, Verdict, stop_failure};
 use jiff::SignedDuration;
 
 use crate::{mins, out_until, secs, wake};
@@ -85,24 +85,6 @@ async fn an_active_login_whose_token_expired_during_the_wait_wakes_once_its_own_
     );
     assert_eq!(s.world.active_handle(CODE).as_deref(), Some("personal"));
     assert!(s.logged_line("claude-code: the active account is back, so session s1 wakes"));
-}
-
-#[tokio::test]
-async fn a_reserve_account_is_used_before_waiting() {
-    let mut s = Scenario::two(CODE).await;
-    s.request(Request::AccountsSetReserve {
-        app: CODE.into(),
-        account: by_name("work"),
-        on: true,
-        environment: None,
-    })
-    .await
-    .unwrap();
-    s.world.set_used(ANTHROPIC, "work", 70.0, 0.0);
-    out_until(&s, ANTHROPIC, "personal", mins(60));
-
-    assert_eq!(s.hook(stop_failure("s1")).await, wake("work"));
-    assert_eq!(s.world.active_handle(CODE).as_deref(), Some("work"));
 }
 
 #[tokio::test]
