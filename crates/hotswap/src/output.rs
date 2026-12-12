@@ -274,8 +274,16 @@ mod tests {
 
     #[test]
     fn the_list_says_an_app_whose_command_isnt_on_this_commands_path_isnt_installed() {
-        // The test's machine has no `PATH`, so no `codex`, whatever the daemon's snapshot says.
-        let shown = text(&reply(snapshot()), &list(false), &format(), &env()).unwrap();
+        // No `PATH`, and the settings put the Codex app, whose bundled `codex` also counts, where nothing
+        // is: so no `codex` on any machine, whatever the daemon's snapshot says.
+        let dir = tempfile::tempdir().unwrap();
+        let settings = json!({"paths": {"codex_app": dir.path().join("ChatGPT.app")}});
+        std::fs::write(dir.path().join("settings.json"), settings.to_string()).unwrap();
+        let env = Env {
+            folders: Folders::moved_to(dir.path().to_owned()),
+            ..env()
+        };
+        let shown = text(&reply(snapshot()), &list(false), &format(), &env).unwrap();
         assert!(
             shown
                 .lines

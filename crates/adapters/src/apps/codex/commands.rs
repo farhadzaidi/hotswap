@@ -247,7 +247,14 @@ mod tests {
 
         let cli = |configured: &Path, search: ProgramSearch| Cli::new(Some(configured), None, Path::new("/h"), search);
         assert_eq!(cli(&configured, path.clone()).program(), configured);
-        assert_eq!(cli(&missing, path).program(), found);
+        // Windows names a file with the extension as `PATHEXT` spells it, `codex.EXE`, and file names
+        // there ignore case.
+        let program = cli(&missing, path).program();
+        if cfg!(windows) {
+            assert!(program.as_os_str().eq_ignore_ascii_case(&found), "{program:?}");
+        } else {
+            assert_eq!(program, found);
+        }
         assert_eq!(
             cli(&missing, ProgramSearch::default()).program(),
             PathBuf::from("codex")
