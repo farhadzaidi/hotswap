@@ -53,7 +53,7 @@ impl<P: Ports> Engine<P> {
             .await;
         let candidates = self.candidates(app, &reads);
         let now = self.now();
-        let chosen = pick::next(&candidates, current.as_ref(), now)
+        let chosen = pick::next(&candidates, current.as_ref(), self.settings.early_switch(), now)
             .map_err(|pick::TooFewAccounts| Refusal::TooFewAccounts)?
             .map(|candidate| candidate.key.clone());
         let Some(key) = chosen else {
@@ -124,8 +124,12 @@ impl<P: Ports> Engine<P> {
         Ok(Answer::Removed { app, key, name })
     }
 
-    /// The app's saved logins as account choice sees them, in saved order.
+    /// The app's saved logins as account choice sees them, in saved order. The other Claude app's account is
+    /// the one it was last seen using, so a hook never reads that app's login.
     pub(crate) fn candidates(&self, app: App, reads: &Reads) -> Vec<Candidate> {
+        let other_app = app
+            .other_claude_app()
+            .and_then(|other| self.state.app(other).last_active);
         self.state
             .logins(app)
             .map(|(saved, login)| {
@@ -133,6 +137,7 @@ impl<P: Ports> Engine<P> {
                 Candidate {
                     signed_out: login.meta.signed_out.is_some(),
                     usage: reads.get(&(app, key.clone())).and_then(Read::usage),
+                    other_app: other_app.as_ref() == Some(&key),
                     key,
                 }
             })

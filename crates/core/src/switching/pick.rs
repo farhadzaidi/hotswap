@@ -9,6 +9,21 @@ use crate::model::AccountKey;
 use crate::time::shift;
 use crate::usage::Usage;
 
+/// The usage points added to the other Claude app's account, so a choice takes it only when it has this much
+/// more room than the rest. Two apps on one account drain its 5-hour window twice as fast.
+const OTHER_APP_POINTS: f64 = 20.0;
+
+/// Accounts within this many usage points of the best one are a near tie, which the weekly reset can break.
+const NEAR_TIE_POINTS: f64 = 10.0;
+
+/// The highest peak usage at which a near tie is broken by the weekly reset, so the choice doesn't land on
+/// an account close to the early-switch percentage.
+const NEAR_TIE_MAX_PERCENT: f64 = 75.0;
+
+/// Weekly resets are compared in steps of this length, counted from now: a near tie goes to an account only
+/// when its reset falls in an earlier step.
+const WEEKLY_RESET_STEP: SignedDuration = SignedDuration::from_hours(12);
+
 /// One of an app's saved logins, as account choice sees it. Callers pass them in saved order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
@@ -16,6 +31,8 @@ pub struct Candidate {
     pub signed_out: bool,
     /// `None` when the usage is unknown.
     pub usage: Option<Usage>,
+    /// The other Claude app was last seen using this account, so a choice spares it.
+    pub other_app: bool,
 }
 
 impl Candidate {
@@ -29,8 +46,8 @@ impl Candidate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooFewAccounts;
 
-/// The account to switch to from `current`: another login with room, preferring the lowest peak usage,
-/// then known usage, then saved order starting after `current`.
+/// The account to switch to from `current`: another login with room, by the account-choice ranking
+/// ([`ranked`]). `threshold` is the early-switch percentage, `None` when the early switch is off.
 /// `None` when no other account has room. `current` is `None` when the active account is unknown.
 ///
 /// # Errors
@@ -39,12 +56,13 @@ pub struct TooFewAccounts;
 pub fn next<'a>(
     logins: &'a [Candidate],
     current: Option<&AccountKey>,
+    threshold: Option<u8>,
     now: Timestamp,
 ) -> Result<Option<&'a Candidate>, TooFewAccounts> {
     if logins.len() < 2 {
         return Err(TooFewAccounts);
     }
-    Ok(ranked(logins, current, now, |login| login.has_room(now)))
+    Ok(ranked(logins, current, threshold, now, |login| login.has_room(now)))
 }
 
 /// Why an early check switches.
@@ -136,8 +154,8 @@ pub fn early_reads_others(active: &Usage, threshold: Option<u8>, now: Timestamp)
 }
 
 /// The check's switch, once it has read every account. An out active account switches as at a limit.
-/// Otherwise it moves only off an account at `threshold` percent, and only to a known account below it
-/// with the most room. With the early switch off, only an out account moves.
+/// Otherwise it moves only off an account at `threshold` percent, and only to a known account below it,
+/// chosen by the usual ranking. With the early switch off, only an out account moves.
 pub fn early<'a>(
     logins: &'a [Candidate],
     current: &AccountKey,
@@ -146,19 +164,19 @@ pub fn early<'a>(
 ) -> Option<EarlySwitch<'a>> {
     let active = logins.iter().find(|login| &login.key == current)?;
     if !active.has_room(now) {
-        let to = next(logins, Some(current), now).ok().flatten()?;
+        let to = next(logins, Some(current), threshold, now).ok().flatten()?;
         return Some(EarlySwitch {
             to,
             reason: EarlyReason::ActiveOut,
         });
     }
-    let threshold = f64::from(threshold?);
+    let percent = f64::from(threshold?);
     let active_peak = active.usage?.peak(now);
-    if active_peak < threshold {
+    if active_peak < percent {
         return None;
     }
-    let to = ranked(logins, Some(current), now, |login| {
-        login.has_room(now) && login.usage.is_some_and(|usage| usage.peak(now) < threshold)
+    let to = ranked(logins, Some(current), threshold, now, |login| {
+        login.has_room(now) && login.usage.is_some_and(|usage| usage.peak(now) < percent)
     })?;
     Some(EarlySwitch {
         to,
@@ -176,10 +194,15 @@ pub fn first_back(logins: &[Candidate], now: Timestamp) -> Option<(&Candidate, T
         .min_by_key(|&(_, back)| back)
 }
 
-/// The best login other than `current` that passes `eligible`, by the account-choice ranking.
+/// The best login other than `current` that passes `eligible`, by the account-choice ranking: known usage
+/// below `threshold` first, then known usage at or above it, then unknown usage; within those, the lowest
+/// peak, counting the other Claude app's account as fuller; then any account before the other app's; then
+/// saved order starting after `current`. A near tie then goes to the account whose weekly window resets
+/// first, since its unused room expires first.
 fn ranked<'a>(
     logins: &'a [Candidate],
     current: Option<&AccountKey>,
+    threshold: Option<u8>,
     now: Timestamp,
     eligible: impl Fn(&Candidate) -> bool,
 ) -> Option<&'a Candidate> {
@@ -187,36 +210,107 @@ fn ranked<'a>(
     let start = current
         .and_then(|key| logins.iter().position(|login| &login.key == key))
         .map_or(0, |position| position + 1);
-    logins
+    let mut ranked: Vec<Ranked<'_>> = logins
         .iter()
         .enumerate()
         .filter(|(_, login)| current != Some(&login.key) && eligible(login))
-        .map(|(index, login)| Ranked {
-            login,
-            peak: login.usage.map(|usage| usage.peak(now)),
-            after_current: (index + count - start) % count,
-        })
-        .min_by(Ranked::compare)
-        .map(|ranked| ranked.login)
+        .map(|(index, login)| Ranked::new(login, threshold, (index + count - start) % count, now))
+        .collect();
+    ranked.sort_by(Ranked::compare);
+    let (best, rest) = ranked.split_first()?;
+    let Some(best_peak) = best
+        .peak
+        .filter(|&peak| !best.login.other_app && peak <= NEAR_TIE_MAX_PERCENT)
+    else {
+        return Some(best.login);
+    };
+    let near_tie = |rival: &&Ranked<'_>| {
+        rival.tier == best.tier
+            && !rival.login.other_app
+            && rival
+                .peak
+                .is_some_and(|peak| peak <= NEAR_TIE_MAX_PERCENT && peak - best_peak <= NEAR_TIE_POINTS)
+    };
+    let chosen = rest.iter().filter(near_tie).fold(best, |chosen, rival| {
+        if resets_sooner(rival.weekly_step, chosen.weekly_step) {
+            rival
+        } else {
+            chosen
+        }
+    });
+    Some(chosen.login)
+}
+
+/// Whether a weekly reset in step `a` comes before one in step `b`; no reset comes last.
+fn resets_sooner(a: Option<i64>, b: Option<i64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a < b,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// Where a login stands among the others, as account choice ranks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    /// Known usage below the early-switch percentage, or any known usage with the early switch off.
+    Below,
+    /// Known usage at or above the early-switch percentage, which the next early check would leave.
+    AtThreshold,
+    Unknown,
 }
 
 struct Ranked<'a> {
     login: &'a Candidate,
+    tier: Tier,
     /// `None` when the usage is unknown.
     peak: Option<f64>,
+    /// The 12-hour step from now in which the weekly window resets; `None` with no reset ahead.
+    weekly_step: Option<i64>,
     /// Position in saved order, counting from the login after the current one and wrapping around.
     after_current: usize,
 }
 
-impl Ranked<'_> {
+impl<'a> Ranked<'a> {
+    fn new(login: &'a Candidate, threshold: Option<u8>, after_current: usize, now: Timestamp) -> Self {
+        let peak = login.usage.map(|usage| usage.peak(now));
+        let tier = match peak {
+            None => Tier::Unknown,
+            Some(peak) if threshold.is_some_and(|threshold| peak >= f64::from(threshold)) => Tier::AtThreshold,
+            Some(_) => Tier::Below,
+        };
+        let weekly_step = login
+            .usage
+            .and_then(|usage| usage.weekly?.resets_at)
+            .filter(|&at| at > now)
+            .map(|at| at.duration_since(now).as_secs() / WEEKLY_RESET_STEP.as_secs());
+        Self {
+            login,
+            tier,
+            peak,
+            weekly_step,
+            after_current,
+        }
+    }
+
+    /// The peak the ranking compares: the other Claude app's account counts as fuller.
+    fn ranked_peak(&self) -> Option<f64> {
+        let spared = if self.login.other_app { OTHER_APP_POINTS } else { 0.0 };
+        self.peak.map(|peak| peak + spared)
+    }
+
     fn compare(a: &Self, b: &Self) -> Ordering {
-        let by_peak = match (a.peak, b.peak) {
+        let by_peak = match (a.ranked_peak(), b.ranked_peak()) {
             (Some(a), Some(b)) => a.total_cmp(&b),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
         };
-        by_peak.then_with(|| a.after_current.cmp(&b.after_current))
+        a.tier
+            .cmp(&b.tier)
+            .then(by_peak)
+            .then_with(|| a.login.other_app.cmp(&b.login.other_app))
+            .then_with(|| a.after_current.cmp(&b.after_current))
     }
 }
 
@@ -229,15 +323,168 @@ mod tests {
     use crate::usage::Window;
 
     fn next_name(logins: &[Candidate], current: &str) -> Option<String> {
-        next(logins, Some(&key(current)), now())
+        chosen(logins, current, None)
+    }
+
+    /// The choice from `current` with the early switch at `threshold`.
+    fn chosen(logins: &[Candidate], current: &str, threshold: Option<u8>) -> Option<String> {
+        next(logins, Some(&key(current)), threshold, now())
             .unwrap()
             .map(|login| login.key.as_str().replace("/org", ""))
+    }
+
+    /// The other Claude app's account.
+    fn other_app(login: Candidate) -> Candidate {
+        Candidate {
+            other_app: true,
+            ..login
+        }
+    }
+
+    /// A login at `percent` on its 5-hour window, whose weekly window resets in `hours`.
+    fn resetting(name: &str, percent: f64, hours: i64) -> Candidate {
+        let mut login = login(name, percent, 0.0);
+        login.usage = Some(Usage {
+            five_hour: Some(window(percent, 60)),
+            weekly: Some(window(0.0, hours * 60)),
+        });
+        login
     }
 
     #[test]
     fn choosing_needs_two_saved_logins() {
         let logins = [login("a", 0.0, 0.0)];
-        assert_eq!(next(&logins, Some(&key("a")), now()), Err(TooFewAccounts));
+        assert_eq!(next(&logins, Some(&key("a")), None, now()), Err(TooFewAccounts));
+    }
+
+    #[test]
+    fn the_other_claude_apps_account_counts_as_twenty_points_fuller() {
+        let spared = |b: f64, c: f64| {
+            [
+                login("a", 100.0, 0.0),
+                other_app(login("b", b, 0.0)),
+                login("c", c, 0.0),
+            ]
+        };
+        assert_eq!(next_name(&spared(10.0, 25.0), "a").as_deref(), Some("c"));
+        assert_eq!(next_name(&spared(0.0, 25.0), "a").as_deref(), Some("b"));
+        // At exactly 20 points it ties, and loses the tie whatever the saved order.
+        assert_eq!(next_name(&spared(0.0, 20.0), "a").as_deref(), Some("c"));
+        let reordered = [
+            login("a", 100.0, 0.0),
+            login("c", 20.0, 0.0),
+            other_app(login("b", 0.0, 0.0)),
+        ];
+        assert_eq!(next_name(&reordered, "a").as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn the_other_claude_apps_account_is_chosen_when_it_alone_has_room() {
+        let logins = [
+            login("a", 100.0, 0.0),
+            other_app(login("b", 50.0, 0.0)),
+            login("c", 100.0, 0.0),
+        ];
+        assert_eq!(next_name(&logins, "a").as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn the_other_claude_apps_account_loses_a_tie_on_unknown_usage() {
+        let logins = [login("a", 100.0, 0.0), other_app(unknown("b")), unknown("c")];
+        assert_eq!(next_name(&logins, "a").as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn accounts_below_the_early_switch_percentage_come_before_the_rest() {
+        let logins = [
+            login("a", 100.0, 0.0),
+            other_app(login("b", 75.0, 0.0)),
+            login("c", 94.0, 0.0),
+        ];
+        assert_eq!(chosen(&logins, "a", Some(90)).as_deref(), Some("b"));
+        assert_eq!(
+            chosen(&logins, "a", None).as_deref(),
+            Some("c"),
+            "with the early switch off"
+        );
+        let unknown_last = [login("a", 100.0, 0.0), unknown("b"), login("c", 95.0, 0.0)];
+        assert_eq!(chosen(&unknown_last, "a", Some(90)).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn among_near_ties_the_account_whose_weekly_window_resets_first_wins() {
+        let pick = |b: Candidate, c: Candidate| chosen(&[login("a", 100.0, 0.0), b, c], "a", Some(90));
+        assert_eq!(
+            pick(resetting("b", 10.0, 140), resetting("c", 18.0, 30)).as_deref(),
+            Some("c")
+        );
+        assert_eq!(
+            pick(resetting("b", 10.0, 140), resetting("c", 25.0, 30)).as_deref(),
+            Some("b"),
+            "more than 10 points apart"
+        );
+        assert_eq!(
+            pick(resetting("b", 10.0, 140), resetting("c", 15.0, 134)).as_deref(),
+            Some("b"),
+            "in the same 12-hour step"
+        );
+        assert_eq!(
+            pick(resetting("b", 78.0, 140), resetting("c", 80.0, 30)).as_deref(),
+            Some("b"),
+            "above 75%, room decides"
+        );
+        assert_eq!(
+            pick(resetting("b", 70.0, 140), resetting("c", 78.0, 30)).as_deref(),
+            Some("b"),
+            "never a rival above 75%"
+        );
+        assert_eq!(
+            pick(resetting("b", 10.0, 20), resetting("c", 18.0, -1)).as_deref(),
+            Some("b"),
+            "a reset time already past counts as no reset"
+        );
+        assert_eq!(
+            pick(resetting("b", 10.0, 140), other_app(resetting("c", 0.0, 30))).as_deref(),
+            Some("b"),
+            "never the other app's account"
+        );
+        assert_eq!(
+            pick(other_app(resetting("b", 0.0, 140)), resetting("c", 25.0, 30)).as_deref(),
+            Some("b"),
+            "the other app's account, more than 20 points ahead, keeps its win"
+        );
+        let early_tier = [
+            login("a", 100.0, 0.0),
+            resetting("b", 45.0, 140),
+            resetting("c", 55.0, 30),
+        ];
+        assert_eq!(
+            chosen(&early_tier, "a", Some(50)).as_deref(),
+            Some("b"),
+            "never a rival an early switch would leave"
+        );
+    }
+
+    #[test]
+    fn the_earliest_of_several_near_ties_wins_and_a_tie_keeps_the_ranking() {
+        let logins = [
+            login("a", 100.0, 0.0),
+            resetting("b", 10.0, 140),
+            resetting("c", 12.0, 50),
+            resetting("d", 14.0, 30),
+            resetting("e", 16.0, 30),
+        ];
+        assert_eq!(next_name(&logins, "a").as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn codex_without_another_app_still_breaks_near_ties_by_the_weekly_reset() {
+        let logins = [
+            login("a", 100.0, 0.0),
+            resetting("b", 5.0, 100),
+            resetting("c", 12.0, 10),
+        ];
+        assert_eq!(chosen(&logins, "a", Some(90)).as_deref(), Some("c"));
     }
 
     #[test]
@@ -296,7 +543,7 @@ mod tests {
     #[test]
     fn ties_follow_saved_order_when_the_active_account_is_unknown() {
         let logins = [unknown("a"), unknown("b")];
-        let chosen = next(&logins, None, now()).unwrap().unwrap();
+        let chosen = next(&logins, None, None, now()).unwrap().unwrap();
         assert_eq!(chosen.key, key("a"));
     }
 
@@ -477,12 +724,14 @@ mod tests {
         )
     }
 
+    /// Saved logins, at most one of them the other Claude app's account.
     fn arb_logins() -> impl Strategy<Value = Vec<Candidate>> {
         let login = (
             proptest::bool::weighted(0.15),
             proptest::option::weighted(0.85, (arb_window(), arb_window())),
         );
-        proptest::collection::vec(login, 2..8).prop_map(|logins| {
+        let logins = proptest::collection::vec(login, 2..8);
+        (logins, proptest::option::of(0usize..8)).prop_map(|(logins, other_app)| {
             logins
                 .into_iter()
                 .enumerate()
@@ -490,45 +739,123 @@ mod tests {
                     key: key(&format!("acct{i}")),
                     signed_out,
                     usage: usage.map(|(five_hour, weekly)| Usage { five_hour, weekly }),
+                    other_app: other_app == Some(i),
                 })
                 .collect()
         })
     }
 
+    /// An early-switch percentage, or none.
+    fn arb_threshold() -> impl Strategy<Value = Option<u8>> {
+        proptest::option::of(50u8..=99)
+    }
+
+    /// The logins with room other than `current`.
+    fn rivals<'a>(logins: &'a [Candidate], current: &'a AccountKey) -> impl Iterator<Item = &'a Candidate> {
+        logins.iter().filter(move |l| &l.key != current && l.has_room(now()))
+    }
+
     proptest! {
         #[test]
-        fn the_choice_is_never_the_current_account(logins in arb_logins(), current in 0usize..8) {
+        fn the_choice_is_never_the_current_account(
+            logins in arb_logins(),
+            current in 0usize..8,
+            threshold in arb_threshold(),
+        ) {
             let current = &logins[current % logins.len()].key;
-            if let Some(chosen) = next(&logins, Some(current), now()).unwrap() {
+            if let Some(chosen) = next(&logins, Some(current), threshold, now()).unwrap() {
                 prop_assert_ne!(&chosen.key, current);
             }
         }
 
         #[test]
-        fn the_choice_always_has_room(logins in arb_logins(), current in 0usize..8) {
+        fn the_choice_always_has_room(logins in arb_logins(), current in 0usize..8, threshold in arb_threshold()) {
             let current = &logins[current % logins.len()].key;
-            if let Some(chosen) = next(&logins, Some(current), now()).unwrap() {
+            if let Some(chosen) = next(&logins, Some(current), threshold, now()).unwrap() {
                 prop_assert!(chosen.has_room(now()));
             }
         }
 
         #[test]
-        fn an_account_is_chosen_whenever_another_has_room(logins in arb_logins(), current in 0usize..8) {
+        fn an_account_is_chosen_whenever_another_has_room(
+            logins in arb_logins(),
+            current in 0usize..8,
+            threshold in arb_threshold(),
+        ) {
             let current = &logins[current % logins.len()].key;
-            let any_room = logins.iter().any(|l| &l.key != current && l.has_room(now()));
-            prop_assert_eq!(next(&logins, Some(current), now()).unwrap().is_some(), any_room);
+            let any_room = rivals(&logins, current).next().is_some();
+            prop_assert_eq!(next(&logins, Some(current), threshold, now()).unwrap().is_some(), any_room);
         }
 
         #[test]
-        fn no_other_account_with_room_has_a_lower_known_peak(logins in arb_logins(), current in 0usize..8) {
+        fn known_usage_is_chosen_whenever_another_account_with_room_has_it(
+            logins in arb_logins(),
+            current in 0usize..8,
+            threshold in arb_threshold(),
+        ) {
             let current = &logins[current % logins.len()].key;
-            if let Some(chosen) = next(&logins, Some(current), now()).unwrap()
+            if let Some(chosen) = next(&logins, Some(current), threshold, now()).unwrap()
+                && chosen.usage.is_none()
+            {
+                prop_assert!(rivals(&logins, current).all(|l| l.usage.is_none()));
+            }
+        }
+
+        #[test]
+        fn an_account_at_the_early_switch_percentage_is_chosen_only_when_none_with_room_is_below(
+            logins in arb_logins(),
+            current in 0usize..8,
+            threshold in 50u8..=99,
+        ) {
+            let current = &logins[current % logins.len()].key;
+            let below = |l: &Candidate| l.usage.is_some_and(|u| u.peak(now()) < f64::from(threshold));
+            if let Some(chosen) = next(&logins, Some(current), Some(threshold), now()).unwrap()
+                && !below(chosen)
+            {
+                prop_assert!(!rivals(&logins, current).any(below));
+            }
+        }
+
+        #[test]
+        fn no_other_account_has_clearly_more_room_than_the_choice(
+            logins in arb_logins(),
+            current in 0usize..8,
+        ) {
+            // Without the early switch, every known account is in one group: only the other app's penalty
+            // and a near tie on the weekly reset can pass over an account with more room.
+            let current = &logins[current % logins.len()].key;
+            if let Some(chosen) = next(&logins, Some(current), None, now()).unwrap()
                 && let Some(chosen_usage) = chosen.usage
             {
                 let chosen_peak = chosen_usage.peak(now());
-                let rivals = logins.iter().filter(|l| &l.key != current && l.has_room(now()));
-                for usage in rivals.filter_map(|l| l.usage) {
-                    prop_assert!(usage.peak(now()) >= chosen_peak);
+                for rival in rivals(&logins, current).filter(|l| l.usage.is_some()) {
+                    let peak = rival.usage.map_or(0.0, |u| u.peak(now()));
+                    if peak >= chosen_peak {
+                        continue;
+                    }
+                    let spared = rival.other_app && peak + OTHER_APP_POINTS >= chosen_peak;
+                    let near_tie = !chosen.other_app
+                        && chosen_peak <= NEAR_TIE_MAX_PERCENT
+                        && chosen_peak - peak <= NEAR_TIE_POINTS;
+                    prop_assert!(spared || near_tie, "{rival:?} has more room than {chosen:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_other_apps_account_is_chosen_only_when_it_has_more_than_twenty_points_more_room(
+            logins in arb_logins(),
+            current in 0usize..8,
+        ) {
+            let current = &logins[current % logins.len()].key;
+            if let Some(chosen) = next(&logins, Some(current), None, now()).unwrap()
+                && chosen.other_app
+                && let Some(chosen_usage) = chosen.usage
+            {
+                let chosen_peak = chosen_usage.peak(now());
+                // Unknown usage ranks after any known usage, the other app's included.
+                for usage in rivals(&logins, current).filter(|l| !l.other_app).filter_map(|l| l.usage) {
+                    prop_assert!(usage.peak(now()) > chosen_peak + OTHER_APP_POINTS);
                 }
             }
         }

@@ -275,6 +275,7 @@ impl<P: Ports> Engine<P> {
             logins: &candidates,
             active: key.as_ref(),
             can_switch,
+            threshold: self.settings.early_switch(),
             last_switch,
             failures,
             settle: self.settings.settle(),

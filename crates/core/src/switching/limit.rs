@@ -32,6 +32,8 @@ pub struct LimitInput<'a> {
     pub active: Option<&'a AccountKey>,
     /// Whether a switch would keep the active login; one that would lose it never happens.
     pub can_switch: bool,
+    /// The early-switch percentage, which account choice ranks by; `None` when the early switch is off.
+    pub threshold: Option<u8>,
     pub last_switch: Option<Timestamp>,
     /// This session's failures, including the one being decided.
     pub failures: &'a [Failure],
@@ -144,7 +146,10 @@ pub fn decide(input: &LimitInput<'_>) -> LimitDecision {
         })
         .count();
     if failures_since_settle >= 2 {
-        return match pick::next(input.logins, Some(&active.key), now).ok().flatten() {
+        return match pick::next(input.logins, Some(&active.key), input.threshold, now)
+            .ok()
+            .flatten()
+        {
             Some(to) => switch(input, to, Reason::FailedTwice),
             None => stay(false, Reason::FailedTwiceNoOtherRoom),
         };
@@ -153,7 +158,10 @@ pub fn decide(input: &LimitInput<'_>) -> LimitDecision {
 }
 
 fn switch_or_wait(input: &LimitInput<'_>, reason: Reason) -> LimitDecision {
-    if let Some(to) = pick::next(input.logins, input.active, input.now).ok().flatten() {
+    if let Some(to) = pick::next(input.logins, input.active, input.threshold, input.now)
+        .ok()
+        .flatten()
+    {
         return switch(input, to, reason);
     }
     // A first reset past the hook's timeout still waits as long as the hook may run, so a new account, a
@@ -227,6 +235,7 @@ mod tests {
                 logins: &self.logins,
                 active: self.active.as_ref(),
                 can_switch: self.can_switch,
+                threshold: Some(90),
                 last_switch: self.last_switch,
                 failures: &self.failures,
                 settle: SETTLE,
@@ -268,6 +277,19 @@ mod tests {
     fn with_one_saved_login_the_session_stays_without_a_wake() {
         let case = Case::new(vec![login("a", 100.0, 0.0)]);
         assert_eq!(case.decide(), stay(false, Reason::TooFewAccounts));
+    }
+
+    #[test]
+    fn a_limits_switch_ranks_by_the_early_switch_percentage_and_spares_the_other_claude_app() {
+        let spared = |percent: f64| Candidate {
+            other_app: true,
+            ..login("b", percent, 0.0)
+        };
+        let case = Case::new(vec![login("a", 100.0, 0.0), spared(10.0), login("c", 25.0, 0.0)]);
+        assert_eq!(case.decide().outcome, switch_to("c"));
+        // Counted 20 points fuller, the other app's account is still below the percentage, unlike `c`.
+        let below = Case::new(vec![login("a", 100.0, 0.0), spared(75.0), login("c", 94.0, 0.0)]);
+        assert_eq!(below.decide().outcome, switch_to("b"));
     }
 
     #[test]

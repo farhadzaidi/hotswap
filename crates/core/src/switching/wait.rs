@@ -55,6 +55,8 @@ pub struct WaitEndInput<'a> {
     pub hit: &'a LimitHit,
     /// Whether a switch would keep the active login; one that would lose it never happens.
     pub can_switch: bool,
+    /// The early-switch percentage, which account choice ranks by; `None` when the early switch is off.
+    pub threshold: Option<u8>,
     pub now: Timestamp,
 }
 
@@ -95,7 +97,10 @@ pub fn end(input: &WaitEndInput<'_>) -> WaitEnd {
             _ => {}
         }
     }
-    match pick::next(input.logins, input.active, now).ok().flatten() {
+    match pick::next(input.logins, input.active, input.threshold, now)
+        .ok()
+        .flatten()
+    {
         Some(to) if input.can_switch && to.usage.is_some() => WaitEnd::Switch { to: to.key.clone() },
         _ => WaitEnd::NothingBack,
     }
@@ -185,6 +190,7 @@ mod tests {
             active: Some(&active),
             hit,
             can_switch: true,
+            threshold: Some(90),
             now: now(),
         })
     }
@@ -200,6 +206,7 @@ mod tests {
             active: Some(&active),
             hit: &hit,
             can_switch: true,
+            threshold: Some(90),
             now: now(),
         };
         assert_eq!(end(&input), WaitEnd::AutoSwapOff);
@@ -214,6 +221,16 @@ mod tests {
     #[test]
     fn a_wait_switches_to_a_known_account_with_room() {
         let logins = [login("a", 100.0, 0.0), login("b", 40.0, 0.0)];
+        assert_eq!(end_with(&logins, "a", &hit("a", 30)), WaitEnd::Switch { to: key("b") });
+    }
+
+    #[test]
+    fn a_wait_switches_to_the_account_below_the_early_switch_percentage() {
+        let spared = Candidate {
+            other_app: true,
+            ..login("b", 75.0, 0.0)
+        };
+        let logins = [login("a", 100.0, 0.0), spared, login("c", 94.0, 0.0)];
         assert_eq!(end_with(&logins, "a", &hit("a", 30)), WaitEnd::Switch { to: key("b") });
     }
 
@@ -234,6 +251,7 @@ mod tests {
             active: Some(&active),
             hit: &hit,
             can_switch: false,
+            threshold: Some(90),
             now: now(),
         };
         assert_eq!(end(&input), WaitEnd::NothingBack);

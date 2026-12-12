@@ -69,6 +69,7 @@ pub(crate) fn login(name: &str, five_hour: f64, weekly: f64) -> Candidate {
         key: key(name),
         signed_out: false,
         usage: Some(usage(five_hour, weekly)),
+        other_app: false,
     }
 }
 

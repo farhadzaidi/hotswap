@@ -100,7 +100,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 
 | Group | Module | Holds |
 | --- | --- | --- |
-| `switching` | `pick` | The next account (`PICK-01`, `PICK-02`), the early pick (`EARLY-02`), the turn-end check for both apps, and the first account back (`PICK-04`). |
+| `switching` | `pick` | The next account (`PICK-01`, `PICK-02`, `PICK-05`, `PICK-06`), the early pick (`EARLY-02`), the turn-end check for both apps, and the first account back (`PICK-04`). |
 | | `limit` | `LimitInput` → `LimitDecision`: the `LIMIT-03` table, including when to wake and when to wait. |
 | | `wait` | Whether to wait, until when, and what to do when the wait ends (`WAIT`). |
 | | `codex` | When a Codex thread is due a continuation, whether hotswap continues it itself or leaves it to the client that holds it, which threads stopped and weren't continued since, and when a continuation fires (`CODEX-05`, `API-80`). |
@@ -128,6 +128,21 @@ into text. The rules never see them.
 
 Every rule here gets unit tests, and the account-choice rules get property tests too. The fixtures the
 tests share are in `testing`, which only tests compile.
+
+### Account choice
+
+`switching::pick` ranks `Candidate`s, which the engine builds from state and readings
+(`Engine::candidates`). Each candidate carries the facts the ranking needs and nothing else: its key,
+whether it is signed out, its reading, and whether the other Claude app was last seen using it. Every
+caller passes the early-switch percentage, so a limit, a wait's end, a new login, `next`, the early check,
+and a spent reset all rank the same way.
+
+| Choice | Chosen | Considered, and why not |
+| --- | --- | --- |
+| The other Claude app's account | The account in that app's `last_active`, as a flag on the candidate. | Reading the other app's login at each choice: a hook would read the desktop app's files, which lag behind its memory while it runs (`LOGIN-03`). |
+| The early-switch split | A tier in the ranking, from the percentage the caller passes. | Leaving it to the early check: a limit could choose an account the next early check leaves, and the spared account's 20 points make that likely. |
+| The weekly-reset tie-break | A second pass over the ranked candidates, within the best account's tier. | A score that mixes room and reset time: a weight has no meaning to explain, and the 10-point and 75% bounds say plainly when room stops deciding. |
+| The 75% bound | A constant beside the rule. | Derived from the early-switch setting: the debug setting, meant for testing the early switch, would move the tie-break too. |
 
 ## engine
 

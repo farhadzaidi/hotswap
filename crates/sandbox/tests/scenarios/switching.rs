@@ -119,6 +119,21 @@ async fn next_switches_to_the_account_with_the_most_room() {
 }
 
 #[tokio::test]
+async fn next_spares_the_account_the_desktop_app_uses_unless_it_has_far_more_room() {
+    let mut s = Scenario::with_accounts(App::ClaudeCode, &["work", "spare", "personal"]).await;
+    s.sign_in(App::ClaudeDesktop, "spare").await;
+    s.world.set_used(Service::Anthropic, "work", 25.0, 10.0);
+    s.world.set_used(Service::Anthropic, "spare", 10.0, 10.0);
+    assert_eq!(switched_to(&s.next(App::ClaudeCode).await), "work");
+
+    s.use_account(App::ClaudeCode, "personal").await.unwrap();
+    s.world.set_used(Service::Anthropic, "work", 35.0, 10.0);
+    // Past the time a reading is reused, so `next` reads work's new usage.
+    s.advance(SignedDuration::from_mins(1)).await;
+    assert_eq!(switched_to(&s.next(App::ClaudeCode).await), "spare");
+}
+
+#[tokio::test]
 async fn next_needs_two_saved_accounts() {
     let mut s = Scenario::with_accounts(App::ClaudeCode, &["work"]).await;
     assert_eq!(
