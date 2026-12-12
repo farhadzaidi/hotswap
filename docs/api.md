@@ -299,7 +299,8 @@ The result:
                     {"id": "grant_8f2a", "kind": "full", "label": null, "clears": ["five_hour", "seven_day"], "count": 1, "expires_at": null, "usable": true, "reason": null},
                     {"id": "grant_41c7", "kind": "fable", "label": "Fable reset", "clears": ["seven_day_overage_included"], "count": 3, "expires_at": "2026-12-10T22:00:00Z", "usable": false, "reason": "cooldown"}
                   ]
-                }
+                },
+                "unlisted_resets": null
               }
             },
             {
@@ -323,7 +324,8 @@ The result:
                 "read_at": "2026-11-12T14:58:31Z",
                 "source": "stand_in",
                 "rate_limited_until": "2026-11-12T15:08:00Z",
-                "resets": null
+                "resets": null,
+                "unlisted_resets": null
               }
             },
             {
@@ -396,6 +398,7 @@ An **account entry**:
 | `source` | `fresh`, `recent`, or `stand_in` | Read for this request; reused because it is under 20 seconds old; or the last reading, standing in while the service won't answer. |
 | `rate_limited_until` | time, or `null` | Until when the service asked hotswap not to call. With `refresh`, a `stand_in` reading without it stands in because the read failed. |
 | `resets` | banked resets, or `null` | The account's banked resets with this reading. `null` means they couldn't be read, not that there are none. |
+| `unlisted_resets` | number, or `null` | How many resets the account holds when `resets` is `null` only because their list couldn't be read: Codex's credit count without its credit list. Such resets can't be spent until they can be listed. |
 
 For `unknown`, `rate_limited_until` says until when the service asked hotswap not to call, or is `null`.
 

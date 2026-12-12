@@ -139,6 +139,7 @@ pub(crate) mod api {
             source: UsageSource::Fresh,
             rate_limited_until: None,
             resets: None,
+            unlisted_resets: None,
         })
     }
 

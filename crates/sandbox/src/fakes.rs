@@ -366,6 +366,7 @@ fn usage(world: &World, service: Service, token: &str) -> Result<UsageReport, Ca
         fable: person.fable,
         plan: person.plan.clone(),
         resets: person.resets.clone(),
+        unlisted_resets: None,
     })
 }
 

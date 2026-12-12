@@ -147,6 +147,8 @@ impl OpenAi for OpenAiApi {
                 .as_ref()
                 .and_then(|credits| count(&credits["applicable_available_count"])),
         });
+        // A count whose credits couldn't be listed is still the count.
+        let unlisted_resets = held.filter(|_| resets.is_none());
         let mut usage = Usage::default();
         let limits = answer.rate_limit.unwrap_or_default();
         for answer in [limits.primary_window, limits.secondary_window].into_iter().flatten() {
@@ -174,6 +176,7 @@ impl OpenAi for OpenAiApi {
             fable: None,
             plan,
             resets,
+            unlisted_resets,
         })
     }
 
@@ -419,7 +422,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_bad_count_or_an_unreadable_list_leaves_the_credits_unknown() {
+    async fn a_bad_count_or_an_unreadable_list_leaves_the_credits_unknown_keeping_a_good_count() {
         for credits in [
             "null",
             r#"{"available_count":-1}"#,
@@ -428,7 +431,7 @@ mod tests {
         ] {
             let (base, _seen) = serve(Canned::json(usage_with_credits(credits)));
             let report = api(&base).usage(&token(), "ws").await.unwrap();
-            assert_eq!(report.resets, None, "{credits}");
+            assert_eq!((report.resets, report.unlisted_resets), (None, None), "{credits}");
             assert!(report.usage.weekly.is_some());
         }
         for list in [
@@ -437,8 +440,9 @@ mod tests {
             Canned::json(r#"{"credits":[{"id":"c1","status":"available"}]}"#),
             Canned::json(r#"{"credits":[{"id":"c1","reset_type":"x","status":"available","expires_at":"soon"}]}"#),
         ] {
-            let (base, _seen) = serve_each(vec![Canned::json(usage_with_credits(r#"{"available_count":1}"#)), list]);
-            assert_eq!(api(&base).usage(&token(), "ws").await.unwrap().resets, None);
+            let (base, _seen) = serve_each(vec![Canned::json(usage_with_credits(r#"{"available_count":2}"#)), list]);
+            let report = api(&base).usage(&token(), "ws").await.unwrap();
+            assert_eq!((report.resets, report.unlisted_resets), (None, Some(2)));
         }
     }
 

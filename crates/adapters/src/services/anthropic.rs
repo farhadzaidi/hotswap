@@ -91,6 +91,7 @@ impl Anthropic for AnthropicApi {
             // The usage response names no plan.
             plan: None,
             resets: usage.cedar_ember.as_ref().and_then(inventory),
+            unlisted_resets: None,
         })
     }
 

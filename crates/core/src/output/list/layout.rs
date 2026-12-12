@@ -254,6 +254,14 @@ impl Context<'_> {
                 },
                 _,
             ) if resets.count > 0 => Some(self.resets_line(resets)),
+            Reading::Usage(
+                KnownUsage {
+                    resets: None,
+                    unlisted_resets: Some(count),
+                    ..
+                },
+                _,
+            ) if *count > 0 => Some(self.unlisted_line(*count)),
             _ => None,
         };
 

@@ -23,7 +23,7 @@ use jiff::tz::TimeZone;
 pub(crate) use self::bars::short_usage;
 use self::layout::{RowLines, Widths};
 pub use self::reset_list::render_resets;
-pub(crate) use self::resets::{Holder, ResetTable, and_list, clears_names, kind_word, wrap_parts};
+pub(crate) use self::resets::{Held, Holder, ResetTable, and_list, clears_names, kind_word, wrap_parts};
 use self::rows::{Row, sorted_sections};
 use crate::model::App;
 use crate::output::style::{Cell, Color, Style};

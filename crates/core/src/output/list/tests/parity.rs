@@ -213,6 +213,10 @@ fn full_snapshot() -> Value {
     );
     let gone = signed_out("gone", SignedOutReason::Rejected, "signed out");
     let lapsed = signed_out("lapsed", SignedOutReason::Expired, "login expired");
+    let mut counted = account("counted", usage(60.0, 10.0));
+    if let Usage::Known(known) = &mut counted.usage {
+        known.unlisted_resets = Some(2);
+    }
     let code = AppEntry {
         setup_problem: None,
         auto_swap: Some(api::AutoSwap {
@@ -233,7 +237,17 @@ fn full_snapshot() -> Value {
         settling_until: Some(time(now() + SignedDuration::from_secs(23))),
         ..entry(
             api::App::ClaudeCode,
-            vec![work.clone(), busy, idle, outlate, outsoon, limited, gone, lapsed],
+            vec![
+                work.clone(),
+                busy,
+                idle,
+                outlate,
+                outsoon,
+                limited,
+                gone,
+                lapsed,
+                counted,
+            ],
         )
     };
     let desktop = AppEntry {

@@ -55,11 +55,69 @@ impl Context<'_> {
     }
 }
 
+impl Context<'_> {
+    /// How many resets an account holds when only their count could be read, such as `↻ 2 resets`.
+    pub(super) fn unlisted_line(&self, count: u32) -> Cell {
+        let resets = if count == 1 { "reset" } else { "resets" };
+        self.cell().paint(&format!("↻ {count} {resets}"), Color::Dim)
+    }
+}
+
 /// One account's resets in a reset table, after `lead`: its name and plan, or nothing when the table shows
 /// one account's resets alone.
 pub(crate) struct Holder<'a> {
     pub(crate) lead: Option<Cell>,
-    pub(crate) resets: &'a Resets,
+    pub(crate) resets: Held<'a>,
+}
+
+/// What a holder's resets are known as.
+#[derive(Clone, Copy)]
+pub(crate) enum Held<'a> {
+    Listed(&'a Resets),
+    /// Only how many: the service's list of them couldn't be read.
+    Counted(u32),
+}
+
+/// The word for resets whose kinds aren't known.
+const UNLISTED_KIND: &str = "banked";
+
+/// One line of a reset table, before it is laid out.
+struct KindLine {
+    kind: &'static str,
+    count: u32,
+    expires: String,
+    status: String,
+}
+
+impl Held<'_> {
+    /// One line per kind; resets known only by their count make one `banked` line.
+    fn lines(&self, now: Timestamp, tz: &TimeZone) -> Vec<KindLine> {
+        match *self {
+            Held::Listed(resets) => resets
+                .kinds
+                .iter()
+                .map(|group| KindLine {
+                    kind: kind_word(group.kind),
+                    count: group.count,
+                    expires: first_end(resets, group.kind, tz),
+                    status: status_text(group, now, tz),
+                })
+                .collect(),
+            Held::Counted(count) => vec![KindLine {
+                kind: UNLISTED_KIND,
+                count,
+                expires: String::new(),
+                status: String::from("details unavailable"),
+            }],
+        }
+    }
+
+    fn listed(&self) -> Option<&Resets> {
+        match *self {
+            Held::Listed(resets) => Some(resets),
+            Held::Counted(_) => None,
+        }
+    }
 }
 
 /// Accounts' resets as `reset list` shows them: `legend`, the parts that say what each kind clears, and
@@ -74,28 +132,23 @@ impl ResetTable {
     /// yellow, only when some can't be used now, when they become usable. A status that would take a line
     /// past `width` columns goes on the next line, under the kind.
     pub(crate) fn of(holders: &[Holder<'_>], width: usize, style: Style, now: Timestamp, tz: &TimeZone) -> Self {
-        let kind_width = holders
-            .iter()
-            .flat_map(|holder| &holder.resets.kinds)
-            .map(|group| kind_word(group.kind).len())
-            .max()
-            .unwrap_or(0);
+        let lines: Vec<Vec<KindLine>> = holders.iter().map(|holder| holder.resets.lines(now, tz)).collect();
+        let kind_width = lines.iter().flatten().map(|line| line.kind.len()).max().unwrap_or(0);
         let mut rows: Vec<Vec<Cell>> = Vec::new();
         let mut lead_width = 0;
-        for holder in holders {
-            for (i, group) in holder.resets.kinds.iter().enumerate() {
+        for (holder, kinds) in holders.iter().zip(&lines) {
+            for (i, line) in kinds.iter().enumerate() {
                 let lead = match (&holder.lead, i) {
                     (Some(lead), 0) => lead.clone(),
                     _ => style.cell(),
                 };
                 lead_width = lead_width.max(lead.width);
-                let kind = format!("{:<kind_width$} ×{}", kind_word(group.kind), group.count);
-                let status = status_text(group, now, tz);
+                let kind = format!("{:<kind_width$} ×{}", line.kind, line.count);
                 rows.push(vec![
                     lead,
                     style.cell().plain(&kind),
-                    style.cell().plain(&first_end(holder.resets, group.kind, tz)),
-                    style.cell().paint(&status, Color::Yellow),
+                    style.cell().plain(&line.expires),
+                    style.cell().paint(&line.status, Color::Yellow),
                 ]);
             }
         }
@@ -130,16 +183,17 @@ impl ResetTable {
 /// What each kind the holders hold clears, such as `full clears 5h + weekly`, in the legend's order. A kind
 /// none of whose resets names a window, such as a Codex credit, clears every window.
 fn legend(holders: &[Holder<'_>]) -> Vec<String> {
+    let listed: Vec<&Resets> = holders.iter().filter_map(|holder| holder.resets.listed()).collect();
     LEGEND_ORDER
         .iter()
         .filter(|&&kind| {
-            holders
+            listed
                 .iter()
-                .any(|holder| holder.resets.kinds.iter().any(|group| group.kind == kind))
+                .any(|resets| resets.kinds.iter().any(|group| group.kind == kind))
         })
         .map(|&kind| {
             let mut clears: Vec<&str> = Vec::new();
-            let items = holders.iter().flat_map(|holder| &holder.resets.items);
+            let items = listed.iter().flat_map(|resets| &resets.items);
             for name in items
                 .filter(|item| item.kind == kind)
                 .flat_map(|item| clears_names(&item.clears, item.kind))
@@ -368,7 +422,7 @@ mod tests {
     fn table(resets: &Resets, lead: Option<&str>, width: usize) -> ResetTable {
         let holder = Holder {
             lead: lead.map(|lead| Style::Plain.cell().plain(lead)),
-            resets,
+            resets: Held::Listed(resets),
         };
         ResetTable::of(&[holder], width, Style::Plain, now(), &TimeZone::UTC)
     }

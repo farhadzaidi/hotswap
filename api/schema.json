@@ -1657,6 +1657,15 @@
         "status": {
           "$ref": "#/$defs/Status"
         },
+        "unlisted_resets": {
+          "description": "How many resets the account holds when `resets` is `null` only because their list couldn't be read\n(Codex's credit count without its credit list); `null` otherwise.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "windows": {
           "description": "Only the windows the account's plan has.",
           "items": {
@@ -1675,7 +1684,8 @@
         "read_at",
         "source",
         "rate_limited_until",
-        "resets"
+        "resets",
+        "unlisted_resets"
       ],
       "type": "object"
     },

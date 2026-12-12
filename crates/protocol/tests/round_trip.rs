@@ -96,6 +96,7 @@ fn known_usage() -> Usage {
         source: UsageSource::StandIn,
         rate_limited_until: Some(at("2026-11-12T15:09:04Z")),
         resets: Some(resets()),
+        unlisted_resets: None,
     })
 }
 

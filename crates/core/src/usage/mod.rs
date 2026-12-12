@@ -136,6 +136,9 @@ pub struct UsageReport {
     /// The plan's id as the service gives it, such as Codex's `pro`.
     pub plan: Option<String>,
     pub resets: Option<Resets>,
+    /// How many resets the account holds when the service gave that count but its list couldn't be read,
+    /// which leaves `resets` unknown: Codex's credit count without its credit list.
+    pub unlisted_resets: Option<u32>,
 }
 
 /// Codex's long plan ids, by the short name of their plan family.

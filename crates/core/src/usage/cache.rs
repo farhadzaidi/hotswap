@@ -39,6 +39,9 @@ pub struct Reading {
     /// The banked resets the service listed with the windows; `None` when they couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets: Option<Resets>,
+    /// How many resets the account holds when only that count could be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlisted_resets: Option<u32>,
     pub at: Timestamp,
 }
 
@@ -94,6 +97,7 @@ impl UsageCache {
                     fable: report.fable,
                     plan: report.plan,
                     resets: report.resets,
+                    unlisted_resets: report.unlisted_resets,
                     at: now,
                 };
                 self.last = Some(reading.clone());
@@ -177,6 +181,7 @@ mod tests {
             fable: None,
             plan: None,
             resets: None,
+            unlisted_resets: None,
             at: now() - secs(seconds_ago),
         }
     }
@@ -245,6 +250,7 @@ mod tests {
             fable: None,
             plan: None,
             resets: None,
+            unlisted_resets: None,
             at: now(),
         };
         assert_eq!(

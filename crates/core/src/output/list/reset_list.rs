@@ -6,7 +6,7 @@ use hotswap_protocol::accounts::{Accounts, KnownUsage, Usage};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::resets::{Holder, ResetTable, wrap_parts};
+use super::resets::{Held, Holder, ResetTable, wrap_parts};
 use super::rows::{Row, sorted_sections};
 use super::{INDENT, WIDTH};
 use crate::output::checklist::{Report, Step};
@@ -45,14 +45,14 @@ pub fn render_resets(
             .iter()
             .filter(named)
             .filter_map(|row| {
-                let usage = held(row)?;
+                let (usage, resets) = held(row)?;
                 let mut lead = style.cell().plain(&row.account.name);
                 if let Some(plan) = usage.plan.as_ref().and_then(|plan| plan.name.as_deref()) {
                     lead = lead.paint(&format!(" · {plan}"), Color::Dim);
                 }
                 Some(Holder {
                     lead: Some(lead),
-                    resets: usage.resets.as_ref()?,
+                    resets,
                 })
             })
             .collect();
@@ -64,6 +64,10 @@ pub fn render_resets(
         let head = format!("{title}{TITLE_GAP}");
         let legend = wrap_parts(table.legend.iter().map(String::as_str), WIDTH - head.len());
         lines.push(String::new());
+        // Resets known only by their count say nothing for a legend.
+        if legend.is_empty() {
+            lines.push(title.to_owned());
+        }
         for (i, part) in legend.iter().enumerate() {
             let lead = if i == 0 { head.clone() } else { " ".repeat(head.len()) };
             lines.push(format!("{lead}{}", style.paint(part, Color::Dim)));
@@ -81,15 +85,21 @@ pub fn render_resets(
     Ok(lines)
 }
 
-/// The reading whose banked resets a row shows: the first app's, else the other Claude app's when only it
-/// could read them. A signed-out account shows none, as in the list.
-fn held<'a>(row: &Row<'a>) -> Option<&'a KnownUsage> {
+/// The reading whose banked resets a row shows, and its resets: the first app's, else the other Claude app's
+/// when only it could read them. Resets known only by their count show as that. A signed-out account shows
+/// none, as in the list.
+fn held<'a>(row: &Row<'a>) -> Option<(&'a KnownUsage, Held<'a>)> {
     if row.account.signed_out.is_some() {
         return None;
     }
-    let holds = |usage: &KnownUsage| usage.resets.as_ref().is_some_and(|resets| !resets.kinds.is_empty());
-    match &row.account.usage {
-        Usage::Known(usage) if holds(usage) => Some(usage),
-        _ => row.other.map(|(_, usage)| usage).filter(|usage| holds(usage)),
-    }
+    let holds = |usage: &'a KnownUsage| match (&usage.resets, usage.unlisted_resets) {
+        (Some(resets), _) if !resets.kinds.is_empty() => Some((usage, Held::Listed(resets))),
+        (None, Some(count)) if count > 0 => Some((usage, Held::Counted(count))),
+        _ => None,
+    };
+    let first = match &row.account.usage {
+        Usage::Known(usage) => holds(usage),
+        _ => None,
+    };
+    first.or_else(|| row.other.and_then(|(_, usage)| holds(usage)))
 }

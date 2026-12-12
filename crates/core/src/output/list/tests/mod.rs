@@ -1063,6 +1063,19 @@ fn reset_list_dims_the_plan_and_the_legend_and_marks_only_what_cant_be_used() {
 }
 
 #[test]
+fn a_codex_credit_count_without_its_list_shows_as_banked_with_details_unavailable() {
+    let mut counted = weekly(10.0);
+    if let Usage::Known(usage) = &mut counted {
+        usage.unlisted_resets = Some(2);
+    }
+    let apps = || vec![codex(vec![account("cody", counted.clone())])];
+    assert_eq!(lines(apps())[4], "    ↻ 2 resets");
+    let view = ["", "CODEX", "", "  cody   banked ×2   details unavailable", ""];
+    assert_eq!(resets_view(apps(), None).unwrap(), view);
+    assert_eq!(resets_view(apps(), Some("cody")).unwrap(), view);
+}
+
+#[test]
 fn reset_list_hides_a_plan_without_a_short_name() {
     let mut side = account(
         "side",

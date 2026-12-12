@@ -202,6 +202,9 @@ pub struct KnownUsage {
     pub rate_limited_until: Option<Time>,
     /// The account's banked resets with this reading; `null` when they couldn't be read.
     pub resets: Option<Resets>,
+    /// How many resets the account holds when `resets` is `null` only because their list couldn't be read
+    /// (Codex's credit count without its credit list); `null` otherwise.
+    pub unlisted_resets: Option<u32>,
 }
 
 /// Fable's own weekly allowance. Once its reset time has passed, it shows 0% and no reset time.

@@ -12,7 +12,9 @@ use jiff::tz::TimeZone;
 use crate::model::App;
 use crate::output::app_name;
 use crate::output::checklist::{self, DETAIL_INDENT, Mark, Report, Step};
-use crate::output::list::{Holder, ResetTable, WIDTH, and_list, clears_names, kind_word, short_usage, wrap_parts};
+use crate::output::list::{
+    Held, Holder, ResetTable, WIDTH, and_list, clears_names, kind_word, short_usage, wrap_parts,
+};
 use crate::output::style::{Color, Style};
 
 /// The facts of a spend, as the result carries them.
@@ -173,7 +175,11 @@ pub fn refused(error: &ApiError, name: &str, style: Style, now: Timestamp, tz: &
     };
     if let Some(resets) = resets {
         let room = WIDTH - DETAIL_INDENT.len();
-        let table = ResetTable::of(&[Holder { lead: None, resets }], room, style, now, tz);
+        let holder = Holder {
+            lead: None,
+            resets: Held::Listed(resets),
+        };
+        let table = ResetTable::of(&[holder], room, style, now, tz);
         let legend = wrap_parts(table.legend.iter().map(String::as_str), room);
         report.details = legend
             .iter()

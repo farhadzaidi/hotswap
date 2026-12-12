@@ -197,6 +197,7 @@ fn known_usage(
             .resets
             .as_ref()
             .map(|resets| api_resets(&resets.as_of(usage.weekly.and_then(|weekly| weekly.resets_at), now))),
+        unlisted_resets: reading.unlisted_resets.filter(|_| reading.resets.is_none()),
     }
 }
 
@@ -286,6 +287,7 @@ mod tests {
             fable: None,
             plan: None,
             resets: None,
+            unlisted_resets: None,
             at: now() - SignedDuration::from_secs(5),
         }
     }
