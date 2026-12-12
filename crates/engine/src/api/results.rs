@@ -20,10 +20,6 @@ impl<P: Ports> Engine<P> {
     pub(super) fn outcome(&self, answer: Answer) -> Result<Outcome, EngineError> {
         Ok(match answer {
             Answer::Used(used) => self.used(used)?,
-            Answer::ReserveSet { app, key } => Outcome::ReserveSet {
-                app: app.into(),
-                account: self.entry(app, &key)?,
-            },
             Answer::Renamed { app, key, old } => Outcome::Renamed {
                 app: app.into(),
                 old_name: old.to_string(),

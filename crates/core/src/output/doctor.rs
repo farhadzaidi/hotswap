@@ -414,7 +414,6 @@ mod tests {
             name: name.to_owned(),
             email: None,
             in_use: false,
-            reserve: false,
             expires_at: None,
             signed_out: None,
             usage: Usage::Unknown {

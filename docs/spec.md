@@ -8,7 +8,7 @@ sessions that stopped at the limit continue on the new account. This is called a
 This file says what hotswap does. [architecture.md](architecture.md) says how it is built. The spec
 guides the build. When the build is done, docs that describe the code as it is replace it.
 
-Each requirement has an ID, such as `PICK-03`, for review and coverage tracking. IDs never appear in
+Each requirement has an ID, such as `SWITCH-06`, for review and coverage tracking. IDs never appear in
 code or test names. A retired ID is never used again, and neither are the retired prefixes `RC` and
 `REMOTE`.
 
@@ -62,7 +62,6 @@ code or test names. A retired ID is never used again, and neither are the retire
 | Banked reset | A reset an account holds and can spend later: it clears one or more of the account's usage windows at once. Anthropic lists them in grants, Codex as reset credits. |
 | Out, low, ready | An account's usage status (see `USAGE-10`). |
 | Has room | Not out, and the login works. |
-| Reserve account | An account that is chosen only when every other account is out. |
 | Auto-swap | Switching without a command, at or near a usage limit. |
 | Settle time | How long after a switch every running Claude Code session takes to use the new login. |
 | Wake | A message that tells a Claude Code session to continue its work. |
@@ -89,11 +88,11 @@ code or test names. A retired ID is never used again, and neither are the retire
   matter where Claude Code runs, in a shell or a host, not in the daemon's environment, so a client
   passes the names of the variables that are set where it runs (`API-30`). A setup that can't be read
   counts as a problem too.
-  - `use`, `next`, `reserve`, `rename`, `remove`, `reset`, and `login` refuse with one line:
+  - `use`, `next`, `rename`, `remove`, `reset`, and `login` refuse with one line:
     `<app>: <problem>. hotswap won't manage it until that's fixed.` A problem that makes the app absent
     has nothing to fix, so only `use`, `next`, `reset`, and `login`, which act on its live login, refuse
-    it, with its absence line instead, and say it before they ask the daemon. `reserve`, `rename`, and
-    `remove` change only hotswap's records, which outlive the app, so they go ahead (`INST-06`).
+    it, with its absence line instead, and say it before they ask the daemon. `rename` and `remove`
+    change only hotswap's records, which outlive the app, so they go ahead (`INST-06`).
   - `list` and `doctor` show the problem (`LIST-08`, `INST-05`).
   - A hook judges its session's own environment instead (`LIMIT-05`).
 
@@ -122,16 +121,17 @@ code or test names. A retired ID is never used again, and neither are the retire
 - **ACCT-05** The saved order is the order in which hotswap first saved each account. Ties in account
   choice follow it.
 - **ACCT-06** `rename` changes the label for every app of the service. Saved logins, usage readings,
-  reserve marks, and signed-out marks stay with the account.
+  and signed-out marks stay with the account.
 - **ACCT-07** `hotswap <app> remove <name>` forgets that app's saved login for the account. The
   account itself goes when no saved login is left. hotswap refuses to remove the active login and says
   to switch to another account first. An absent app (`INST-06`) has no active login, so any of its saved
   logins can go, and what it left on disk isn't read.
-- **ACCT-08** The reserve mark belongs to an app's saved login, not to the whole account.
 - **ACCT-09** `list` is a reserved name, because `hotswap reset list` shows the banked resets
   (`RESET-17`): with an account named `list`, the command would be ambiguous. `rename` refuses it, and a
   new account whose name would be `list` is saved as `list2`. An account saved as `list` by an older
   hotswap keeps its name until it is renamed; `reset list` always means the view.
+
+`ACCT-08` is retired.
 
 ## Saved logins (`LOGIN`)
 
@@ -451,18 +451,17 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **PICK-01** To choose the next account for an app (`next`, a limit, the end of a wait, a new login
   that is out), hotswap considers the app's other saved logins that have room. It ranks them in this
   order:
-  1. Accounts that are not reserve accounts.
-  2. The lowest peak usage.
-  3. Known usage before unknown usage.
-  4. Saved order, starting after the current account and wrapping around.
+  1. The lowest peak usage.
+  2. Known usage before unknown usage.
+  3. Saved order, starting after the current account and wrapping around.
 
   When no other account has room, hotswap does not switch.
 - **PICK-02** Choosing needs at least two saved logins for the app. Otherwise hotswap says:
   "Need at least 2 saved accounts. Log in to another account first."
-- **PICK-03** A reserve account is chosen only when every other account is out. Among several reserve
-  accounts, the one with the most room wins.
 - **PICK-04** When every account is out, the first one back is the account whose full windows reset
   soonest. hotswap names that time in messages and uses it for `WAIT`.
+
+`PICK-03` is retired.
 
 ## Switching (`SWITCH`)
 
@@ -663,7 +662,6 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **WAIT-03** After a long wait, the active login's access token can be expired, so its usage reads as
   unknown. hotswap still wakes the session, but only when the active account is still the one that hit
   the limit and its own reset time has passed. A rejected login is not woken.
-- **WAIT-04** A reserve account is used before waiting.
 - **WAIT-05** In testing, Claude Code's own automatic continue stayed set after hotswap woke a session.
   hotswap can't cancel it.
 - **WAIT-06** When Claude Code's login changes during a wait, every wait decides again, as `WAIT-02`
@@ -676,6 +674,8 @@ hotswap shows them in the list and spends one on request. It never spends one on
 
   So signing in to a new account with room wakes the sessions waiting at the limit, on it. A wait that
   decides early and finds no account back goes on until its time, instead of ending without a wake.
+
+`WAIT-04` is retired.
 
 ## Early switch (`EARLY`)
 
@@ -690,8 +690,6 @@ session until you answer it. So hotswap switches before the active account reach
   - If the active account is out, it switches to the account `PICK-01` chooses.
   - If another account with room is below the percentage, it switches to the one with the most room
     among those.
-  - It never moves to a reserve account.
-  - It never moves away from a reserve account in use while that account has room.
 - **EARLY-03** The turn ended normally, so an early switch wakes nothing. Sessions use the new account
   within 30 seconds.
 - **EARLY-04** The early-switch percentage is 90%. It is part of auto-swap and has no setting of its
@@ -854,7 +852,6 @@ session until you answer it. So hotswap switches before the active account reach
   | `list [--json]` | Saved accounts, usage, and banked resets (`LIST`). `--json` prints the API's snapshot instead (`API-32`), which also has the full emails, login expiry, the plan, and Fable's share of the weekly limit (`LIST-14`). |
   | `<app> use <name>` | Switch to `<name>` (`SWITCH`). |
   | `<app> next` | Switch to the account with the most room (`SWITCH-07`). |
-  | `<app> reserve <name> [on\|off]` | Mark or unmark a reserve account. |
   | `<app> rename <old> <new>` | Rename an account (`ACCT-06`). |
   | `<app> remove <name>` | Forget a saved login (`ACCT-07`). |
   | `[app] reset <name> [<kind\|id>]` | Spend one of the account's banked resets: a full one, or the kind or the reset named (`RESET-08`–`RESET-16`). |
@@ -878,8 +875,6 @@ session until you answer it. So hotswap switches before the active account reach
   through the background service when it is installed for this home (`DMN-08`) and directly otherwise,
   and then tries again.
 - **CLI-05** The messages for the other commands:
-  - `reserve`: `<app>: <name> is a reserve account: hotswap switches to it only when every other
-    account is out`, or `<app>: <name> is no longer a reserve account`.
   - `rename`: `renamed <old> to <new>`.
   - `remove`: `<app>: removed <name>`.
   - `login`: `<app>: saved <name>` or `<app>: updated <name>`.
@@ -898,7 +893,7 @@ session until you answer it. So hotswap switches before the active account reach
   lines separate accounts. For example:
 
   ```
-    ● work (code/desktop)  READY · reserve   5h    ████░░░░░░░░   38%  resets 11 PM
+    ● work (code/desktop)  READY             5h    ████░░░░░░░░   38%  resets 11 PM
       work@example.com     ! expires Nov 14  wk    ░░░░░░░░░░░░    7%  resets Wed 2 AM
       ↻ 3 Fable · next expires Dec 10        fable ██░░░░░░░░░░   19%  resets Wed 2 AM
   ```
@@ -919,10 +914,7 @@ session until you answer it. So hotswap switches before the active account reach
     such as `(code/desktop)`.
   - **The email**, dimmed, under the name. One longer than 30 characters is cut to 29 and `…`, so one
     long address doesn't widen every row; `list --json` has it whole (`LIST-14`).
-  - **The status word:** `READY`, `LOW`, or `OUT`, in green, yellow, or red. A reserve account is marked
-    once, dimmed: ` · reserve` after the status word, or `reserve` alone when there is no status word,
-    because the usage is unknown or the login is signed out. Every view marks a reserve account this
-    way.
+  - **The status word:** `READY`, `LOW`, or `OUT`, in green, yellow, or red.
   - **The window bars**, labelled `5h` and `wk`, in that order, from line 1. An account without a 5-hour
     window, such as most Codex plans, shows its weekly bar on line 1. The labels share one width across
     every row of the list, so when any account shows a `fable` bar, every account's bars line up.
@@ -1031,11 +1023,10 @@ session until you answer it. So hotswap switches before the active account reach
     `PLAT-02`). It is the same store hotswap uses on a machine with no password store.
 
   `hotswap debug` shows them, and `help` leaves them out.
-- **SET-05** Reserve marks are stored by account key, so a rename keeps them.
 - **SET-06** The paths to the Claude desktop app, the Codex app, and the `codex` binary are settings,
   with defaults per OS (`PLAT`).
 
-`SET-07` is retired.
+`SET-05` and `SET-07` are retired.
 
 ## Daemon and hook client (`DMN`)
 
@@ -1196,7 +1187,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   - its saved accounts, in saved order (`ACCT-05`).
 - **API-26** An account's entry has:
   - its key, name, and email;
-  - whether the app uses it now, and whether it is a reserve account;
+  - whether the app uses it now;
   - when its login expires (`LIST-07`);
   - its signed-out mark: when, a reason code (`rejected`, `expired`, or `logged_out`), and the message
     `list` shows (`OUT-01`);
@@ -1235,17 +1226,17 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   where the client runs the app. The daemon judges Claude Code's variables (`APP-02`) by these names,
   and the rest of each app's setup by itself. It never receives the variables' values.
 - **API-31** While an app has a setup problem, a request that changes its accounts or logins is refused
-  with `setup_problem`: `accounts.use`, `accounts.next`, `accounts.set_reserve`, `accounts.rename`,
-  `accounts.remove`, `accounts.reset`, and `sign_in.begin`. A problem that makes the app absent
-  (`not_installed`, `not_available`) refuses only those that act on its live login: `accounts.use`,
-  `accounts.next`, `accounts.reset`, and `sign_in.begin` (`INST-06`).
+  with `setup_problem`: `accounts.use`, `accounts.next`, `accounts.rename`, `accounts.remove`,
+  `accounts.reset`, and `sign_in.begin`. A problem that makes the app absent (`not_installed`,
+  `not_available`) refuses only those that act on its live login: `accounts.use`, `accounts.next`,
+  `accounts.reset`, and `sign_in.begin` (`INST-06`).
 - **API-32** `hotswap list --json` prints the snapshot that `accounts.list` gives with `refresh` and the
   command's environment. `hotswap list` draws the same snapshot as text (`LIST`), and `hotswap reset
   list` draws its banked resets (`RESET-17`). Neither needs a request of its own.
-- **API-33** `accounts.use`, `accounts.next`, `accounts.set_reserve`, `accounts.rename`, and
-  `accounts.remove` do what their commands do (`SWITCH`, `ACCT`). Their results carry the account's
-  entry, except that `accounts.remove` names the account by key and name. A switch's result also
-  carries the account it switched from, and the warnings of `SWITCH-05`, each as a code and a message.
+- **API-33** `accounts.use`, `accounts.next`, `accounts.rename`, and `accounts.remove` do what their
+  commands do (`SWITCH`, `ACCT`). Their results carry the account's entry, except that `accounts.remove`
+  names the account by key and name. A switch's result also carries the account it switched from, and
+  the warnings of `SWITCH-05`, each as a code and a message.
 - **API-34** `accounts.verify` lists the saved `claude-code` logins whose unexpired token belongs to
   another account, for `doctor` (`INST-05`).
 - **API-66** `accounts.reset` spends one banked reset (`RESET-08`–`RESET-15`). It names the account,
@@ -1564,9 +1555,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   (`RESET-14`): it leaves an absent one out, prints its line on standard error as a note, and goes on
   with the other; with neither installed, it refuses with both lines.
 
-  The commands that manage only hotswap's own records still run for an absent app: `reserve`, `rename`,
-  `remove`, and `auto`, so a saved login can be removed after its app is uninstalled (`ACCT-07`). So do
-  `list`, which shows the absence line itself (`LIST-08`), and `reset list`. The daemon, which judges the
+  The commands that manage only hotswap's own records still run for an absent app: `rename`, `remove`,
+  and `auto`, so a saved login can be removed after its app is uninstalled (`ACCT-07`). So do `list`,
+  which shows the absence line itself (`LIST-08`), and `reset list`. The daemon, which judges the
   desktop app's absence as a setup problem, lets them through too (`APP-02`, `API-31`).
 
 ## Secrets and privacy (`SEC`)

@@ -1,4 +1,4 @@
-//! Names, reserve marks, removing logins, settings, the accounts snapshot, and the daemon's lifetime.
+//! Names, removing logins, settings, the accounts snapshot, and the daemon's lifetime.
 
 use std::rc::Rc;
 
@@ -18,15 +18,6 @@ fn settings(reply: Reply) -> SettingsView {
     match reply {
         Ok(Outcome::Settings { settings }) => settings,
         other => panic!("expected the settings, got {other:?}"),
-    }
-}
-
-fn reserve(app: App, account: &str, on: bool) -> Request {
-    Request::AccountsSetReserve {
-        app: app.into(),
-        account: by_name(account),
-        on,
-        environment: None,
     }
 }
 
@@ -62,9 +53,8 @@ fn set_early_switch(early_switch: EarlySwitch) -> Request {
 }
 
 #[tokio::test]
-async fn rename_keeps_the_usage_reading_reserve_mark_and_signed_out_mark() {
+async fn rename_keeps_the_usage_reading_and_signed_out_mark() {
     let mut s = Scenario::two(App::ClaudeCode).await;
-    s.request(reserve(App::ClaudeCode, "work", true)).await.unwrap();
     s.world.revoke(Service::Anthropic, "work");
     s.list(None).await;
     let before = s.engine().state().accounts[0].logins.clone();
@@ -79,11 +69,6 @@ async fn rename_keeps_the_usage_reading_reserve_mark_and_signed_out_mark() {
     assert_eq!(after.account.name.as_str(), "job");
     assert_eq!(after.logins, before);
     assert!(after.logins[&App::ClaudeCode].meta.signed_out.is_some());
-    assert!(
-        s.engine()
-            .settings()
-            .is_reserve(App::ClaudeCode, &key(Service::Anthropic, "work"))
-    );
 }
 
 #[tokio::test]
@@ -149,7 +134,6 @@ async fn remove_forgets_one_apps_login_and_the_account_once_none_is_left() {
     let mut s = Scenario::two(App::ClaudeCode).await;
     s.sign_in(App::ClaudeDesktop, "work").await;
     s.sign_in(App::ClaudeDesktop, "personal").await;
-    s.request(reserve(App::ClaudeCode, "work", true)).await.unwrap();
 
     let reply = s.request(remove(App::ClaudeCode, "work")).await;
     assert!(
@@ -157,11 +141,6 @@ async fn remove_forgets_one_apps_login_and_the_account_once_none_is_left() {
         "{reply:?}"
     );
     assert!(s.world.saved_login(App::ClaudeCode, "work").is_none());
-    assert!(
-        !s.engine()
-            .settings()
-            .is_reserve(App::ClaudeCode, &key(Service::Anthropic, "work"))
-    );
     assert_eq!(s.engine().state().accounts.len(), 2);
 
     s.request(remove(App::ClaudeDesktop, "work")).await.unwrap();
@@ -173,31 +152,6 @@ async fn remove_forgets_one_apps_login_and_the_account_once_none_is_left() {
         .map(|saved| saved.account.name.as_str())
         .collect();
     assert_eq!(names, ["personal"]);
-}
-
-#[tokio::test]
-async fn a_reserve_mark_belongs_to_one_apps_login() {
-    let mut s = Scenario::with_accounts(App::ClaudeCode, &["work"]).await;
-    s.sign_in(App::ClaudeDesktop, "work").await;
-    let reply = s.request(reserve(App::ClaudeCode, "work", true)).await;
-    assert!(
-        matches!(reply, Ok(Outcome::ReserveSet { ref account, .. }) if account.reserve),
-        "{reply:?}"
-    );
-    let settings = s.engine().settings();
-    assert!(settings.is_reserve(App::ClaudeCode, &key(Service::Anthropic, "work")));
-    assert!(!settings.is_reserve(App::ClaudeDesktop, &key(Service::Anthropic, "work")));
-
-    let reply = s.request(reserve(App::ClaudeCode, "work", false)).await;
-    assert!(
-        matches!(reply, Ok(Outcome::ReserveSet { ref account, .. }) if !account.reserve),
-        "{reply:?}"
-    );
-    assert!(
-        !s.engine()
-            .settings()
-            .is_reserve(App::ClaudeCode, &key(Service::Anthropic, "work"))
-    );
 }
 
 #[tokio::test]

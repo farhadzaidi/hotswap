@@ -86,7 +86,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 
 | Module | Holds |
 | --- | --- |
-| `model` | `App`, `Service`, `AccountKey`, `AccountName` (validated, `ACCT-04`), `Account`, `LoginMeta` (expiry, signed-out mark), and `SessionId` and `ThreadId`, which the API carries as plain strings. Reserve marks live in `settings` (`SET-05`). |
+| `model` | `App`, `Service`, `AccountKey`, `AccountName` (validated, `ACCT-04`), `Account`, `LoginMeta` (expiry, signed-out mark), and `SessionId` and `ThreadId`, which the API carries as plain strings. |
 | `settings` | The settings model, defaults, and validation (`SET`). |
 | `login` | When a token counts as expired or nears expiry, when a saved copy is overwritten, and whom a login's tokens name. |
 | `service` | How the services' answers are judged: rejections, retries, and rate limits. |
@@ -100,7 +100,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 
 | Group | Module | Holds |
 | --- | --- | --- |
-| `switching` | `pick` | The next account (`PICK-01`–`PICK-03`), the early pick (`EARLY-02`), the turn-end check for both apps, and the first account back (`PICK-04`). |
+| `switching` | `pick` | The next account (`PICK-01`, `PICK-02`), the early pick (`EARLY-02`), the turn-end check for both apps, and the first account back (`PICK-04`). |
 | | `limit` | `LimitInput` → `LimitDecision`: the `LIMIT-03` table, including when to wake and when to wait. |
 | | `wait` | Whether to wait, until when, and what to do when the wait ends (`WAIT`). |
 | | `codex` | When a Codex thread is due a continuation, whether hotswap continues it itself or leaves it to the client that holds it, which threads stopped and weren't continued since, and when a continuation fires (`CODEX-05`, `API-80`). |
@@ -329,7 +329,7 @@ included, which closes its connection with no message. The connection tasks get 
 | --- | --- | --- |
 | `accounts.list` | `list` (`accounts::listing`): save actives, read usage when `refresh`; then `api` builds the snapshot | `LIST-11`, `API-24`–`API-29` |
 | `accounts.use`, `accounts.next` | `use_account`, `next` (`accounts::commands`) | `SWITCH` |
-| `accounts.set_reserve`, `accounts.rename`, `accounts.remove` | `reserve`, `rename`, `remove` (`accounts::commands`) | `ACCT` |
+| `accounts.rename`, `accounts.remove` | `rename`, `remove` (`accounts::commands`) | `ACCT` |
 | `accounts.reset` | `spend_reset` (`accounts::reset`), then `room_back` (`autoswap::room`); `api` finds the app when the request names none | `RESET`, `API-66` |
 | `accounts.verify` | `verify` (`accounts::verify`): each saved `claude-code` login whose unexpired token names another account | `INST-05` |
 | `settings.get`, `settings.set_auto_swap`, `settings.set_debug` | the settings commands (`engine::settings`) | `SET` |
@@ -803,7 +803,7 @@ released, and replaces the socket the dead one left, so it starts as usual.
 
 | File | Holds |
 | --- | --- |
-| `settings.json` | Auto-swap, reserve marks, app paths, debug settings (`SET`). |
+| `settings.json` | Auto-swap, app paths, debug settings (`SET`). |
 | `state.json` | Accounts and their login metadata, usage readings, the last switch and last early check per app, the last active account per app, the identity cache, handled notes, continued threads, handled Codex markers, left wakes, and each session's last wake. No tokens. |
 | `vault/<app>/<id>.<part>` | One encrypted file per part of a saved login. `<id>` is a hash of the account key, so file names reveal no identity. |
 | `password-store/` | The folder store: password-store items kept as `0600` files, where no OS password store is used (`SET-04`). |

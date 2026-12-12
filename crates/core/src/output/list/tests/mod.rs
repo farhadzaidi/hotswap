@@ -196,22 +196,19 @@ fn the_agreed_layout_lines_up_every_column_across_sections() {
             ),
         )))
     };
-    let home = AccountEntry {
-        reserve: true,
-        ..emailed(account(
-            "home",
-            with_resets(
-                known(&[
-                    (Period::FiveHour, 100.0, Some(90)),
-                    (Period::Weekly, 17.0, Some(5 * DAY)),
-                ]),
-                banked(
-                    &[(ResetKind::Fable, 3, 0, &[UnusableReason::Cooldown])],
-                    Some(122 * DAY),
-                ),
+    let home = emailed(account(
+        "home",
+        with_resets(
+            known(&[
+                (Period::FiveHour, 100.0, Some(90)),
+                (Period::Weekly, 17.0, Some(5 * DAY)),
+            ]),
+            banked(
+                &[(ResetKind::Fable, 3, 0, &[UnusableReason::Cooldown])],
+                Some(122 * DAY),
             ),
-        ))
-    };
+        ),
+    ));
     let code = entry(api::App::ClaudeCode, vec![work.clone(), home]);
     let desktop = entry(api::App::ClaudeDesktop, vec![in_use(work)]);
     let side = emailed(in_use(account("side", weekly(10.0))));
@@ -236,7 +233,7 @@ fn the_agreed_layout_lines_up_every_column_across_sections() {
             "     ↻ 1 full · 3 Fable · next expires Dec 10",
             "",
             "",
-            "     home (code)                     OUT · reserve     5h  ████████████  100%  back 1:30 PM",
+            "     home (code)                     OUT               5h  ████████████  100%  back 1:30 PM",
             "     home@example.com                                  wk  ██░░░░░░░░░░   17%  resets Thu 12 PM",
             "     ↻ 3 Fable (cooldown) · next expires Mar 9",
             "",
@@ -375,21 +372,6 @@ fn bars_fill_a_twelfth_for_each_full_twelfth_used() {
     let lines = lines(vec![codex(vec![account("work", usage(16.6, 16.7))])]);
     assert!(lines[3].contains("  █░░░░░░░░░░░ "), "{lines:?}");
     assert!(lines[4].contains("  ██░░░░░░░░░░ "), "{lines:?}");
-}
-
-#[test]
-fn a_reserve_account_is_tagged_after_its_status() {
-    let spare = AccountEntry {
-        reserve: true,
-        ..account("spare", usage(0.0, 0.0))
-    };
-    let other = AccountEntry {
-        reserve: true,
-        ..account("other", unknown())
-    };
-    let lines = lines(vec![codex(vec![spare, other])]);
-    assert!(lines[3].starts_with("    spare  READY · reserve   5h"), "{lines:?}");
-    assert_eq!(lines[7], "    other  reserve           usage unknown");
 }
 
 #[test]
@@ -845,7 +827,6 @@ fn every_line_with_a_reset_time_fits_in_100_columns_at_its_widest() {
     let widest = with_fable(widest, 19.0, 7 * DAY + 30, Some(50.0));
     let work = AccountEntry {
         email: Some("exactly-thirty-characters@x.io".into()),
-        reserve: true,
         expires_at: Some(time(in_minutes(3 * DAY))),
         ..in_use(account(
             "work",

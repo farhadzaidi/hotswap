@@ -54,7 +54,7 @@ impl<P: Ports> Engine<P> {
             .map(|(saved, _)| {
                 let key = &saved.account.key;
                 let read = reads.get(&(app, key.clone())).cloned();
-                self.entry_of(app, saved, look.active.key() == Some(key), read, now)
+                entry_of(app, saved, look.active.key() == Some(key), read, now)
             })
             .collect();
         Some(api::AppEntry {
@@ -105,39 +105,7 @@ impl<P: Ports> Engine<P> {
     pub(super) fn account_entry(&self, app: App, key: &AccountKey) -> Option<api::AccountEntry> {
         let saved = self.state.account(app.service(), key)?;
         let in_use = self.state.app(app).last_active.as_ref() == Some(key);
-        Some(self.entry_of(app, saved, in_use, None, self.now()))
-    }
-
-    /// One saved login's entry, with its reading: `read` when one was taken for this request, else what
-    /// hotswap has without a call.
-    fn entry_of(
-        &self,
-        app: App,
-        saved: &SavedAccount,
-        in_use: bool,
-        read: Option<Read>,
-        now: Timestamp,
-    ) -> api::AccountEntry {
-        let key = &saved.account.key;
-        let login = saved.logins.get(&app);
-        let cache = login.map(|login| &login.usage);
-        let read = read.unwrap_or_else(|| cache.map_or(Read::Unknown, |cache| cache.without_call(now)));
-        api::AccountEntry {
-            key: key.to_string(),
-            name: saved.account.name.to_string(),
-            email: saved.account.email.clone(),
-            in_use,
-            reserve: self.settings.is_reserve(app, key),
-            expires_at: login.and_then(|login| login.meta.expires_at).map(Into::into),
-            signed_out: login
-                .and_then(|login| login.meta.signed_out.as_ref())
-                .map(|mark| api::SignedOut {
-                    at: mark.at.into(),
-                    reason: mark.reason.into(),
-                    message: messages::signed_out_note(mark.reason).to_owned(),
-                }),
-            usage: usage(read, cache, now),
-        }
+        Some(entry_of(app, saved, in_use, None, self.now()))
     }
 
     /// An account by its key and its name now.
@@ -146,6 +114,29 @@ impl<P: Ports> Engine<P> {
             key: key.to_string(),
             name: self.name(app, key)?.to_string(),
         })
+    }
+}
+
+/// One saved login's entry, with its reading: `read` when one was taken for this request, else what
+/// hotswap has without a call.
+fn entry_of(app: App, saved: &SavedAccount, in_use: bool, read: Option<Read>, now: Timestamp) -> api::AccountEntry {
+    let login = saved.logins.get(&app);
+    let cache = login.map(|login| &login.usage);
+    let read = read.unwrap_or_else(|| cache.map_or(Read::Unknown, |cache| cache.without_call(now)));
+    api::AccountEntry {
+        key: saved.account.key.to_string(),
+        name: saved.account.name.to_string(),
+        email: saved.account.email.clone(),
+        in_use,
+        expires_at: login.and_then(|login| login.meta.expires_at).map(Into::into),
+        signed_out: login
+            .and_then(|login| login.meta.signed_out.as_ref())
+            .map(|mark| api::SignedOut {
+                at: mark.at.into(),
+                reason: mark.reason.into(),
+                message: messages::signed_out_note(mark.reason).to_owned(),
+            }),
+        usage: usage(read, cache, now),
     }
 }
 

@@ -22,11 +22,6 @@ pub struct Printout {
     pub failed: bool,
 }
 
-/// How every view marks a reserve account: ` · reserve` after a status word, or `reserve` alone.
-pub(crate) fn reserve_mark(after_word: bool) -> &'static str {
-    if after_word { " · reserve" } else { "reserve" }
-}
-
 /// The app's name in messages, for an app the API names.
 pub(crate) fn app_name(app: api::App) -> &'static str {
     App::try_from(app).map_or("an app this hotswap doesn't know", App::as_str)

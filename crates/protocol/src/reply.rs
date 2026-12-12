@@ -73,10 +73,6 @@ pub enum Outcome {
         app: App,
         account: AccountEntry,
     },
-    ReserveSet {
-        app: App,
-        account: AccountEntry,
-    },
     Renamed {
         app: App,
         old_name: String,

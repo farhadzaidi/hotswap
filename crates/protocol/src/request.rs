@@ -39,16 +39,6 @@ pub enum Request {
         #[serde(default)]
         environment: Option<Environment>,
     },
-    /// Marks or unmarks a reserve account, chosen only when every other account is out.
-    #[serde(rename = "accounts.set_reserve")]
-    AccountsSetReserve {
-        app: App,
-        #[serde(flatten)]
-        account: AccountRef,
-        on: bool,
-        #[serde(default)]
-        environment: Option<Environment>,
-    },
     /// Renames an account in every app of its service.
     #[serde(rename = "accounts.rename")]
     AccountsRename {
@@ -144,11 +134,10 @@ pub enum Request {
 
 impl Request {
     /// Every request kind, in the order the API reference lists them.
-    pub const KINDS: [&'static str; 18] = [
+    pub const KINDS: [&'static str; 17] = [
         "accounts.list",
         "accounts.use",
         "accounts.next",
-        "accounts.set_reserve",
         "accounts.rename",
         "accounts.remove",
         "accounts.reset",
@@ -187,7 +176,6 @@ impl Request {
             Request::AccountsList { .. } => "accounts.list",
             Request::AccountsUse { .. } => "accounts.use",
             Request::AccountsNext { .. } => "accounts.next",
-            Request::AccountsSetReserve { .. } => "accounts.set_reserve",
             Request::AccountsRename { .. } => "accounts.rename",
             Request::AccountsRemove { .. } => "accounts.remove",
             Request::AccountsReset { .. } => "accounts.reset",

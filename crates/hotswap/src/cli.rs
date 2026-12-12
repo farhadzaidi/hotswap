@@ -23,7 +23,6 @@ Usage: hotswap [app] <command>
                                   login expiry, and the plan.
   <app> use <name>                Switch to <name>.
   <app> next                      Switch to the account with the most room.
-  <app> reserve <name> [on|off]   Mark or unmark a reserve account.
   <app> rename <old> <new>        Rename an account.
   <app> remove <name>             Forget a saved login.
   [app] reset <name> [<kind|id>]  Spend a full banked reset on <name>, or the kind (fable, 5-hour,
@@ -199,13 +198,6 @@ enum Command {
     },
     /// Switch to the account with the most room.
     Next,
-    /// Mark or unmark a reserve account.
-    Reserve {
-        #[arg(value_name = "name")]
-        name: AccountName,
-        #[arg(value_name = "on|off")]
-        state: Option<OnOff>,
-    },
     /// Rename an account.
     Rename {
         #[arg(value_name = "old")]
@@ -283,11 +275,9 @@ impl Command {
         match self {
             Command::Reset { name, .. } if name == RESET_LIST => Reach::Records,
             Command::Use { .. } | Command::Next | Command::Login | Command::Reset { .. } => Reach::LiveLogin,
-            Command::List { .. }
-            | Command::Reserve { .. }
-            | Command::Rename { .. }
-            | Command::Remove { .. }
-            | Command::Auto { .. } => Reach::Records,
+            Command::List { .. } | Command::Rename { .. } | Command::Remove { .. } | Command::Auto { .. } => {
+                Reach::Records
+            }
             // A hook runs from its app, so the app is there.
             Command::Debug { .. }
             | Command::Install { .. }
@@ -415,12 +405,6 @@ impl Args {
             }),
             Command::Next => send(Request::AccountsNext {
                 app: needs_app("next")?.into(),
-                environment: environment(),
-            }),
-            Command::Reserve { name, state } => send(Request::AccountsSetReserve {
-                app: needs_app("reserve <name> [on|off]")?.into(),
-                account: account(name),
-                on: state.is_none_or(OnOff::is_on),
                 environment: environment(),
             }),
             Command::Rename { old, new } => send(Request::AccountsRename {
@@ -754,7 +738,6 @@ mod tests {
             "list [--json]",
             "<app> use <name>",
             "<app> next",
-            "<app> reserve <name> [on|off]",
             "<app> rename <old> <new>",
             "<app> remove <name>",
             "[app] reset <name> [<kind|id>]",
@@ -782,22 +765,6 @@ mod tests {
                 "{hidden}"
             );
         }
-    }
-
-    #[test]
-    fn reserve_turns_on_unless_told_off() {
-        assert!(matches!(
-            request("codex reserve spare"),
-            Request::AccountsSetReserve { on: true, .. }
-        ));
-        assert!(matches!(
-            request("codex reserve spare on"),
-            Request::AccountsSetReserve { on: true, .. }
-        ));
-        assert!(matches!(
-            request("codex reserve spare off"),
-            Request::AccountsSetReserve { on: false, .. }
-        ));
     }
 
     #[test]
@@ -887,7 +854,6 @@ mod tests {
             "claude-code",
             "claude-code use work",
             "claude-code next",
-            "claude-code reserve work",
             "claude-code rename work job",
             "claude-code remove work",
             "reset work",
@@ -903,7 +869,6 @@ mod tests {
                 Request::AccountsList { environment, .. }
                 | Request::AccountsUse { environment, .. }
                 | Request::AccountsNext { environment, .. }
-                | Request::AccountsSetReserve { environment, .. }
                 | Request::AccountsRename { environment, .. }
                 | Request::AccountsRemove { environment, .. }
                 | Request::AccountsReset { environment, .. } => environment,
@@ -996,7 +961,6 @@ mod tests {
         }
         for line in [
             "list",
-            "codex reserve work",
             "codex rename work job",
             "codex remove work",
             "codex reset list",
@@ -1039,7 +1003,6 @@ mod tests {
     #[test]
     fn a_command_on_an_absent_apps_records_runs() {
         for line in [
-            "codex reserve work",
             "codex rename work job",
             "codex remove work",
             "codex reset list",
@@ -1156,7 +1119,7 @@ mod tests {
             "codex use a b",
             "codex rename a",
             "codex use bad/name",
-            "codex reserve a maybe",
+            "codex auto maybe",
         ] {
             let message = error(line);
             assert!(!message.contains('\n'), "{line:?}: {message:?}");

@@ -25,8 +25,6 @@ hotswap codex next            # switch Codex to whichever account has the most r
   app itself, moves on to one with room before a turn fails there.
 - **Shows usage at a glance.** `hotswap list` shows each account's 5-hour and weekly windows, when they
   reset, and any banked resets you can spend.
-- **Holds accounts in reserve.** Mark an account as a reserve and hotswap only reaches for it when every
-  other account is out.
 - **Keeps your secrets safe.** Saved logins are encrypted on disk, with the key in your system's password
   store (Keychain, Credential Manager, or the Secret Service).
 - **Lets other apps in.** A local API lets a GUI or another tool show accounts, follow switches as they
@@ -105,7 +103,6 @@ Usage: hotswap [app] <command>
                                   login expiry, and the plan.
   <app> use <name>                Switch to <name>.
   <app> next                      Switch to the account with the most room.
-  <app> reserve <name> [on|off]   Mark or unmark a reserve account.
   <app> rename <old> <new>        Rename an account.
   <app> remove <name>             Forget a saved login.
   [app] reset <name> [<kind|id>]  Spend a full banked reset on <name>, or the kind (fable, 5-hour,

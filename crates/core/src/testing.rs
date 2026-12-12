@@ -63,11 +63,10 @@ pub(crate) fn key(name: &str) -> AccountKey {
     AccountKey::new(name, "org")
 }
 
-/// A saved login with this usage, neither reserve nor signed out.
+/// A saved login with this usage that isn't signed out.
 pub(crate) fn login(name: &str, five_hour: f64, weekly: f64) -> Candidate {
     Candidate {
         key: key(name),
-        reserve: false,
         signed_out: false,
         usage: Some(usage(five_hour, weekly)),
     }
@@ -78,13 +77,6 @@ pub(crate) fn unknown(name: &str) -> Candidate {
     Candidate {
         usage: None,
         ..login(name, 0.0, 0.0)
-    }
-}
-
-pub(crate) fn reserve(candidate: Candidate) -> Candidate {
-    Candidate {
-        reserve: true,
-        ..candidate
     }
 }
 
@@ -163,7 +155,6 @@ pub(crate) mod api {
             name: name.to_owned(),
             email: None,
             in_use: false,
-            reserve: false,
             expires_at: None,
             signed_out: None,
             usage,

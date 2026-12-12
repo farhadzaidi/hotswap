@@ -27,10 +27,6 @@
         "name": {
           "type": "string"
         },
-        "reserve": {
-          "description": "Chosen only when every other account is out.",
-          "type": "boolean"
-        },
         "signed_out": {
           "anyOf": [
             {
@@ -51,7 +47,6 @@
         "name",
         "email",
         "in_use",
-        "reserve",
         "expires_at",
         "signed_out",
         "usage"
@@ -1752,26 +1747,6 @@
             "app": {
               "$ref": "#/$defs/App"
             },
-            "type": {
-              "const": "reserve_set",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "app",
-            "account"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "account": {
-              "$ref": "#/$defs/AccountEntry"
-            },
-            "app": {
-              "$ref": "#/$defs/App"
-            },
             "old_name": {
               "type": "string"
             },
@@ -2316,54 +2291,6 @@
           "required": [
             "type",
             "app"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Marks or unmarks a reserve account, chosen only when every other account is out.",
-          "properties": {
-            "app": {
-              "$ref": "#/$defs/App"
-            },
-            "environment": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Environment"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "key": {
-              "default": null,
-              "description": "The account key. Set exactly one of `key` and `name`.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "name": {
-              "default": null,
-              "description": "The account's name. Set exactly one of `key` and `name`.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "on": {
-              "type": "boolean"
-            },
-            "type": {
-              "const": "accounts.set_reserve",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "app",
-            "on"
           ],
           "type": "object"
         },

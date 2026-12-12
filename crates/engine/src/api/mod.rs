@@ -131,12 +131,6 @@ impl<P: Ports> Engine<P> {
                 environment,
             } => self.accounts_use(app, &account, environment.as_ref()).await,
             Request::AccountsNext { app, environment } => self.accounts_next(app, environment.as_ref()).await,
-            Request::AccountsSetReserve {
-                app,
-                account,
-                on,
-                environment,
-            } => self.accounts_set_reserve(app, &account, on, environment.as_ref()).await,
             Request::AccountsRename {
                 app,
                 account,
@@ -236,17 +230,6 @@ impl<P: Ports> Engine<P> {
     async fn accounts_next(&mut self, app: api::App, environment: Option<&Environment>) -> Result<Answer, Rejection> {
         let app = self.changing(app, Reach::LiveLogin, environment).await?;
         Ok(self.next(app).await?.into())
-    }
-
-    async fn accounts_set_reserve(
-        &mut self,
-        app: api::App,
-        account: &AccountRef,
-        on: bool,
-        environment: Option<&Environment>,
-    ) -> Result<Answer, Rejection> {
-        let (app, key) = self.target(app, account, Reach::Records, environment).await?;
-        Ok(self.reserve(app, key, on))
     }
 
     async fn accounts_rename(

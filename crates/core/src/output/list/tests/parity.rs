@@ -209,15 +209,12 @@ fn full_snapshot() -> Value {
             banked(&[(ResetKind::Full, 1, 1, &[])], Some(35 * DAY)),
         ),
     );
-    let limited = AccountEntry {
-        reserve: true,
-        ..account(
-            "limited",
-            Usage::Unknown {
-                rate_limited_until: Some(time(in_minutes(5))),
-            },
-        )
-    };
+    let limited = account(
+        "limited",
+        Usage::Unknown {
+            rate_limited_until: Some(time(in_minutes(5))),
+        },
+    );
     let gone = signed_out("gone", SignedOutReason::Rejected, "signed out");
     let code = AppEntry {
         setup_problem: None,

@@ -8,7 +8,7 @@ use super::bars::{label, short_usage, status_color};
 use super::rows::{Reading, Row, Section, SectionKind, mark, short_label};
 use super::{Cell, Color, Context, EMAIL_CHARS, INDENT, NAME_GAP, STATUS_GAP, STATUS_WIDTH, Style};
 use crate::login::EXPIRY_WARNING;
-use crate::output::{absence, reserve_mark};
+use crate::output::absence;
 use crate::time::{format_date, shift};
 
 /// The line of a row the resets line may share with the Fable bar: the third, under the name and the email.
@@ -174,14 +174,11 @@ impl Context<'_> {
             Reading::Usage(_, word) => Some(word),
             Reading::Unknown(_) | Reading::SignedOut(_) => None,
         };
-        let mut status = self.cell();
-        if let Some(word) = word {
-            status = status.paint(label(word), status_color(word));
-        }
-        if row.account.reserve {
-            status = status.paint(reserve_mark(word.is_some()), Color::Dim);
-        }
-        let mut status = vec![status];
+        let status_word = match word {
+            Some(word) => self.cell().paint(label(word), status_color(word)),
+            None => self.cell(),
+        };
+        let mut status = vec![status_word];
         let expires_at = row.account.expires_at.map(Timestamp::from);
         if let Some(at) = expires_at.filter(|&at| at <= shift(self.now, EXPIRY_WARNING)) {
             let warning = format!("! expires {}", format_date(at, self.tz));

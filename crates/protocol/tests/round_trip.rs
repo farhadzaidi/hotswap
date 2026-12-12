@@ -53,7 +53,6 @@ fn account(usage: Usage) -> AccountEntry {
         name: "work".into(),
         email: Some("me@work.example".into()),
         in_use: true,
-        reserve: false,
         expires_at: Some(at("2026-12-01T09:00:00Z")),
         signed_out: Some(SignedOut {
             at: at("2026-11-11T22:10:00Z"),
@@ -258,12 +257,6 @@ fn requests() -> Vec<Request> {
             app: App::Codex,
             environment: None,
         },
-        Request::AccountsSetReserve {
-            app: App::ClaudeCode,
-            account: AccountRef::Name("spare".into()),
-            on: true,
-            environment: None,
-        },
         Request::AccountsRename {
             app: App::ClaudeCode,
             account: by_key(),
@@ -346,10 +339,6 @@ fn outcomes() -> Vec<Outcome> {
             warnings: warnings(),
         },
         Outcome::AlreadyOn {
-            app: App::ClaudeCode,
-            account: account(known_usage()),
-        },
-        Outcome::ReserveSet {
             app: App::ClaudeCode,
             account: account(known_usage()),
         },

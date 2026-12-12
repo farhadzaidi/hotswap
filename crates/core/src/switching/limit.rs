@@ -196,7 +196,7 @@ fn stay(wake: bool, reason: Reason) -> LimitDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{in_minutes, key, login, now, reserve, signed_out, unknown, usage, window};
+    use crate::testing::{in_minutes, key, login, now, signed_out, unknown, usage, window};
 
     const SETTLE: SignedDuration = SignedDuration::from_secs(35);
 
@@ -333,12 +333,6 @@ mod tests {
             }
         );
         assert_eq!(decision.reason, Reason::EveryAccountOut);
-    }
-
-    #[test]
-    fn a_reserve_account_is_used_before_waiting() {
-        let case = Case::new(vec![login("a", 100.0, 0.0), reserve(login("r", 70.0, 0.0))]);
-        assert_eq!(case.decide().outcome, switch_to("r"));
     }
 
     #[test]

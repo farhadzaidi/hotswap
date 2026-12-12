@@ -12,10 +12,6 @@ use jiff::Timestamp;
 pub(crate) enum Answer {
     /// A switch to the account, or none because the app was on it already.
     Used(Used),
-    ReserveSet {
-        app: App,
-        key: AccountKey,
-    },
     Renamed {
         app: App,
         key: AccountKey,

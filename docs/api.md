@@ -135,8 +135,8 @@ The daemon's hello:
   "api_version": 1,
   "daemon": {"version": "0.2.0", "run_id": "7f3a9c0e5b1d4e2a"},
   "capabilities": [
-    "accounts.list", "accounts.use", "accounts.next", "accounts.set_reserve", "accounts.rename",
-    "accounts.remove", "accounts.reset", "accounts.verify",
+    "accounts.list", "accounts.use", "accounts.next", "accounts.rename", "accounts.remove",
+    "accounts.reset", "accounts.verify",
     "settings.get", "settings.set_auto_swap", "settings.set_debug",
     "session.turn_ended", "session.hold",
     "sign_in.begin", "sign_in.finish", "sign_in.cancel",
@@ -191,7 +191,6 @@ The client's hello:
 | `accounts.list` | Accounts and usage | `accounts` |
 | `accounts.use` | Switch an app to an account | `switched` or `already_on` |
 | `accounts.next` | Switch an app to the account with the most room | `switched` |
-| `accounts.set_reserve` | Mark or unmark a reserve account | `reserve_set` |
 | `accounts.rename` | Rename an account | `renamed` |
 | `accounts.remove` | Forget an app's saved login | `removed` |
 | `accounts.reset` | Spend one of an account's banked resets | `reset_spent` |
@@ -272,7 +271,6 @@ The result:
               "name": "work",
               "email": "me@work.example",
               "in_use": true,
-              "reserve": false,
               "expires_at": "2026-12-01T09:00:00Z",
               "signed_out": null,
               "usage": {
@@ -309,7 +307,6 @@ The result:
               "name": "personal",
               "email": "me@home.example",
               "in_use": false,
-              "reserve": false,
               "expires_at": null,
               "signed_out": null,
               "usage": {
@@ -334,7 +331,6 @@ The result:
               "name": "spare",
               "email": "spare@home.example",
               "in_use": false,
-              "reserve": true,
               "expires_at": null,
               "signed_out": {"at": "2026-11-11T22:10:00Z", "reason": "expired", "message": "login expired"},
               "usage": {"type": "unknown", "rate_limited_until": null}
@@ -382,7 +378,6 @@ An **account entry**:
 | `key` | string | The account key. |
 | `name`, `email` | string, string or `null` | |
 | `in_use` | boolean | The app uses this account now. |
-| `reserve` | boolean | Chosen only when every other account is out. |
 | `expires_at` | time, or `null` | When the login stops working unless used. Warn within 7 days. |
 | `signed_out` | `{at, reason, message}`, or `null` | The login no longer works; sign in to it again. `reason` is `rejected`, `expired`, or `logged_out`. |
 | `usage` | union | Below. |
@@ -451,7 +446,7 @@ Switches the app to the account.
     "from": {"key": "user-7d1c/org-41f0", "name": "work"},
     "account": {
       "key": "user-02aa/org-41f0", "name": "personal", "email": "me@home.example", "in_use": true,
-      "reserve": false, "expires_at": null, "signed_out": null,
+      "expires_at": null, "signed_out": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "warnings": []
@@ -473,16 +468,11 @@ Errors: `no_such_account`, `signed_out`, `setup_problem`, `app_did_not_quit`, `n
 {"type": "accounts.next", "app": "codex", "environment": null}
 ```
 
-Switches to the account with the most room, skipping reserve accounts until every other account is
-out. Answers `switched`. Errors: `too_few_accounts`; `no_account_with_room`, whose details say when the
-first account is back; and `setup_problem`, `signed_out`, and `app_did_not_quit`, as for
-`accounts.use`.
+Switches to the account with the most room. Answers `switched`. Errors: `too_few_accounts`;
+`no_account_with_room`, whose details say when the first account is back; and `setup_problem`,
+`signed_out`, and `app_did_not_quit`, as for `accounts.use`.
 
-### `accounts.set_reserve`, `accounts.rename`, `accounts.remove`
-
-```json client
-{"type": "accounts.set_reserve", "app": "claude-code", "key": "user-93e5/org-41f0", "name": null, "on": true, "environment": null}
-```
+### `accounts.rename`, `accounts.remove`
 
 ```json client
 {"type": "accounts.rename", "app": "claude-code", "key": "user-02aa/org-41f0", "name": null, "new_name": "home", "environment": null}
@@ -492,14 +482,13 @@ first account is back; and `setup_problem`, `signed_out`, and `app_did_not_quit`
 {"type": "accounts.remove", "app": "codex", "key": null, "name": "old", "environment": null}
 ```
 
-- `reserve_set` carries `app` and the account's entry. The reserve mark belongs to one app's login.
 - `renamed` carries `app`, `old_name`, and the entry. A name is shared by the apps of one service, so
   renaming in `claude-code` renames in `claude-desktop` too. Names use only letters, digits, `.`, `_`,
   and `-`, and `list` is reserved for `hotswap reset list`; errors: `name_taken` (also for `list`),
   `bad_request`.
 - `removed` carries `app` and `account` (`{key, name}`). It refuses the active login with
   `active_login`, except for an absent app, which has none.
-- An app whose `setup_problem` is `not_installed` or `not_available` is absent: these three change only
+- An app whose `setup_problem` is `not_installed` or `not_available` is absent: these two change only
   hotswap's records of it, so they go ahead, while the requests that act on its live login are refused
   with `setup_problem`. Any other setup problem refuses these too.
 
@@ -529,7 +518,7 @@ that can be used now, and the request is never sent twice.
     "app": "claude-code",
     "account": {
       "key": "user-7d1c/org-41f0", "name": "work", "email": "me@work.example", "in_use": true,
-      "reserve": false, "expires_at": null, "signed_out": null,
+      "expires_at": null, "signed_out": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "reset": {"id": "grant_8f2a", "kind": "full"},
@@ -904,7 +893,7 @@ nothing), `app_did_not_quit`.
     "app": "codex",
     "account": {
       "key": "user-a91f/acct-77b0", "name": "side", "email": "side@home.example", "in_use": true,
-      "reserve": false, "expires_at": null, "signed_out": null,
+      "expires_at": null, "signed_out": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "new_account": true,
@@ -935,7 +924,7 @@ nothing), `app_did_not_quit`.
     "app": "claude-code",
     "account": {
       "key": "user-5e2b/org-41f0", "name": "syed3", "email": "syed3@home.example", "in_use": false,
-      "reserve": false, "expires_at": "2026-12-16T15:20:11Z", "signed_out": null,
+      "expires_at": "2026-12-16T15:20:11Z", "signed_out": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "new_account": true,

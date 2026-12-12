@@ -72,11 +72,6 @@ impl<P: Ports> Engine<P> {
         Ok(used(app, switched))
     }
 
-    pub(crate) fn reserve(&mut self, app: App, key: AccountKey, on: bool) -> Answer {
-        self.settings.set_reserve(app, &key, on);
-        Answer::ReserveSet { app, key }
-    }
-
     /// Renames the account for every app of its service. Everything else is keyed by the account, so it
     /// stays.
     pub(crate) fn rename(&mut self, app: App, key: AccountKey, new: AccountName) -> Result<Answer, EngineError> {
@@ -125,7 +120,6 @@ impl<P: Ports> Engine<P> {
         self.state
             .accounts
             .retain(|saved| saved.account.service != service || saved.account.key != key || !saved.logins.is_empty());
-        self.settings.set_reserve(app, &key, false);
         self.log(&messages::removed(app, &name));
         Ok(Answer::Removed { app, key, name })
     }
@@ -137,7 +131,6 @@ impl<P: Ports> Engine<P> {
             .map(|(saved, login)| {
                 let key = saved.account.key.clone();
                 Candidate {
-                    reserve: self.settings.is_reserve(app, &key),
                     signed_out: login.meta.signed_out.is_some(),
                     usage: reads.get(&(app, key.clone())).and_then(Read::usage),
                     key,
