@@ -8,7 +8,7 @@ use hotswap_protocol::settings::AutoSwapSetting;
 use hotswap_sandbox::{Scenario, Verdict, stop_failure};
 use jiff::SignedDuration;
 
-use crate::{mins, out_until, secs, wake};
+use crate::{idle, mins, out_until, secs, wake};
 
 const CODE: App = App::ClaudeCode;
 const ANTHROPIC: Service = Service::Anthropic;
@@ -63,7 +63,7 @@ async fn turning_auto_swap_off_ends_a_wait_without_a_wake() {
     .unwrap();
 
     assert_eq!(hook.verdict(), Some(Verdict::Done));
-    assert_eq!(s.engine().next_timer(), None);
+    assert!(idle(&s));
     assert!(s.logged_line("claude-code: auto-swap is off, so 1 waits end and 0 left wakes are dropped"));
 }
 
@@ -216,7 +216,7 @@ async fn a_restart_ends_a_wait_and_its_hook_exits_0() {
     s.advance(SignedDuration::ZERO).await;
 
     assert_eq!(hook.verdict(), Some(Verdict::Closed));
-    assert_eq!(s.engine().next_timer(), None);
+    assert!(idle(&s));
     s.advance(mins(62)).await;
     assert_eq!(s.world.active_handle(CODE).as_deref(), Some("personal"));
 }

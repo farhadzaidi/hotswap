@@ -43,6 +43,12 @@ pub(crate) enum Timer {
     ApproveSessionMoves,
     /// Renew the saved `claude-code` login a switch left, so sessions still on it move over.
     RenewOutgoing { key: AccountKey },
+    /// Renew the saved `claude-code` logins whose refresh tokens expire soon. One stands at the earliest
+    /// time one comes due, set again after every step.
+    RenewLogins,
+    /// Check for an account with room for the stalled Codex threads, once a saved account is back by its last
+    /// reading. One stands while a thread is stalled, set again after every step.
+    AccountBack,
 }
 
 /// Timers in the order they are due. Timers due at the same time run in the order they were set.
@@ -70,6 +76,14 @@ impl Timers {
 
     pub(crate) fn any(&self, matches: impl Fn(&Timer) -> bool) -> bool {
         self.queue.values().any(matches)
+    }
+
+    /// The wakes held until they may go out.
+    pub(crate) fn held_wakes(&self) -> impl Iterator<Item = &HeldWake> {
+        self.queue.values().filter_map(|timer| match timer {
+            Timer::Wake(wake) => Some(wake),
+            _ => None,
+        })
     }
 
     /// Removes the timers that match, in due order.

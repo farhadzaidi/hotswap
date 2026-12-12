@@ -58,7 +58,8 @@ pub(crate) enum Answer {
 /// Why a session has nothing to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DoneReason {
-    /// The turn ended normally, or a Codex thread isn't due a continuation.
+    /// The turn ended normally, a Codex thread isn't due a continuation, or the session ran a turn since it
+    /// reported this one.
     NothingToDo,
     AutoSwapOff,
     TooFewAccounts,

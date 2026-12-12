@@ -1,9 +1,10 @@
-//! Continuing a Codex thread that stopped at a usage limit, once hotswap has switched to an account with
-//! room, or a banked reset gave the active account room.
+//! Continuing a Codex thread that stopped at a usage limit, once an account becomes usable: hotswap switched,
+//! a banked reset was spent, a new login has room, or an account's windows reset.
 
 use jiff::{SignedDuration, Timestamp};
 
 use crate::switching::pick::Candidate;
+use crate::switching::wait::AFTER_RESET;
 use crate::time::shift;
 
 /// How long after a switch a thread continues, so Codex's restarted daemon is up to run it.
@@ -14,8 +15,9 @@ const CONTINUE_DELAY: SignedDuration = SignedDuration::from_secs(10);
 pub struct ContinueInput {
     pub auto_swap: bool,
     pub last_switch: Option<Timestamp>,
-    /// When a banked reset was last spent on the app's account.
-    pub last_reset: Option<Timestamp>,
+    /// When an account last became usable other than by a switch: a spent reset, a new login with room, or
+    /// an account's windows reset.
+    pub last_usable: Option<Timestamp>,
     /// When hotswap last continued the thread.
     pub last_continued: Option<Timestamp>,
     /// A client holds the thread: it runs the thread in its own Codex process. Only whether hotswap continues
@@ -24,15 +26,15 @@ pub struct ContinueInput {
 }
 
 impl ContinueInput {
-    /// When the active account last got room through hotswap: a switch, or a spent reset.
+    /// When an account last became usable.
     fn last_room(&self) -> Option<Timestamp> {
-        self.last_switch.max(self.last_reset)
+        self.last_switch.max(self.last_usable)
     }
 }
 
-/// Whether the thread is due a continuation: auto-swap is on, and hotswap has switched, or a reset was spent,
-/// since it last continued the thread. So a thread that fails on the new account too is left alone until the
-/// next one. Whether the active account has room is checked when the continuation goes out.
+/// Whether the thread is due a continuation: auto-swap is on, and an account became usable since hotswap last
+/// continued the thread. So a thread that fails on the new account too is left alone until the next time.
+/// Whether the active account has room is checked when the continuation goes out.
 pub fn continuation_due(input: &ContinueInput) -> bool {
     input.auto_swap
         && input
@@ -62,9 +64,23 @@ pub fn continue_at(input: &ContinueInput, now: Timestamp) -> Timestamp {
 }
 
 /// Whether a thread stopped at a limit and wasn't continued since: its latest limit was handled after its last
-/// continuation. Such a thread waits for an account with room.
-pub fn is_stalled(limit_handled: Timestamp, last_continued: Option<Timestamp>) -> bool {
-    last_continued.is_none_or(|continued| limit_handled > continued)
+/// continuation, and it hasn't run again some other way (`ran_again`). Such a thread waits for an account with
+/// room.
+pub fn is_stalled(limit_handled: Timestamp, ran_again: bool, last_continued: Option<Timestamp>) -> bool {
+    !ran_again && last_continued.is_none_or(|continued| limit_handled > continued)
+}
+
+/// When to check for an account with room again while a thread is stalled: a minute past the earliest time a
+/// saved account that is out is back, by its last reading, so the service has surely reset it. `None` when no
+/// account's return is known and still to come.
+pub fn recheck_at(logins: &[Candidate], now: Timestamp) -> Option<Timestamp> {
+    logins
+        .iter()
+        .filter(|login| login.signed_out.is_none())
+        .filter_map(|login| login.usage?.back_at(now))
+        .map(|back| shift(back, AFTER_RESET))
+        .filter(|&at| at > now)
+        .min()
 }
 
 #[cfg(test)]
@@ -76,7 +92,7 @@ mod tests {
         ContinueInput {
             auto_swap: true,
             last_switch: last_switch.map(in_minutes),
-            last_reset: None,
+            last_usable: None,
             last_continued: last_continued.map(in_minutes),
             held: false,
         }
@@ -95,15 +111,15 @@ mod tests {
     }
 
     #[test]
-    fn a_spent_reset_makes_a_thread_due_again_as_a_switch_does() {
-        let spent = |reset| ContinueInput {
-            last_reset: Some(in_minutes(reset)),
+    fn an_account_becoming_usable_makes_a_thread_due_again_as_a_switch_does() {
+        let usable = |at| ContinueInput {
+            last_usable: Some(in_minutes(at)),
             ..input(Some(-30), Some(-20))
         };
-        assert!(continuation_due(&spent(-1)));
-        assert!(!continuation_due(&spent(-25)));
+        assert!(continuation_due(&usable(-1)));
+        assert!(!continuation_due(&usable(-25)));
         let never_switched = ContinueInput {
-            last_reset: Some(in_minutes(-1)),
+            last_usable: Some(in_minutes(-1)),
             ..input(None, None)
         };
         assert!(continuation_due(&never_switched));
@@ -146,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn a_continuation_waits_ten_seconds_after_a_switch_and_none_after_a_reset() {
+    fn a_continuation_waits_ten_seconds_after_a_switch_and_none_otherwise() {
         let switched = ContinueInput {
             last_switch: Some(now()),
             ..input(None, None)
@@ -155,7 +171,7 @@ mod tests {
         let later = in_minutes(1);
         assert_eq!(continue_at(&switched, later), later);
         let spent = ContinueInput {
-            last_reset: Some(now()),
+            last_usable: Some(now()),
             ..input(None, None)
         };
         assert_eq!(continue_at(&spent, now()), now());
@@ -163,8 +179,39 @@ mod tests {
 
     #[test]
     fn a_thread_whose_limit_came_after_its_last_continuation_is_stalled() {
-        assert!(is_stalled(in_minutes(-1), None));
-        assert!(is_stalled(in_minutes(-1), Some(in_minutes(-5))));
-        assert!(!is_stalled(in_minutes(-5), Some(in_minutes(-1))));
+        assert!(is_stalled(in_minutes(-1), false, None));
+        assert!(is_stalled(in_minutes(-1), false, Some(in_minutes(-5))));
+        assert!(!is_stalled(in_minutes(-5), false, Some(in_minutes(-1))));
+    }
+
+    #[test]
+    fn a_thread_that_ran_again_since_its_limit_is_not_stalled() {
+        assert!(!is_stalled(in_minutes(-1), true, None));
+    }
+
+    /// A saved login whose 5-hour window is full until `minutes` from now.
+    fn out_for(name: &str, minutes: i64) -> Candidate {
+        Candidate {
+            usage: Some(crate::usage::Usage {
+                five_hour: Some(crate::testing::window(100.0, minutes)),
+                weekly: None,
+            }),
+            ..login(name, 0.0, 0.0)
+        }
+    }
+
+    #[test]
+    fn the_recheck_is_a_minute_past_the_first_account_back() {
+        let logins = [out_for("a", 90), out_for("b", 30), login("c", 50.0, 0.0)];
+        assert_eq!(recheck_at(&logins, now()), Some(in_minutes(31)));
+    }
+
+    #[test]
+    fn no_recheck_without_a_known_return_still_to_come() {
+        assert_eq!(recheck_at(&[login("a", 50.0, 0.0), unknown("b")], now()), None);
+        assert_eq!(recheck_at(&[signed_out(out_for("a", 30))], now()), None);
+        // Past its reset, the reading no longer shows the account out, so it never makes the timer fire again.
+        assert_eq!(recheck_at(&[out_for("a", -5)], now()), None);
+        assert_eq!(recheck_at(&[out_for("a", 30)], in_minutes(31)), None);
     }
 }

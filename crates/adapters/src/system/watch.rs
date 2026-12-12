@@ -1,6 +1,6 @@
-//! Watching the apps' login files and Codex's rollouts, without polling and without waking for changes
-//! elsewhere in the home folder. A file or folder whose folder doesn't exist yet is watched from its
-//! nearest existing folder until it appears.
+//! Watching the apps' login files, Codex's rollouts, and the transcripts of sessions whose wakes the
+//! engine holds, without polling and without waking for changes elsewhere in the home folder. A file or
+//! folder whose folder doesn't exist yet is watched from its nearest existing folder until it appears.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -18,8 +18,8 @@ use notify::event::CreateKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 /// A login change within this long of a reported one isn't reported again: the engine reads the login a
-/// second after the first change, so nothing it would miss is dropped. Rollouts written within this long
-/// of the first write are reported together, since Codex writes a line at a time while it runs.
+/// second after the first change, so nothing it would miss is dropped. Rollouts and transcripts written
+/// within this long of the first write are reported together, since the apps write a line at a time.
 const QUIET: Duration = Duration::from_secs(1);
 
 /// The name of the thread that owns the OS watcher.
@@ -32,6 +32,8 @@ const THREAD_NAME: &str = "watch files";
 #[derive(Default)]
 pub struct FileWatcher {
     router: Mutex<Option<Handle>>,
+    /// The transcript watch, which each call replaces.
+    transcripts: Mutex<Option<Arc<Paths>>>,
 }
 
 /// How the port reaches the thread that owns the OS watcher.
@@ -43,43 +45,65 @@ struct Handle {
 
 enum Message {
     Changed(notify::Event),
-    /// A new watch, and where to send the places it needs that couldn't be watched.
-    Start(Watch, mpsc::Sender<Vec<String>>),
+    /// A new watch, the watch it replaces, and where to send the places it needs that couldn't be watched.
+    Start {
+        watch: Option<Watch>,
+        replaces: Option<Arc<Paths>>,
+        reply: mpsc::Sender<Vec<String>>,
+    },
     Stop,
 }
 
 impl Watcher for FileWatcher {
     fn watch(&self, app: App, files: &[PathBuf], events: EventSender) -> Result<(), PortError> {
-        self.start(Paths::files(files), Report::Login(Relay::new(app, events)))
+        let watch = Watch::new(Paths::files(files), Report::Login(Relay::new(app, events)));
+        self.start(Some(watch), None)
     }
 
     fn watch_rollouts(&self, folder: &Path, events: EventSender) -> Result<(), PortError> {
-        self.start(Paths::tree(folder), Report::Written(Batch::new(events)))
+        let watch = Watch::new(
+            Paths::tree(folder),
+            Report::Written(Batch::new(events, Event::RolloutsWritten)),
+        );
+        self.start(Some(watch), None)
+    }
+
+    fn watch_transcripts(&self, files: &[PathBuf], events: EventSender) -> Result<(), PortError> {
+        let mut current = self.transcripts.lock().unwrap_or_else(PoisonError::into_inner);
+        let watch = (!files.is_empty()).then(|| {
+            Watch::new(
+                Paths::files(files),
+                Report::Written(Batch::new(events, Event::TranscriptsWritten)),
+            )
+        });
+        let paths = watch.as_ref().map(|watch| Arc::clone(&watch.paths));
+        let result = self.start(watch, current.take());
+        *current = paths;
+        result
     }
 }
 
 impl FileWatcher {
-    fn start(&self, paths: Paths, report: Report) -> Result<(), PortError> {
+    /// Starts `watch`, in place of the watch `replaces` names, if any.
+    fn start(&self, watch: Option<Watch>, replaces: Option<Arc<Paths>>) -> Result<(), PortError> {
         let mut router = self.router.lock().unwrap_or_else(PoisonError::into_inner);
         let handle = match router.take() {
             Some(handle) => handle,
             None => Handle::start()?,
         };
-        let paths = Arc::new(paths);
-        handle
-            .concerns
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Arc::clone(&paths));
-        let watch = Watch {
-            paths,
-            watched: BTreeSet::new(),
-            report,
-        };
+        {
+            let mut concerns = handle.concerns.write().unwrap_or_else(PoisonError::into_inner);
+            if let Some(old) = &replaces {
+                concerns.retain(|paths| !Arc::ptr_eq(paths, old));
+            }
+            if let Some(watch) = &watch {
+                concerns.push(Arc::clone(&watch.paths));
+            }
+        }
         let (reply, replies) = mpsc::channel();
         let failed = handle
             .sender
-            .send(Message::Start(watch, reply))
+            .send(Message::Start { watch, replaces, reply })
             .ok()
             .and_then(|()| replies.recv().ok());
         // The handle of a thread that stopped is dropped, so the next watch starts another.
@@ -155,20 +179,20 @@ struct Paths {
 
 /// What a watch reports.
 enum Scope {
-    /// A change to any of these files.
-    Files(BTreeSet<PathBuf>),
+    /// A change to any of these files, by their resolved paths, each with the path the watch named it by.
+    Files(BTreeMap<PathBuf, PathBuf>),
     /// A file written anywhere below this folder.
     Tree(PathBuf),
 }
 
 impl Paths {
     fn files(files: &[PathBuf]) -> Self {
-        let files: BTreeSet<PathBuf> = files.iter().map(|file| resolve(file)).collect();
+        let files: BTreeMap<PathBuf, PathBuf> = files.iter().map(|file| (resolve(file), file.clone())).collect();
         let targets = if cfg!(target_os = "macos") {
-            files.clone()
+            files.keys().cloned().collect()
         } else {
             files
-                .iter()
+                .keys()
                 .filter_map(|file| file.parent())
                 .map(Path::to_path_buf)
                 .collect()
@@ -199,8 +223,24 @@ impl Paths {
 
     fn reported(&self, path: &Path) -> bool {
         match &self.scope {
-            Scope::Files(files) => files.contains(path),
+            Scope::Files(files) => files.contains_key(path),
             Scope::Tree(folder) => path.starts_with(folder) && path != folder,
+        }
+    }
+
+    /// Whether the watch reports the file of this name, as [`Paths::named`] gives it.
+    fn reports_named(&self, path: &Path) -> bool {
+        match &self.scope {
+            Scope::Files(files) => files.values().any(|named| named == path),
+            Scope::Tree(_) => self.reported(path),
+        }
+    }
+
+    /// A reported path as the watch named it, so the engine can match it with what it asked for.
+    fn named(&self, path: &Path) -> PathBuf {
+        match &self.scope {
+            Scope::Files(files) => files.get(path).cloned().unwrap_or_else(|| path.to_path_buf()),
+            Scope::Tree(_) => path.to_path_buf(),
         }
     }
 
@@ -212,7 +252,7 @@ impl Paths {
     /// Whether a watched login file exists, as one that appeared before its folder was watched does.
     fn any_file_exists(&self) -> bool {
         match &self.scope {
-            Scope::Files(files) => files.iter().any(|file| file.exists()),
+            Scope::Files(files) => files.keys().any(|file| file.exists()),
             Scope::Tree(_) => false,
         }
     }
@@ -275,17 +315,37 @@ impl Router {
             };
             match message {
                 Some(Message::Changed(event)) => self.handle(&event, Instant::now()),
-                Some(Message::Start(watch, reply)) => {
+                Some(Message::Start { watch, replaces, reply }) => {
                     // The port waits for the reply, unless it has gone, and then no one needs it.
-                    let _ = reply.send(self.start(watch));
+                    let _ = reply.send(self.start(watch, replaces.as_ref()));
                 }
                 Some(Message::Stop) | None => return,
             }
         }
     }
 
-    /// Places the new watch, and returns the places it needs that couldn't be watched.
-    fn start(&mut self, watch: Watch) -> Vec<String> {
+    /// Places the new watch in place of the one `replaces` names, and returns the places it needs that
+    /// couldn't be watched. Writes the old watch gathered but hasn't reported yet go to the new one when it
+    /// reports those files too, so a change of watched files loses none.
+    fn start(&mut self, watch: Option<Watch>, replaces: Option<&Arc<Paths>>) -> Vec<String> {
+        let old = replaces.and_then(|old| {
+            let at = self.watches.iter().position(|watch| Arc::ptr_eq(&watch.paths, old))?;
+            Some(self.watches.remove(at))
+        });
+        let Some(mut watch) = watch else {
+            self.follow();
+            return Vec::new();
+        };
+        if let (
+            Some(Watch {
+                report: Report::Written(old),
+                ..
+            }),
+            Report::Written(new),
+        ) = (old, &mut watch.report)
+        {
+            new.take_pending(old, |file| watch.paths.reports_named(file));
+        }
         self.watches.push(watch);
         let failed = self.follow();
         let Some(places) = self.watches.last().map(|watch| watch.paths.places()) else {
@@ -402,6 +462,14 @@ struct Watch {
 }
 
 impl Watch {
+    fn new(paths: Paths, report: Report) -> Self {
+        Self {
+            paths: Arc::new(paths),
+            watched: BTreeSet::new(),
+            report,
+        }
+    }
+
     /// Reports an event that concerns the watch. `moved` says whether the places watched for it changed.
     fn handle(&mut self, event: &notify::Event, moved: bool, now: Instant) {
         let mut reported = event.paths.iter().filter(|path| self.paths.reported(path));
@@ -412,7 +480,9 @@ impl Watch {
                     relay.report(now);
                 }
             }
-            Report::Written(batch) if is_write(event.kind) => batch.add(reported.cloned(), now),
+            Report::Written(batch) if is_write(event.kind) => {
+                batch.add(reported.map(|path| self.paths.named(path)), now);
+            }
             Report::Written(_) => {}
         }
     }
@@ -480,14 +550,17 @@ impl Relay {
 /// Gathers the files written in a quiet period from the first write, then reports them together.
 struct Batch {
     events: EventSender,
+    /// The event that reports the files.
+    event: fn(Vec<PathBuf>) -> Event,
     files: BTreeSet<PathBuf>,
     since: Option<Instant>,
 }
 
 impl Batch {
-    fn new(events: EventSender) -> Self {
+    fn new(events: EventSender, event: fn(Vec<PathBuf>) -> Event) -> Self {
         Self {
             events,
+            event,
             files: BTreeSet::new(),
             since: None,
         }
@@ -500,6 +573,15 @@ impl Batch {
         }
     }
 
+    /// Takes over the files `old` gathered and hasn't reported, those `keep` passes, with when they began.
+    fn take_pending(&mut self, old: Batch, keep: impl Fn(&Path) -> bool) {
+        let files: Vec<PathBuf> = old.files.into_iter().filter(|file| keep(file)).collect();
+        if let (Some(since), false) = (old.since, files.is_empty()) {
+            self.since = Some(self.since.map_or(since, |mine| mine.min(since)));
+            self.files.extend(files);
+        }
+    }
+
     fn due(&self) -> Option<Instant> {
         self.since.and_then(|since| since.checked_add(QUIET))
     }
@@ -509,7 +591,7 @@ impl Batch {
         let files = mem::take(&mut self.files);
         if !files.is_empty() {
             // A closed channel means the engine stopped, and no one needs the event.
-            let _ = self.events.send(Event::RolloutsWritten(files.into_iter().collect()));
+            let _ = self.events.send((self.event)(files.into_iter().collect()));
         }
     }
 }
@@ -556,7 +638,7 @@ mod tests {
     #[test]
     fn files_written_in_a_quiet_period_are_reported_together() {
         let (sender, mut events) = hotswap_engine::channel();
-        let mut batch = Batch::new(sender);
+        let mut batch = Batch::new(sender, Event::RolloutsWritten);
         let start = Instant::now();
         let (a, b) = (PathBuf::from("/s/a.jsonl"), PathBuf::from("/s/b.jsonl"));
         assert_eq!(batch.due(), None);
@@ -636,14 +718,12 @@ mod tests {
         let sessions = dir.path().join("sessions");
         fs::create_dir_all(sessions.join("2026")).unwrap();
         let (sender, _events) = hotswap_engine::channel();
-        let watch = |paths, report| Watch {
-            paths: Arc::new(paths),
-            watched: BTreeSet::new(),
-            report,
-        };
         let watches = [
-            watch(Paths::tree(&sessions), Report::Written(Batch::new(sender.clone()))),
-            watch(
+            Watch::new(
+                Paths::tree(&sessions),
+                Report::Written(Batch::new(sender.clone(), Event::RolloutsWritten)),
+            ),
+            Watch::new(
                 Paths::files(&[sessions.join("2026/auth.json")]),
                 Report::Login(Relay::new(App::Codex, sender)),
             ),
@@ -906,5 +986,75 @@ mod tests {
         };
 
         assert!(tokio::time::timeout(Duration::from_secs(10), heard).await.is_ok());
+    }
+
+    /// The next transcripts the engine hears were written, within a few seconds.
+    async fn transcripts_written(events: &mut hotswap_engine::EventReceiver) -> Option<Vec<PathBuf>> {
+        let heard = async {
+            while let Some(event) = events.recv().await {
+                if let Event::TranscriptsWritten(files) = event {
+                    return Some(files);
+                }
+            }
+            None
+        };
+        tokio::time::timeout(Duration::from_secs(5), heard).await.ok().flatten()
+    }
+
+    #[tokio::test]
+    async fn a_watched_transcript_is_reported_by_the_path_the_engine_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let (held, other) = (dir.path().join("held.jsonl"), dir.path().join("other.jsonl"));
+        append(&held, "{}");
+        let (sender, mut events) = hotswap_engine::channel();
+        let watcher = FileWatcher::default();
+        watcher.watch_transcripts(std::slice::from_ref(&held), sender).unwrap();
+        settle().await;
+
+        append(&other, "{}");
+        append(&held, "{}");
+
+        assert_eq!(transcripts_written(&mut events).await, Some(vec![held]));
+    }
+
+    #[tokio::test]
+    async fn a_new_set_of_transcripts_replaces_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("first.jsonl"), dir.path().join("second.jsonl"));
+        append(&first, "{}");
+        append(&second, "{}");
+        let (sender, mut events) = hotswap_engine::channel();
+        let watcher = FileWatcher::default();
+        watcher
+            .watch_transcripts(std::slice::from_ref(&first), sender.clone())
+            .unwrap();
+        watcher
+            .watch_transcripts(std::slice::from_ref(&second), sender.clone())
+            .unwrap();
+        settle().await;
+
+        append(&first, "{}");
+        append(&second, "{}");
+        assert_eq!(transcripts_written(&mut events).await, Some(vec![second.clone()]));
+
+        watcher.watch_transcripts(&[], sender).unwrap();
+        settle().await;
+        append(&second, "{}");
+        assert_eq!(transcripts_written(&mut events).await, None);
+    }
+
+    #[test]
+    fn a_replacing_batch_takes_over_the_writes_not_reported_yet_that_it_still_reports() {
+        let (sender, _events) = hotswap_engine::channel();
+        let start = Instant::now();
+        let (kept, dropped) = (PathBuf::from("/t/kept.jsonl"), PathBuf::from("/t/dropped.jsonl"));
+        let mut old = Batch::new(sender.clone(), Event::TranscriptsWritten);
+        old.add([kept.clone(), dropped.clone()], start);
+        let mut new = Batch::new(sender, Event::TranscriptsWritten);
+
+        new.take_pending(old, |file| file == kept);
+
+        assert_eq!(new.files, BTreeSet::from([kept]));
+        assert_eq!(new.due(), Some(start + QUIET));
     }
 }

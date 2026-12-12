@@ -15,7 +15,7 @@ use crate::settings::DebugSettings;
 use crate::setup::ServiceState;
 use crate::setup::account_moves::{self, DIALOG_VARIABLE};
 use crate::setup::hook_files::HookCheck;
-use crate::time::{format_date, shift};
+use crate::time::{format_date, format_time, shift};
 
 /// The command that writes the hooks.
 const INSTALL: &str = "hotswap install";
@@ -402,6 +402,15 @@ fn account_checks(app: App, report: &AppReport, now: Timestamp, tz: &TimeZone, c
                 )));
             }
         }
+        // A signed-out login fails above, which says more than a failed renewal.
+        if let (None, Some(failed)) = (&account.signed_out, &account.renewal_failed) {
+            let when = format_time(Timestamp::from(failed.at), now, tz);
+            checks.push(warn(format!(
+                "{name}'s login couldn't be renewed before it expires ({}, {when}); hotswap tries again a day \
+                 later",
+                failed.reason
+            )));
+        }
     }
 }
 
@@ -456,7 +465,9 @@ fn os_name(os: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use hotswap_protocol::accounts::{self as api, AccountEntry, SetupProblemCode, SignedOut, SignedOutReason, Usage};
+    use hotswap_protocol::accounts::{
+        self as api, AccountEntry, RenewalFailed, SetupProblemCode, SignedOut, SignedOutReason, Usage,
+    };
     use jiff::SignedDuration;
 
     use super::*;
@@ -492,6 +503,7 @@ mod tests {
             in_use: false,
             expires_at: None,
             signed_out: None,
+            renewal_failed: None,
             usage: Usage::Unknown {
                 rate_limited_until: None,
             },
@@ -869,6 +881,7 @@ mod tests {
                 },
                 expires("gone", now() - SignedDuration::from_hours(1)),
                 login("mixed"),
+                expires("later", now() + SignedDuration::from_hours(24 * 4)),
                 expires("fine", now() + SignedDuration::from_hours(24 * 30)),
             ],
         );
@@ -889,6 +902,41 @@ mod tests {
         assert_eq!(
             texts(&section, Mark::Warn),
             ["work's login expires on Nov 9; sign in to it again with hotswap claude-code login before then"]
+        );
+    }
+
+    #[test]
+    fn a_failed_renewal_before_expiry_warns_unless_the_login_is_signed_out() {
+        let failed = Some(RenewalFailed {
+            at: (now() - SignedDuration::from_hours(2)).into(),
+            reason: "server error 503".into(),
+        });
+        let report = report(
+            App::ClaudeCode,
+            saved("work"),
+            vec![
+                AccountEntry {
+                    renewal_failed: failed.clone(),
+                    ..login("spare")
+                },
+                AccountEntry {
+                    renewal_failed: failed,
+                    signed_out: Some(SignedOut {
+                        at: now().into(),
+                        reason: SignedOutReason::Expired,
+                        message: "login expired".into(),
+                    }),
+                    ..login("old")
+                },
+            ],
+        );
+        let section = app_section(&app_facts(App::ClaudeCode, report), now(), &TimeZone::UTC);
+        assert_eq!(
+            texts(&section, Mark::Warn),
+            [
+                "spare's login couldn't be renewed before it expires (server error 503, 10 AM); hotswap tries again \
+                 a day later"
+            ]
         );
     }
 

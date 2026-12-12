@@ -25,6 +25,8 @@ const FIVE_HOUR_WINDOW: SignedDuration = SignedDuration::from_hours(5);
 const WEEKLY_WINDOW: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// How long renewed tokens last.
 const TOKEN_LIFETIME_SECS: i64 = 8 * 60 * 60;
+/// How long a renewed Claude Code refresh token lasts.
+const REFRESH_LIFETIME_SECS: i64 = crate::REFRESH_LIFETIME.as_secs();
 /// Anthropic's names for its windows, which a reset names the windows it clears by.
 pub(crate) const FIVE_HOUR_NAME: &str = "five_hour";
 pub(crate) const SEVEN_DAY_NAME: &str = "seven_day";
@@ -427,6 +429,7 @@ fn answer(call: &Call, accounts: &FakeAccounts, now: Timestamp) -> Answer {
                 "access_token": format!("a-{}", account.handle),
                 "refresh_token": format!("r-{}", account.handle),
                 "expires_in": TOKEN_LIFETIME_SECS,
+                "refresh_token_expires_in": REFRESH_LIFETIME_SECS,
             })),
             None => bad_grant,
         },

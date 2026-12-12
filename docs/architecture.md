@@ -103,11 +103,11 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | `switching` | `pick` | The next account (`PICK-01`, `PICK-02`, `PICK-05`, `PICK-06`), the early pick (`EARLY-02`), the turn-end check for both apps, and the first account back (`PICK-04`). |
 | | `limit` | `LimitInput` → `LimitDecision`: the `LIMIT-03` table, including when to wake and when to wait. |
 | | `wait` | Whether to wait, until when, and what to do when the wait ends (`WAIT`). |
-| | `codex` | When a Codex thread is due a continuation, whether hotswap continues it itself or leaves it to the client that holds it, which threads stopped and weren't continued since, and when a continuation fires (`CODEX-05`, `API-80`). |
+| | `codex` | When a Codex thread is due a continuation, whether hotswap continues it itself or leaves it to the client that holds it, which threads stopped and weren't continued since, when a continuation fires, and when to look again for an account that is back (`CODEX-05`, `CODEX-10`, `API-80`). |
 | | `reset` | What a spent reset does to the app's active account: nothing, a switch, or a stay with the reset banked (`RESET-15`). |
 | | `retention` | How long each short-lived record is kept. |
 | `session` | `hook` | `HookEvent`: the turn ends the hooks report, each hook command's argument, and whether its hook waits for the verdict. Facts about the session a hook ran in: whether it bypasses the saved login, whether it is headless, and which session started it. |
-| | `transcript` | Finding an unhandled usage-limit note in a transcript tail, by its `usageLimitNote` tag first and its text otherwise (`LIMIT-02`). |
+| | `transcript` | Finding an unhandled usage-limit note in a transcript tail, by its `usageLimitNote` tag first and its text otherwise (`LIMIT-02`); in what a session wrote since its hook, Claude Code noticing a login change (`WAKE-06`) and a turn the session ran (`WAKE-07`). |
 | | `rollout` | Codex's rollouts: the limit marker in a rollout's tail, of any limit type (`CODEX-01`); whether a marker is recent enough to act on, and the thread a rollout's file name names (`CODEX-08`). |
 | `setup` | | `Setup`: the facts that decide an app's setup problem, and the problem itself (`APP-02`). |
 | | `hook_files` | hotswap's entries in the apps' hook files. |
@@ -166,7 +166,8 @@ lane of its own ([Stopping](#stopping)):
 
 - a request from a client, together with the responder its progress, answer, or events go back on;
 - a watched login file that changed;
-- the rollouts Codex wrote to in the last second.
+- the rollouts Codex wrote to in the last second;
+- the transcripts of held wakes that Claude Code wrote to in the last second.
 
 Timers are not events on the channel. The engine keeps its own queue of timers, and the loop waits
 for whichever comes first: the next event or the next timer. That needs no task per timer, and the
@@ -196,8 +197,8 @@ real, and the sandbox implements each one with a fake.
 | `Anthropic` | Profile, usage with the banked resets, spending a reset, and token renewal. | HTTPS |
 | `OpenAi` | Usage with the reset credits (two calls when the account holds any), spending a credit, and token renewal. | HTTPS |
 | `Processes` | A process's starting environment. | per-OS |
-| `Watcher` | Reports changes to the watched files as events. All watches share one OS watcher, since Linux allows each user few inotify instances (128 by default) across all their programs; the thread that owns it routes each event to the watches it concerns and moves them as folders come and go. A login watch covers, on macOS, the login files themselves, on Linux their folders, and on Windows their folders and the folders above them, since a removed folder's watch ends there without an event; a missing folder is watched from its nearest existing parent until it appears. A second kind of watch covers a whole folder tree, Codex's rollouts, and reports the files written in it, gathered for a second. | file watching |
-| `Transcripts` | Reads the last bytes of a session's transcript, and names the folder Codex writes its rollouts in. | file reads |
+| `Watcher` | Reports changes to the watched files as events. All watches share one OS watcher, since Linux allows each user few inotify instances (128 by default) across all their programs; the thread that owns it routes each event to the watches it concerns and moves them as folders come and go. A login watch covers, on macOS, the login files themselves, on Linux their folders, and on Windows their folders and the folders above them, since a removed folder's watch ends there without an event; a missing folder is watched from its nearest existing parent until it appears. A second kind of watch covers a whole folder tree, Codex's rollouts, and reports the files written in it, gathered for a second. A third covers the transcripts of held wakes, a set each call replaces, and reports them the same way, by the paths the engine named. | file watching |
+| `Transcripts` | Reads the last bytes of a session's transcript with the length it has, or the transcript from a point on, and names the folder Codex writes its rollouts in. | file reads |
 | `ClaudeConfig` | Applies a change the engine gives, as a function from the config to the config, to Claude Code's `~/.claude.json` under Claude Code's own lock (`LOGIN-14`). | `apps::claude_code::config` |
 
 A port reports facts, and the engine decides. For example, `LoginSlot::read_active` returns the raw
@@ -874,9 +875,11 @@ and only the client at the other end differs (`API-50`).
 3. On a switch, the engine saves the outgoing login (`LoginSlot`, then `Vault`), approves the session
    moves between saved accounts (`ClaudeConfig`), writes the target login, and records the switch time.
    A timer due at once then renews the outgoing login, so sessions still on it move over (`SWITCH-08`).
-4. For a wake, the engine sends `settling` progress and sets a timer for the end of the settle time.
-   When it fires, the engine checks the state again and sends the `continue` verdict to the waiting
-   client. The hook client prints its message and exits 2; a host sends it to the session.
+4. For a wake, the engine sends `settling` progress and sets a timer for the end of the settle time, and
+   watches the session's transcript, which can send the wake sooner ([What a held wake
+   reads](#what-a-held-wake-reads)). When it goes out, the engine checks the state again and sends the
+   `continue` verdict to the waiting client. The hook client prints its message and exits 2; a host
+   sends it to the session.
 
 **A Claude Code turn ends** (`Stop`):
 1. The engine looks for an unhandled usage-limit note through `core::session::transcript` and the
@@ -999,6 +1002,91 @@ approved in `~/.claude.json` (`LOGIN-13`), and a running session leaves its old 
 | The renewal | A step of its own after the switch: a timer due at once. | Inside the switch: the answer would wait on a token call, and a failed renewal would look like a failed switch. |
 | A renewal the service rejects | Marks the login expired (`OUT-01`), as every renewal does. | Only a log line: the saved login can't be used either way, and the mark tells the person now rather than at the next switch to it. |
 | The settle time | 65 seconds on every OS. | A shorter one off macOS: a second rule for a gain nobody measured, and a running session there also leaves its old token only after a `401`. |
+
+## What a held wake reads
+
+A held wake goes out early when the session's transcript shows that Claude Code noticed the switch
+(`WAKE-06`), and is dropped when the session ran a turn of its own since its hook (`WAKE-07`). How:
+
+- **The mark is taken at the turn end.** The engine reads the transcript's tail for the usage-limit notes
+  anyway; `Transcripts::tail` also gives the transcript's length, which the wake keeps as a
+  `TranscriptMark` with the hook it came from. Everything the wake reads later is
+  `Transcripts::read_from` that mark, so an entry from before the hook never counts.
+- **The rules are core's.** `core::session::transcript` finds the latest login-change entry and says
+  whether a turn ran, by the `Stop` or `StopFailure` rule; `core::switching::wait::on_new_login` says
+  whether the session is on the new login.
+- **The watch follows the held wakes.** At the end of every step the engine collects the transcripts of
+  the wakes its timers hold, and hands the `Watcher` the set when it changed. The adapter keeps it as one
+  watch on the shared OS watcher, replaced as a whole, and reports each file by the path the engine named,
+  since the OS names some folders otherwise. A write the old watch gathered and hadn't reported yet moves
+  to the new watch when that one still covers the file.
+- **One check at delivery.** A transcript write only decides whether the wake goes out now; the delivery
+  itself, early or at the settle time, reads the transcript again and applies every rule. The loop
+  handles one step at a time, so nothing lands between that read and the answer.
+
+| Choice | Chosen | Considered, and why not |
+| --- | --- | --- |
+| Noticing the login change | The daemon's file watcher on the held wakes' transcripts, with the settle time as the backstop. | Reading each held transcript every second: the daemon would wake while nothing happens (`DMN-07`), and a one-second poll is no faster than the watch's one-second gathering. |
+| Where the transcript stood | The length the turn end's tail read saw. | A separate size read: one more call for the same fact, and a write between the two reads would fall on neither side. |
+| The verdict for a dropped wake | `done` with `nothing_to_do`: the session has nothing left to do. | A reason of its own: a new value every host must learn, for an outcome that asks nothing of the host. |
+| A turn after a `Stop` | Counts only after an entry that starts a turn. | Any reply since the hook: the turn that just ended can write its last replies after its `Stop` hook started, and its wake would be lost. |
+
+## Renewing saved logins before they expire
+
+A saved `claude-code` login that no session uses is never renewed by Claude Code, so its refresh token runs
+out (`LOGIN-15`). How hotswap keeps it alive:
+
+- **The rule is core's.** `core::login::renewal_due` takes a login's facts (its expiry, whether it is signed
+  out or the app's last active account, and the last try) and says when its renewal is due.
+- **One timer, set after every step.** `accounts::renewal` keeps `Timer::RenewLogins` at the earliest due
+  time, the way the entries timer follows the state, so a sign-in, a switch, or a renewal moves it without
+  each of them knowing about it. When it fires, every login due by then is renewed in turn.
+- **The renewal everyone uses.** It is `accounts::usage::renew`, which saves the renewed login before
+  anything else, as a switch's renewal of the outgoing login and a usage read's do. Every renewal that goes
+  through the engine records the login's new expiry and clears a failed renewal (`record_renewal`).
+- **What a try leaves.** A failed try is kept on the login (`LoginMeta::renewal_failed`), which `state.json`
+  saves and the accounts snapshot carries for `doctor`. Every try, including one that found the app using
+  the login, is also kept in memory, so the next one is a day later and the timer never fires in a loop.
+
+| Choice | Chosen | Considered, and why not |
+| --- | --- | --- |
+| When to look | One timer at the earliest due time. | A pass at turn ends or limit scans: it would hang on whatever happens to run, and a machine with no sessions would never renew. |
+| The login the app uses | Never renewed: the last active account is left out of the timer, and a saved login with the app's refresh token is put off a day. | Renewing it from the saved copy: that ends the tokens the app holds, and its sessions fall back to `/login`. |
+| A renewed login that can't be saved | Reported as a failed try; the next try a day later finds the old refresh token refused and marks the login expired. | Keeping the new tokens in a second store until a save works: a second copy of a secret, for a failure of the vault that leaves everything else broken too. |
+| The refresh token's expiry | Taken from the token endpoint's `refresh_token_expires_in` at every renewal, and dropped when it isn't given. | Keeping the old expiry: it no longer holds, and a login renewed from it would look due again at once. |
+| The warning in `list` and `doctor` | Within 3 days of expiry, past the 5 days at which renewal starts. | 7 days: every saved login would show the warning before its renewal had a chance. |
+
+## Stalled Codex threads
+
+A Codex thread that stopped at a limit with no account to continue on is stalled. It continues whenever an
+account becomes usable (`CODEX-10`), unless it ran again some other way meanwhile (`CODEX-11`). How:
+
+- **One continuation path.** `autoswap::codex::continue_stalled_threads` takes how an account became usable
+  (`Usable`): a switch, a spent reset, a new login that isn't out, or an account that is back. Every switch
+  calls it, so a switch by hand, by auto-swap, or by a sign-in needs nothing of its own; the reset follow-up,
+  the login watch's check, and the account-back timer call it too. It records when an account last became
+  usable other than by a switch (`last_usable`), which `core::switching::codex` reads beside the last
+  switch, and plans each stalled thread's continuation through the existing timer, so the checks at the
+  moment it goes out apply as before. With auto-swap off it does nothing, whoever called it.
+- **Stalled is the handled marker's record.** A thread is stalled while its handled marker is newer than its
+  last continuation and it hasn't run again. The marker keeps the rollout it was found in, and `ran_again`
+  once a check found the thread past it.
+- **The rollout is read at the last moment.** When a continuation is due, before `codex queue` runs, the
+  engine reads the rollout's tail again; `rollout::latest_marker` already applies `CODEX-09`, so a thread
+  whose latest turn no longer ends at a limit, or whose rollout is gone, is marked and left alone.
+- **One timer for a reset time.** After every step, while a thread is stalled and Codex's auto-swap is on,
+  `Timer::AccountBack` stands a minute past the earliest time a saved account that is out is back, by its
+  last reading (`codex::recheck_at`). When it fires, the turn-end check runs as at a limit, with a fresh
+  read, so an active account still out is switched off; then the stalled threads continue. A return that
+  has passed is never a timer's time, so a reading that still shows it can't make the timer fire again.
+
+| Choice | Chosen | Considered, and why not |
+| --- | --- | --- |
+| Noticing a reset time | One timer a minute past the first known return. | Looking at the cached readings at each turn end or rollout write: a machine whose threads have all stopped would never look. |
+| Where the rollout path lives | With the handled marker. | Finding the thread's newest rollout by listing the day folders: a walk over every rollout for a path the marker already had. |
+| When the rollout is read again | Just before the continuation goes out. | When the continuation is planned: a thread resumed by hand in the 10 seconds before it goes out would still be continued. |
+| A new login | The login watch's check, when the new account isn't out. | Only a sign-in through hotswap: that is a switch already, and a sign-in in the Codex app is the case that needs it. |
+| A marker without its rollout | Taken as still stalled. | Dropping it: a record saved before markers kept their rollout would lose its thread's continuation. |
 
 ## Errors and logging
 

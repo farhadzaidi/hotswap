@@ -248,6 +248,24 @@ code or test names. A retired ID is never used again, and neither are the retire
   A failed try is tried once more after a short pause, except for a lock it couldn't take: waiting again
   would hold up a switch twice as long. The approvals never create a missing file. `oauthAccount` does,
   since Claude Code needs it beside the login.
+- **LOGIN-15** A `claude-code` refresh token expires when it isn't renewed for a while, so a saved login
+  that no session uses would expire. hotswap renews each saved `claude-code` login whose refresh token
+  expires within 5 days (`LIST-07`):
+  - The daemon keeps one timer, at the earliest time a saved login comes due.
+  - It never renews the login the app uses (`LOGIN-07`): the account last seen active, or a saved login
+    whose refresh token is the app's current one. A login the app uses, or whose active login can't be
+    read, is tried again a day later.
+  - A login that is signed out, or whose expiry is unknown, isn't renewed.
+  - It saves the renewed login first (`LOGIN-06`), with the new expiry, and logs `claude-code: renewed
+    <name>'s login before it expires`.
+  - A renewal that the token endpoint rejects marks the login expired (`LOGIN-08`), and `list` shows
+    `login expired`.
+  - Any other failure is tried again a day later. It logs `claude-code: couldn't renew <name>'s login
+    (<reason>); hotswap tries again tomorrow`, and `doctor` warns until a renewal works (`INST-05`).
+
+  The token endpoint says how long the new refresh token lasts (`refresh_token_expires_in`). Every
+  renewal of a `claude-code` login keeps that as the login's expiry, and drops an expiry the endpoint
+  doesn't give, rather than keep one that no longer holds.
 
 ## Identifying the active account (`IDENT`)
 
@@ -480,9 +498,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
   - Every Claude Code session whose wait for the first account back (`WAIT-01`) is still on ends its
     wait at once, and the wait ends as `WAIT-02` says: the session wakes, after the settle time when the
     spend switched.
-  - Every Codex thread that stopped at a limit and wasn't continued since continues (`CODEX-05`): the
-    spend counts as the switch that thread was waiting for. That includes a thread continued before on
-    the same account. A thread a client holds is left to its client (`API-80`), and doesn't count.
+  - Every stalled Codex thread continues (`CODEX-10`): the spend makes an account usable, as a switch
+    does. That includes a thread continued before on the same account. A thread a client holds is left
+    to its client (`API-80`), and doesn't count.
 
   It says how many sessions wake and how many threads continue, and leaves out a line for none.
 - **RESET-16** `reset` and `reset list` show a refusal or a failure as a report, not as one `hotswap:`
@@ -678,7 +696,8 @@ hotswap shows them in the list and spends one on request. It never spends one on
 
   A Codex sign-in that switches away quits and reopens the Codex app, and restarts its daemon, twice:
   once to install the new login, and once to leave it. A new account with room, or whose usage is
-  unknown, stays, and sessions waiting at the usage limit decide again (`WAIT-06`). The desktop app
+  unknown, stays, sessions waiting at the usage limit decide again (`WAIT-06`), and stalled Codex
+  threads continue (`CODEX-10`). The desktop app
   doesn't auto-swap, so its sign-in reads no usage.
 
 ## Signed-out and expired logins (`OUT`)
@@ -761,8 +780,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **WAKE-01** To wake a session, the hook exits with code 2 and writes the message to standard error.
   Claude Code passes the message to the session, which continues. A host gets the message in a
   `continue` verdict instead, and sends it to the session itself (`API-51`).
-- **WAKE-02** A wake waits until the settle time after the last switch has passed. A switch that lands
-  during the wait starts the wait again.
+- **WAKE-02** A wake waits until the settle time after the last switch has passed, or until the
+  session's transcript shows that Claude Code noticed the switch (`WAKE-06`). A switch that lands during
+  the wait starts the wait again.
 - **WAKE-03** hotswap wakes a session at most once every 30 seconds. Every failure in a burst asks to
   wake its session at the same moment.
 - **WAKE-04** The wake message is:
@@ -775,6 +795,34 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **WAKE-05** A wake that hotswap leaves for a session (`HEADLESS-03`) is delivered at that session's
   next turn end. It is delivered only if auto-swap is still on and the active account has room, and
   is dropped otherwise. Left wakes expire after one hour.
+- **WAKE-06** From version 2.1.326, Claude Code stops its own automatic continue about 10 seconds after
+  its login changes, and asks for a prompt. The session is on the new login by then, so a wake goes out
+  as soon as the session's transcript records that, without waiting for the settle time. The entry
+  counts when:
+  - its `type` is `system` and its `content` holds `your login changed`, as in `Automatic continue
+    stopped · your login changed or ended · send a prompt to continue`;
+  - it comes after the end the transcript had when the hook's event reached the daemon;
+  - its `timestamp` is at or after the last switch.
+
+  So an entry from before the hook doesn't count, and a failure soon after an early wake waits out the
+  settle time instead of losing its wake to `WAKE-03`. The daemon watches the transcripts of the
+  sessions whose wakes it holds, and reads one within about a second of a write. The settle time stays
+  the backstop, and a turn end without a transcript path waits for it.
+- **WAKE-07** A session's own wake is dropped when the session ran a turn since its hook's event reached
+  the daemon, such as when you sent a prompt while the wake waited. hotswap reads the transcript from
+  that point when the wake would go out:
+  - After a `StopFailure`, a turn ran when the latest `assistant` entry is a reply, not an API error
+    (`isApiErrorMessage`).
+  - After a `Stop`, a turn ran when an entry that starts a turn comes first, and the latest `assistant`
+    entry after it is a reply, not an API error. A `user` entry starts a turn: a prompt, a task
+    notification, or Claude Code's own automatic continue. One whose content is all tool results
+    doesn't: it belongs to the turn that called the tool. The turn that just ended can write its last
+    replies after its `Stop` hook started, and those don't count.
+
+  A wake left for a session (`WAKE-05`) is judged from the `Stop` that delivers it. A wake about headless
+  sessions the session started (`HEADLESS-04`) still goes out. The verdict for a dropped wake is `done`
+  with `nothing_to_do`, and the debug log says `claude-code: dropped the wake for session <id>: it ran a
+  turn since the limit`.
 
 ## When every account is out (`WAIT`)
 
@@ -900,8 +948,8 @@ session until you answer it. So hotswap switches before the active account reach
 - **CODEX-04** Codex sessions already running in a terminal keep the account they started with. New
   Codex runs and the app use the new account.
 - **CODEX-05** hotswap continues a Codex thread that stopped at a usage limit. It does so when the
-  transcript shows the limit, and hotswap has switched to an account with room, or a banked reset was
-  spent (`RESET-15`), since it last continued that thread:
+  transcript shows the limit, and an account became usable (`CODEX-10`) since it last continued that
+  thread:
   1. About 10 seconds after the switch, once the restarted daemon is up, hotswap runs
      `codex queue --thread <id> --message <wake message> --resume`. After a spent reset with no switch,
      no daemon restarts, so it runs at once.
@@ -911,11 +959,10 @@ session until you answer it. So hotswap switches before the active account reach
   3. If the command fails, the log says to run `codex resume <id>`.
 
   With no earlier continuation of the thread, any earlier switch counts, which covers a terminal
-  session that stopped on the old account. hotswap continues a thread at most once per switch or spent
-  reset, so a thread that fails on the new account too is left alone until the next one. After a spent
-  reset, the threads that stopped at a limit and weren't continued since continue too (`RESET-15`),
-  though no turn end of theirs is new. It continues nothing while every account is out or auto-swap is off. It remembers
-  continued threads for a day. The message is the one in `WAKE-04`.
+  session that stopped on the old account. hotswap continues a thread at most once each time an account
+  becomes usable, so a thread that fails on the new account too is left alone until the next time. It
+  continues nothing while every account is out or auto-swap is off. It remembers continued threads for
+  a day. The message is the one in `WAKE-04`.
 
   hotswap never continues a thread a client holds (`API-79`, `API-80`): that client runs the thread in a
   Codex process of its own, which a second process continuing the thread would race. The client gets
@@ -944,7 +991,7 @@ session until you answer it. So hotswap switches before the active account reach
   - It handles those markers as a `Stop` hook that found them, with `waits` off: one check with a fresh
     read (`CODEX-01`, `CODEX-02`), then each thread's continuation (`CODEX-05`). The guards are the
     same: nothing switches or continues while auto-swap is off or every account is out, and a thread
-    continues at most once per switch.
+    continues at most once each time an account becomes usable.
   - A thread a client holds (`API-80`) is left to its client: its marker is handled and the check runs,
     but it isn't continued.
   - It logs `codex: thread <id> stopped at a usage limit without a turn end`.
@@ -952,7 +999,28 @@ session until you answer it. So hotswap switches before the active account reach
   turn as an `event_msg` entry whose `payload.type` is `task_started`. A marker with such an entry after
   it in the tail belongs to a turn that is over: the thread ran again, so that limit no longer stops it.
   As with markers, only a whole entry counts, and text that quotes one doesn't. Both the `Stop` hook
-  (`CODEX-01`) and the rollout watch (`CODEX-08`) apply this.
+  (`CODEX-01`) and the rollout watch (`CODEX-08`) apply this, and so does the check before a
+  continuation (`CODEX-11`).
+- **CODEX-10** A thread that stopped at a limit and wasn't continued since is **stalled**. Stalled
+  threads continue (`CODEX-05`) whenever an account becomes usable, though no turn end of theirs is new:
+  - after any `codex` switch: by hand, by auto-swap, or by a sign-in through hotswap (`SIGNIN-02`);
+  - after a login hotswap didn't switch to (`LOGIN-12`), such as a sign-in in the Codex app, when the new
+    account isn't out;
+  - after a spent reset (`RESET-15`);
+  - when a saved account is back. While a thread is stalled and auto-swap is on, the daemon keeps one
+    timer, a minute past the earliest time a saved account that is out is back, by the last reading of
+    it (the time its full windows reset, `PICK-04`). When it fires, hotswap checks the active account as
+    at a limit (`CODEX-02`), with a fresh read, so it switches off an account that is still out. Then the
+    stalled threads continue.
+
+  Each logs why: `codex: <why>, so <n> threads that stopped at a usage limit continue`. A thread a
+  client holds is left to its client (`API-80`). With auto-swap off, nothing continues.
+- **CODEX-11** Before hotswap continues a stalled thread itself, it reads the thread's rollout again.
+  hotswap keeps the rollout's path with the thread's handled marker (`CODEX-01`). When the rollout's
+  latest turn no longer ends at a limit (`CODEX-09`), or the rollout is gone, the thread ran again some
+  other way, such as `codex resume`. It is no longer stalled, and isn't continued: `codex: thread <id> ran
+  again since its usage limit, so it isn't continued`. A rollout that can't be read leaves the thread
+  stalled.
 
 ## Claude desktop app (`DESK`)
 
@@ -1089,8 +1157,9 @@ session until you answer it. So hotswap switches before the active account reach
   - a red `login expired` when the login expired: it is signed out because its renewal was refused
     (`OUT-01`), or its expiry has passed. In the Claude section, when only one of the apps the account is
     saved on has an expired login, it names that app: `login expired (code)`;
-  - otherwise, when a login expires within 7 days, a yellow `! expires <date>`. The date itself is in
-    `list --json` (`LIST-14`).
+  - otherwise, when a login expires within 3 days, a yellow `! expires <date>`. The date itself is in
+    `list --json` (`LIST-14`). hotswap renews a saved `claude-code` login 5 days before it expires
+    (`LOGIN-15`), so the warning means those renewals failed, or the app's own login went unused.
 
   Another Claude app's reading (`LIST-04`) leaves out an app whose login expired, since the status column
   says it.
@@ -1700,7 +1769,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
       can't name warns, each with `hotswap install` as the fix: it restarts the daemon, which syncs the
       file when it starts;
     - each signed-out login;
-    - each login that expired or expires within 7 days.
+    - each login that expired or expires within 3 days;
+    - each `claude-code` login whose last renewal before expiry failed (`LOGIN-15`), as a warning with
+      the reason and when it failed.
 
 - **INST-06** An app is **absent** when hotswap can't use it here at all, and it has nothing to set up,
   check, or sign in to:
@@ -1975,6 +2046,14 @@ hotswap reads the tag first, and the text only for an entry without a tag it kno
   `~/.claude.json`, an empty `.lock` folder beside it that its holder touches every few seconds and that
   Claude Code takes over once untouched for 10 seconds (`LOGIN-13`, `LOGIN-14`).
 - The starting session's `CLAUDE_CODE_SESSION_ID` in a headless process's starting environment.
+- Claude Code 2.1.326 and later stopping its own automatic continue about 10 seconds after its login
+  changes, with a `system` entry whose `content` holds `your login changed` (`WAKE-06`). Turn starts in
+  the transcript (`WAKE-07`): a prompt, a task notification, and the automatic continue are `user` entries
+  (the continue with `isMeta` true and `turnOrigin` `auto_continuation`, seen with 2.1.310), a tool
+  result is a `user` entry whose content is all `tool_result` blocks, and a failed request's entry is an
+  `assistant` one with `isApiErrorMessage` true.
+- The token endpoint's `refresh_token_expires_in`, and a `claude-code` refresh token lasting only days
+  unless renewed (`LOGIN-15`).
 - `codex queue --resume` continuing a thread on a running Codex daemon, and the daemon's command line.
 - Codex running no `Stop` hook for a turn that fails at a usage limit (`CODEX-08`). Seen with Codex
   0.167 when a workspace was out of credits: the turn failed, the rollout got a limit marker with

@@ -136,6 +136,12 @@ fn entry_of(app: App, saved: &SavedAccount, in_use: bool, read: Option<Read>, no
                 reason: mark.reason.into(),
                 message: messages::signed_out_note(mark.reason).to_owned(),
             }),
+        renewal_failed: login
+            .and_then(|login| login.meta.renewal_failed.as_ref())
+            .map(|failed| api::RenewalFailed {
+                at: failed.at.into(),
+                reason: failed.reason.clone(),
+            }),
         usage: usage(read, cache, now),
     }
 }

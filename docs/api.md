@@ -273,6 +273,7 @@ The result:
               "in_use": true,
               "expires_at": "2026-12-01T09:00:00Z",
               "signed_out": null,
+              "renewal_failed": null,
               "usage": {
                 "type": "known",
                 "status": "ready",
@@ -310,6 +311,7 @@ The result:
               "in_use": false,
               "expires_at": null,
               "signed_out": null,
+              "renewal_failed": null,
               "usage": {
                 "type": "known",
                 "status": "out",
@@ -335,6 +337,7 @@ The result:
               "in_use": false,
               "expires_at": null,
               "signed_out": {"at": "2026-11-11T22:10:00Z", "reason": "expired", "message": "login expired"},
+              "renewal_failed": null,
               "usage": {"type": "unknown", "rate_limited_until": null}
             }
           ]
@@ -380,8 +383,9 @@ An **account entry**:
 | `key` | string | The account key. |
 | `name`, `email` | string, string or `null` | |
 | `in_use` | boolean | The app uses this account now. |
-| `expires_at` | time, or `null` | When the login stops working unless used. Warn within 7 days. |
+| `expires_at` | time, or `null` | When the login stops working unless used. Warn within 3 days. |
 | `signed_out` | `{at, reason, message}`, or `null` | The login no longer works; sign in to it again. `reason` is `rejected`, `expired`, or `logged_out`. |
+| `renewal_failed` | `{at, reason}`, or `null` | The daemon's last renewal of the saved login before it expires failed, and it tries again a day later. `reason` is for people. |
 | `usage` | union | Below. |
 
 **Usage** is `unknown`, or `known`:
@@ -450,7 +454,7 @@ Switches the app to the account.
     "from": {"key": "user-7d1c/org-41f0", "name": "work"},
     "account": {
       "key": "user-02aa/org-41f0", "name": "personal", "email": "me@home.example", "in_use": true,
-      "expires_at": null, "signed_out": null,
+      "expires_at": null, "signed_out": null, "renewal_failed": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "warnings": []
@@ -522,7 +526,7 @@ that can be used now, and the request is never sent twice.
     "app": "claude-code",
     "account": {
       "key": "user-7d1c/org-41f0", "name": "work", "email": "me@work.example", "in_use": true,
-      "expires_at": null, "signed_out": null,
+      "expires_at": null, "signed_out": null, "renewal_failed": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "reset": {"id": "grant_8f2a", "kind": "full"},
@@ -733,7 +737,7 @@ Then the verdict:
 
   | Reason | |
   | --- | --- |
-  | `nothing_to_do` | The turn ended normally, or a Codex thread isn't due a continuation. |
+  | `nothing_to_do` | The turn ended normally, a Codex thread isn't due a continuation, or the session ran a turn since it reported this one, so its wake was dropped. |
   | `auto_swap_off` | Auto-swap is off for the app, or was turned off while the session waited. |
   | `too_few_accounts` | Fewer than two saved logins. |
   | `no_account_with_room` | No account has room for the session now, and none comes back soon enough to wait for. |
@@ -811,12 +815,13 @@ sessions can hit a limit at once; the first one switches, and the rest find the 
 ### Codex sessions
 
 For Codex, report `usage_limit` when your Codex client tells you the turn reached a usage limit, or
-`completed` with the transcript path and the daemon finds Codex's limit marker. When hotswap has
-switched to an account with room since it last continued the thread, the verdict is `continue` with
-`restart` on, at once: a running Codex process keeps the login it started with, so start a new one,
-then send the message on the thread. `switched` says whether the active account changed since the turn
-ended. A thread continues at most once per switch (`done` with `nothing_to_do` otherwise), and not
-while every account is out (`no_account_with_room`).
+`completed` with the transcript path and the daemon finds Codex's limit marker. When an account became
+usable since hotswap last continued the thread (a switch, a spent reset, a new login with room, or a
+window's reset), the verdict is `continue` with `restart` on, at once: a running Codex process keeps
+the login it started with, so start a new one, then send the message on the thread. `switched` says
+whether the active account changed since the turn ended. A thread continues at most once each time an
+account becomes usable (`done` with `nothing_to_do` otherwise), and not while every account is out
+(`no_account_with_room`).
 
 The daemon also watches Codex's rollouts in `$CODEX_HOME/sessions`, because Codex runs no hook for a
 turn that fails at a usage limit. It may find your thread's limit there before your report arrives:
@@ -909,7 +914,7 @@ nothing), `app_did_not_quit`.
     "app": "codex",
     "account": {
       "key": "user-a91f/acct-77b0", "name": "side", "email": "side@home.example", "in_use": true,
-      "expires_at": null, "signed_out": null,
+      "expires_at": null, "signed_out": null, "renewal_failed": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "new_account": true,
@@ -940,7 +945,7 @@ nothing), `app_did_not_quit`.
     "app": "claude-code",
     "account": {
       "key": "user-5e2b/org-41f0", "name": "syed3", "email": "syed3@home.example", "in_use": false,
-      "expires_at": "2026-12-16T15:20:11Z", "signed_out": null,
+      "expires_at": "2026-12-16T15:20:11Z", "signed_out": null, "renewal_failed": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "new_account": true,

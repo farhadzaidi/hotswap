@@ -356,6 +356,17 @@ pub struct LoginMeta {
     pub expires_at: Option<Timestamp>,
     /// Set when the service stopped accepting the login.
     pub signed_out: Option<SignedOut>,
+    /// Set when the last renewal before the login expires failed for a reason that may pass; cleared when a
+    /// renewal works or the login is saved again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal_failed: Option<RenewalFailed>,
+}
+
+/// A renewal before expiry that failed, and why, for `doctor`. The reason holds no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenewalFailed {
+    pub at: Timestamp,
+    pub reason: String,
 }
 
 /// A mark that a saved login no longer works.

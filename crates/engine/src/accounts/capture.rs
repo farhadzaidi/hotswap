@@ -177,9 +177,13 @@ impl<P: Ports> Engine<P> {
         {
             self.log(&messages::signed_in(app, &name, saved == Saved::New));
         }
-        // The active login is read live, so its expiry is always current.
-        if let Some(saved) = self.state.login_mut(app, &key) {
-            saved.meta.expires_at = login.refresh_expires_at();
+        // The active login is read live, so its expiry is always current. A saved copy with new tokens is one
+        // that works, so an earlier failed renewal no longer matters.
+        if let Some(meta) = self.state.login_mut(app, &key).map(|saved| &mut saved.meta) {
+            meta.expires_at = login.refresh_expires_at();
+            if saved != Saved::Unchanged {
+                meta.renewal_failed = None;
+            }
         }
         self.state.app_mut(app).last_active = Some(key.clone());
         if saved == Saved::New && app == App::ClaudeCode {

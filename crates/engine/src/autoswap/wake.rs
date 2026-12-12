@@ -1,12 +1,16 @@
-//! Answers that wait: a wake held until the settle time has passed, and a wait for the first account
+//! Answers that wait: a wake held until the session is on the new login, and a wait for the first account
 //! back. Each is a timer that holds the client's responder, and each checks the state again when it
-//! fires, because a switch or a setting may have changed meanwhile.
+//! fires, because a switch or a setting may have changed meanwhile. A held wake also goes out early when
+//! the session's transcript shows that Claude Code noticed the switch, which the daemon learns from a
+//! watch on the transcripts of held wakes.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use hotswap_core::model::{AccountKey, App, SessionId};
 use hotswap_core::output::messages;
-use hotswap_core::session::hook::HeadlessStop;
+use hotswap_core::session::hook::{HeadlessStop, HookEvent};
+use hotswap_core::session::transcript;
 use hotswap_core::switching::wait::{self, LimitHit, WaitEnd, WaitEndInput};
 use jiff::Timestamp;
 
@@ -17,7 +21,7 @@ use crate::api::Responder;
 use crate::autoswap::hook::Waiter;
 use crate::engine::{Engine, EngineError};
 use crate::notice::{Notice, Trigger};
-use crate::ports::{Clock, Ports};
+use crate::ports::{Clock, Ports, Transcripts};
 use crate::timers::Timer;
 
 /// A wake held for a client until it may go out.
@@ -31,6 +35,18 @@ pub(crate) struct HeldWake {
     /// What the verdict's `switched` compares the active account with; `None` for a session that didn't
     /// fail, such as one woken about a headless session it started.
     pub(crate) failed_on: Option<FailedOn>,
+    /// Where to read what the session did since its hook's event arrived; `None` without a transcript.
+    pub(crate) transcript: Option<TranscriptMark>,
+}
+
+/// Where a session's transcript ended when its hook's event reached the daemon, and which hook that was.
+/// What the session writes after it tells whether Claude Code noticed the switch, and whether the session
+/// ran a turn of its own meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TranscriptMark {
+    pub(crate) path: PathBuf,
+    pub(crate) end: u64,
+    pub(crate) event: HookEvent,
 }
 
 /// The account a session was on when it failed at a limit; `None` when hotswap couldn't identify it. A
@@ -63,25 +79,89 @@ impl<P: Ports> Engine<P> {
         self.timers.add(at, Timer::Wake(wake));
     }
 
-    /// A parked wake is due: sends it, unless its client went away, a switch landed meanwhile, or the
-    /// session was woken moments ago.
-    pub(crate) fn deliver_wake(&mut self, wake: HeldWake) {
+    /// Claude Code wrote to the transcripts of held wakes: each wake whose session recorded that it noticed
+    /// the switch goes out now, instead of at the end of the settle time.
+    pub(crate) async fn transcripts_written(&mut self, files: &[PathBuf]) {
+        let written: Vec<(SessionId, TranscriptMark)> = self
+            .timers
+            .held_wakes()
+            .filter_map(|wake| {
+                let mark = wake.transcript.as_ref().filter(|mark| files.contains(&mark.path))?;
+                Some((wake.session.clone(), mark.clone()))
+            })
+            .collect();
+        for (session, mark) in written {
+            let added = self.since_hook(Some(&mark)).await;
+            if !self.on_new_login(added.as_deref()) {
+                continue;
+            }
+            self.debug(|| format!("claude-code: session {session} noticed the switch, so its wake goes out now"));
+            let noticed = |timer: &Timer| matches!(timer, Timer::Wake(wake) if wake.session == session && wake.transcript.as_ref() == Some(&mark));
+            for timer in self.timers.take(noticed) {
+                if let Timer::Wake(wake) = timer {
+                    self.deliver_wake(wake).await;
+                }
+            }
+        }
+    }
+
+    /// What the session wrote to its transcript since its hook's event arrived; `None` when there is no
+    /// transcript, or it can't be read.
+    async fn since_hook(&self, mark: Option<&TranscriptMark>) -> Option<Vec<u8>> {
+        let mark = mark?;
+        match self.ports.transcripts().read_from(&mark.path, mark.end).await {
+            Ok(added) => added,
+            Err(error) => {
+                self.log(&format!("claude-code: couldn't read a transcript: {error}"));
+                None
+            }
+        }
+    }
+
+    /// Whether a session that wrote `added` since its hook is on the login hotswap left active: the settle
+    /// time has passed, or Claude Code recorded noticing the switch.
+    fn on_new_login(&self, added: Option<&[u8]>) -> bool {
+        let noticed = added.and_then(transcript::login_changed_at);
+        wait::on_new_login(
+            self.last_switch(App::ClaudeCode),
+            self.settings.settle(),
+            noticed,
+            self.now(),
+        )
+    }
+
+    /// A parked wake is due: sends it, unless its client went away, a switch landed meanwhile, the session
+    /// ran a turn of its own since its hook, or it was woken moments ago.
+    pub(crate) async fn deliver_wake(&mut self, wake: HeldWake) {
         let app = App::ClaudeCode;
         let session = &wake.session;
         if wake.responder.is_closed() {
             return self.debug(|| format!("{app}: dropped the wake for session {session}: its hook ended"));
         }
+        let added = self.since_hook(wake.transcript.as_ref()).await;
         let now = self.now();
-        let at = wait::wake_at(self.last_switch(app), self.settings.settle(), now);
-        if at > now {
+        if !self.on_new_login(added.as_deref()) {
+            let at = wait::wake_at(self.last_switch(app), self.settings.settle(), now);
             self.debug(|| format!("{app}: a switch landed, so session {session} wakes at {at} instead"));
             return self.hold_wake(at, wake);
+        }
+        // Only the session's own work is done already; a wake about headless sessions it started still has
+        // news for it.
+        let ran_turn = wake
+            .transcript
+            .as_ref()
+            .zip(added.as_deref())
+            .is_some_and(|(mark, added)| transcript::ran_turn(added, mark.event));
+        if ran_turn && wake.headless.is_empty() {
+            self.debug(|| format!("{app}: dropped the wake for session {session}: it ran a turn since the limit"));
+            return self.done(wake.responder, DoneReason::NothingToDo);
         }
         let HeldWake {
             session,
             responder,
             headless,
             failed_on,
+            transcript: _,
         } = wake;
         if !wait::may_wake(self.state.last_wakes.get(&session).copied(), now) {
             self.debug(|| format!("{app}: session {session} was woken moments ago"));

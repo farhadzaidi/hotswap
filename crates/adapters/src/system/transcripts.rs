@@ -1,10 +1,11 @@
-//! The end of a session transcript. Transcripts grow for the whole session, so only the tail is read.
+//! Reading session transcripts. Transcripts grow for the whole session, so only a tail is read, or what was
+//! written after a known point.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use hotswap_engine::ports::{PortError, Transcripts};
+use hotswap_engine::ports::{PortError, Tail, Transcripts};
 
 use crate::blocking;
 
@@ -21,16 +22,14 @@ impl TranscriptFiles {
 }
 
 impl Transcripts for TranscriptFiles {
-    async fn tail(&self, path: &Path, bytes: u64) -> Result<Option<Vec<u8>>, PortError> {
-        let path = path.to_owned();
-        blocking(move || match File::open(&path) {
-            Ok(file) => tail(file, bytes)
-                .map(Some)
-                .map_err(crate::io_error("read a transcript")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(crate::io_error("open a transcript")(error)),
-        })
-        .await
+    async fn tail(&self, path: &Path, bytes: u64) -> Result<Option<Tail>, PortError> {
+        read(path, move |length| length.saturating_sub(bytes))
+            .await
+            .map(|read| read.map(|(bytes, end)| Tail { bytes, end }))
+    }
+
+    async fn read_from(&self, path: &Path, from: u64) -> Result<Option<Vec<u8>>, PortError> {
+        read(path, move |_| from).await.map(|read| read.map(|(bytes, _)| bytes))
     }
 
     fn codex_rollouts(&self) -> PathBuf {
@@ -38,12 +37,31 @@ impl Transcripts for TranscriptFiles {
     }
 }
 
-fn tail(mut file: File, bytes: u64) -> io::Result<Vec<u8>> {
+/// The transcript from the byte `start` gives for its length to its end, and that length; `None` when it
+/// doesn't exist.
+async fn read(
+    path: &Path,
+    start: impl FnOnce(u64) -> u64 + Send + 'static,
+) -> Result<Option<(Vec<u8>, u64)>, PortError> {
+    let path = path.to_owned();
+    blocking(move || match File::open(&path) {
+        Ok(file) => read_open(file, start)
+            .map(Some)
+            .map_err(crate::io_error("read a transcript")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(crate::io_error("open a transcript")(error)),
+    })
+    .await
+}
+
+fn read_open(mut file: File, start: impl FnOnce(u64) -> u64) -> io::Result<(Vec<u8>, u64)> {
     let length = file.metadata()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(bytes)))?;
-    let mut tail = Vec::new();
-    file.take(bytes).read_to_end(&mut tail)?;
-    Ok(tail)
+    let start = start(length).min(length);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    // A session still writing doesn't move the end this read reports.
+    file.take(length - start).read_to_end(&mut bytes)?;
+    Ok((bytes, length))
 }
 
 #[cfg(test)]
@@ -57,30 +75,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_last_bytes_are_read() {
+    async fn only_the_last_bytes_are_read_with_where_the_transcript_ends() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.jsonl");
         fs::write(&path, b"first line\nsecond line\n").unwrap();
         assert_eq!(
-            transcripts(dir.path()).tail(&path, 12).await.unwrap().as_deref(),
+            transcripts(dir.path()).tail(&path, 12).await.unwrap(),
+            Some(Tail {
+                bytes: b"second line\n".to_vec(),
+                end: 23
+            })
+        );
+        assert_eq!(
+            transcripts(dir.path()).tail(&path, 1024).await.unwrap(),
+            Some(Tail {
+                bytes: b"first line\nsecond line\n".to_vec(),
+                end: 23
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transcript_is_read_from_a_point_to_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        fs::write(&path, b"first line\nsecond line\n").unwrap();
+        let transcripts = transcripts(dir.path());
+        assert_eq!(
+            transcripts.read_from(&path, 11).await.unwrap().as_deref(),
             Some(&b"second line\n"[..])
         );
         assert_eq!(
-            transcripts(dir.path()).tail(&path, 1024).await.unwrap().as_deref(),
-            Some(&b"first line\nsecond line\n"[..])
+            transcripts.read_from(&path, 0).await.unwrap().map(|read| read.len()),
+            Some(23)
+        );
+        assert_eq!(
+            transcripts.read_from(&path, 99).await.unwrap().as_deref(),
+            Some(&b""[..])
         );
     }
 
     #[tokio::test]
     async fn a_missing_transcript_is_none() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            transcripts(dir.path())
-                .tail(&dir.path().join("gone"), 10)
-                .await
-                .unwrap(),
-            None
-        );
+        let gone = dir.path().join("gone");
+        assert_eq!(transcripts(dir.path()).tail(&gone, 10).await.unwrap(), None);
+        assert_eq!(transcripts(dir.path()).read_from(&gone, 0).await.unwrap(), None);
     }
 
     #[test]

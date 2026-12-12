@@ -336,6 +336,8 @@ pub struct RenewedTokens {
     pub refresh_token: Secret<String>,
     /// How long the new access token lasts, when the endpoint says.
     pub expires_in: Option<SignedDuration>,
+    /// How long the new refresh token lasts, when the endpoint says.
+    pub refresh_expires_in: Option<SignedDuration>,
     /// OpenAI also returns a new `id_token`.
     pub id_token: Option<Secret<String>>,
 }
@@ -417,6 +419,14 @@ pub trait Processes {
     async fn starting_env_var(&self, pid: u32, name: &str) -> Result<Option<String>, PortError>;
 }
 
+/// The end of a transcript, and where the transcript ended when it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tail {
+    pub bytes: Vec<u8>,
+    /// The transcript's length in bytes, where the entries written next start.
+    pub end: u64,
+}
+
 /// The apps' session transcripts.
 pub trait Transcripts {
     /// The last `bytes` bytes of the transcript, or `None` when it doesn't exist.
@@ -424,7 +434,15 @@ pub trait Transcripts {
     /// # Errors
     ///
     /// Returns an error when the transcript exists but can't be read.
-    async fn tail(&self, path: &Path, bytes: u64) -> Result<Option<Vec<u8>>, PortError>;
+    async fn tail(&self, path: &Path, bytes: u64) -> Result<Option<Tail>, PortError>;
+
+    /// The transcript from byte `from` to its end, or `None` when it doesn't exist. A `from` past the end
+    /// reads nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the transcript exists but can't be read.
+    async fn read_from(&self, path: &Path, from: u64) -> Result<Option<Vec<u8>>, PortError>;
 
     /// The folder Codex writes its rollouts in, one folder per day below it: `$CODEX_HOME/sessions`.
     fn codex_rollouts(&self) -> PathBuf;
@@ -448,4 +466,13 @@ pub trait Watcher {
     ///
     /// Returns an error when the folder, or the nearest one above it that exists, can't be watched.
     fn watch_rollouts(&self, folder: &Path, events: EventSender) -> Result<(), PortError>;
+
+    /// Reports writes to `files` as [`crate::Event::TranscriptsWritten`] on `events`, naming each file as
+    /// `files` does, in place of the files an earlier call named; none stops the watch. Writes are gathered
+    /// for about a second, as rollouts are.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the places that can't be watched; the others are watched still.
+    fn watch_transcripts(&self, files: &[PathBuf], events: EventSender) -> Result<(), PortError>;
 }

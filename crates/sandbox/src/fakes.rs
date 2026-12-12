@@ -18,7 +18,7 @@ use hotswap_core::usage::resets::SpendAnswer;
 use hotswap_engine::EventSender;
 use hotswap_engine::ports::{
     Anthropic, AppControl, ClaudeConfig, Clock, ConfigChange, ConfigUpdate, LoginParts, LoginSlot, OpenAi, PortError,
-    Ports, Processes, RenewedTokens, SignInHomes, SlotFacts, Store, StoreFile, Transcripts, Vault, Watcher,
+    Ports, Processes, RenewedTokens, SignInHomes, SlotFacts, Store, StoreFile, Tail, Transcripts, Vault, Watcher,
 };
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -461,6 +461,7 @@ fn renew(world: &World, service: Service, refresh: &str) -> Result<RenewedTokens
         access_token: Secret::new(tokens.access),
         refresh_token: Secret::new(tokens.refresh),
         expires_in: Some(TOKEN_LIFETIME),
+        refresh_expires_in: (!world.refresh_expiry_unknown.get()).then_some(crate::REFRESH_LIFETIME),
         id_token: tokens.id.map(Secret::new),
     })
 }
@@ -542,11 +543,21 @@ impl Processes for FakeProcesses {
 pub struct FakeTranscripts(Rc<World>);
 
 impl Transcripts for FakeTranscripts {
-    async fn tail(&self, path: &Path, bytes: u64) -> Result<Option<Vec<u8>>, PortError> {
+    async fn tail(&self, path: &Path, bytes: u64) -> Result<Option<Tail>, PortError> {
         Ok(self.0.transcripts.borrow().get(path).map(|transcript| {
             let start = transcript
                 .len()
                 .saturating_sub(usize::try_from(bytes).unwrap_or(usize::MAX));
+            Tail {
+                bytes: transcript[start..].to_vec(),
+                end: transcript.len() as u64,
+            }
+        }))
+    }
+
+    async fn read_from(&self, path: &Path, from: u64) -> Result<Option<Vec<u8>>, PortError> {
+        Ok(self.0.transcripts.borrow().get(path).map(|transcript| {
+            let start = usize::try_from(from).unwrap_or(usize::MAX).min(transcript.len());
             transcript[start..].to_vec()
         }))
     }
@@ -594,6 +605,11 @@ impl Watcher for FakeWatcher {
 
     fn watch_rollouts(&self, _folder: &Path, events: EventSender) -> Result<(), PortError> {
         self.0.rollout_watchers.borrow_mut().push(events);
+        Ok(())
+    }
+
+    fn watch_transcripts(&self, files: &[PathBuf], events: EventSender) -> Result<(), PortError> {
+        *self.0.transcript_watch.borrow_mut() = (!files.is_empty()).then(|| (files.iter().cloned().collect(), events));
         Ok(())
     }
 }

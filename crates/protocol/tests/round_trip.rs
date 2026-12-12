@@ -10,8 +10,9 @@ use std::io::Cursor;
 
 use hotswap_protocol::accounts::{
     AccountEntry, AccountId, Accounts, ActiveAccount, AfterReset, App, AppEntry, AutoSwap, FableUsage, KnownUsage,
-    LastSwitch, Misfiled, Period, Plan, Reset, ResetGroup, ResetKind, Resets, Service, SetupProblem, SetupProblemCode,
-    SignedOut, SignedOutReason, SpentReset, Status, UnusableReason, Usage, UsageSource, Warning, WarningCode, Window,
+    LastSwitch, Misfiled, Period, Plan, RenewalFailed, Reset, ResetGroup, ResetKind, Resets, Service, SetupProblem,
+    SetupProblemCode, SignedOut, SignedOutReason, SpentReset, Status, UnusableReason, Usage, UsageSource, Warning,
+    WarningCode, Window,
 };
 use hotswap_protocol::error::{ApiError, ErrorCode, ErrorDetails};
 use hotswap_protocol::event::{Event, EventEnvelope, LimitDecision, SwitchTrigger};
@@ -58,6 +59,10 @@ fn account(usage: Usage) -> AccountEntry {
             at: at("2026-11-11T22:10:00Z"),
             reason: SignedOutReason::Expired,
             message: "login expired".into(),
+        }),
+        renewal_failed: Some(RenewalFailed {
+            at: at("2026-11-11T21:00:00Z"),
+            reason: "server error 503".into(),
         }),
         usage,
     }
@@ -789,6 +794,7 @@ fn every_option_is_written_even_when_empty() {
                 email: None,
                 expires_at: None,
                 signed_out: None,
+                renewal_failed: None,
                 ..account(Usage::Unknown {
                     rate_limited_until: None,
                 })
@@ -802,6 +808,7 @@ fn every_option_is_written_even_when_empty() {
         "/result/account/email",
         "/result/account/expires_at",
         "/result/account/signed_out",
+        "/result/account/renewal_failed",
         "/result/account/usage/rate_limited_until",
     ] {
         assert_eq!(written.pointer(field), Some(&Value::Null), "{field}");

@@ -135,7 +135,19 @@ pub struct AccountEntry {
     pub expires_at: Option<Time>,
     /// Set when the login no longer works; signing in to the account again repairs it.
     pub signed_out: Option<SignedOut>,
+    /// Set when the daemon's last renewal of the saved login before it expires failed; it tries again a day
+    /// later.
+    #[serde(default)]
+    pub renewal_failed: Option<RenewalFailed>,
     pub usage: Usage,
+}
+
+/// A renewal before expiry that failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RenewalFailed {
+    pub at: Time,
+    /// Why, for people.
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

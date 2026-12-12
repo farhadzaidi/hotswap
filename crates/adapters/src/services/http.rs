@@ -147,6 +147,7 @@ pub(super) struct TokenAnswer {
     access_token: Secret<String>,
     refresh_token: Option<Secret<String>>,
     expires_in: Option<i64>,
+    refresh_token_expires_in: Option<i64>,
     id_token: Option<Secret<String>>,
 }
 
@@ -157,6 +158,7 @@ impl TokenAnswer {
             access_token: self.access_token,
             refresh_token: self.refresh_token.unwrap_or(old_refresh_token),
             expires_in: self.expires_in.map(SignedDuration::from_secs),
+            refresh_expires_in: self.refresh_token_expires_in.map(SignedDuration::from_secs),
             id_token: self.id_token,
         }
     }

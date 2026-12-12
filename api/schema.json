@@ -27,6 +27,18 @@
         "name": {
           "type": "string"
         },
+        "renewal_failed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RenewalFailed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Set when the daemon's last renewal of the saved login before it expires failed; it tries again a day\nlater."
+        },
         "signed_out": {
           "anyOf": [
             {
@@ -49,6 +61,7 @@
         "in_use",
         "expires_at",
         "signed_out",
+        "renewal_failed",
         "usage"
       ],
       "type": "object"
@@ -775,7 +788,7 @@
         },
         {
           "const": "nothing_to_do",
-          "description": "The turn ended normally, or a Codex thread isn't due a continuation.",
+          "description": "The turn ended normally, a Codex thread isn't due a continuation, or the session ran a turn since it\nreported this one, so its wake was dropped.",
           "type": "string"
         },
         {
@@ -2255,6 +2268,25 @@
           "type": "object"
         }
       ]
+    },
+    "RenewalFailed": {
+      "description": "A renewal before expiry that failed.",
+      "properties": {
+        "at": {
+          "description": "An RFC 3339 time in UTC, such as 2026-11-12T15:04:05Z.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, for people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "reason"
+      ],
+      "type": "object"
     },
     "Request": {
       "description": "One request. A field that is optional may be left out, which means the same as `null`.",
