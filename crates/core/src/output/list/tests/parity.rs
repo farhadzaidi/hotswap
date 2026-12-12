@@ -51,11 +51,6 @@ const HIDDEN: &[(&str, Instead, &str)] = &[
         "the list says whether a login works, not since when",
     ),
     (
-        "apps[].accounts[].signed_out.reason",
-        Instead::Json,
-        "the message says it, for people",
-    ),
-    (
         "apps[].accounts[].usage.read_at",
         Instead::Json,
         "a reading that stands in shows as plain bars; the daemon stops sending it once it is too old",
@@ -174,14 +169,15 @@ fn full_snapshot() -> Value {
     fable.label = Some("Fable reset".into());
     fable.clears = vec!["seven_day_overage_included".into()];
     fable.expires_at = Some(time(in_minutes(33 * DAY)));
-    fable.reason = Some(UnusableReason::Cooldown);
+    fable.reason = Some(UnusableReason::BlockedWeekly);
     let mut resets = banked(
         &[
             (ResetKind::Full, 1, 1, &[]),
-            (ResetKind::Fable, 2, 0, &[UnusableReason::Cooldown]),
+            (ResetKind::Fable, 2, 0, &[UnusableReason::BlockedWeekly]),
         ],
         Some(33 * DAY),
     );
+    resets.kinds[1].usable_at = Some(time(in_minutes(3 * DAY)));
     resets.items = vec![reset("g_full", ResetKind::Full, 1, Some(true)), fable];
     let mut work = AccountEntry {
         email: Some("work@example.com".into()),
@@ -194,7 +190,7 @@ fn full_snapshot() -> Value {
     if let Usage::Known(known) = &mut work.usage {
         known.plan = Some(api::Plan {
             id: "pro".into(),
-            name: "Pro".into(),
+            name: Some("Pro".into()),
         });
     }
     // Close enough that a higher peak for `idle` puts it after `busy`.
@@ -216,6 +212,7 @@ fn full_snapshot() -> Value {
         },
     );
     let gone = signed_out("gone", SignedOutReason::Rejected, "signed out");
+    let lapsed = signed_out("lapsed", SignedOutReason::Expired, "login expired");
     let code = AppEntry {
         setup_problem: None,
         auto_swap: Some(api::AutoSwap {
@@ -236,7 +233,7 @@ fn full_snapshot() -> Value {
         settling_until: Some(time(now() + SignedDuration::from_secs(23))),
         ..entry(
             api::App::ClaudeCode,
-            vec![work.clone(), busy, idle, outlate, outsoon, limited, gone],
+            vec![work.clone(), busy, idle, outlate, outsoon, limited, gone, lapsed],
         )
     };
     let desktop = AppEntry {

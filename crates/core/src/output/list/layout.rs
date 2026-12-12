@@ -5,8 +5,9 @@ use hotswap_protocol::accounts::{ActiveAccount, KnownUsage, Status};
 use jiff::Timestamp;
 
 use super::bars::{label, short_usage, status_color};
-use super::rows::{Reading, Row, Section, SectionKind, mark, short_label};
-use super::{Cell, Color, Context, EMAIL_CHARS, INDENT, NAME_GAP, STATUS_GAP, STATUS_WIDTH, Style};
+use super::resets::wrap_parts;
+use super::rows::{Reading, Row, Section, SectionKind, login_expired, mark, short_label};
+use super::{Cell, Color, Context, EMAIL_CHARS, INDENT, NAME_GAP, STATUS_GAP, STATUS_WIDTH, Style, WIDTH};
 use crate::login::EXPIRY_WARNING;
 use crate::output::absence;
 use crate::time::{format_date, shift};
@@ -114,43 +115,66 @@ impl Context<'_> {
             } else {
                 String::new()
             };
-            let warning = |text: &str| self.cell().paint(&format!("! {scope}{text}"), Color::Yellow).text;
-            let quiet = |text: &str| self.cell().paint(&format!("{scope}{text}"), Color::Dim).text;
+            let warning = |text: &str| self.note(&format!("! {scope}"), text, Color::Yellow);
+            let quiet = |text: &str| self.note(&scope, text, Color::Dim);
             let command_found = !self.commands_not_found.contains(&app);
             // The line names the app itself, so it needs no scope.
             if let Some(absence) = absence(app, entry.setup_problem.as_ref(), command_found) {
-                lines.push(
-                    self.cell()
-                        .paint(&format!("! {}", absence.line(app)), Color::Yellow)
-                        .text,
-                );
+                lines.extend(self.note("! ", &absence.line(app), Color::Yellow));
                 continue;
             }
             if let Some(problem) = &entry.setup_problem {
-                lines.push(warning(&problem.message));
+                lines.extend(warning(&problem.message));
                 continue;
             }
             if entry.active == ActiveAccount::None {
-                lines.push(warning("not logged in"));
+                lines.extend(warning("not logged in"));
             }
             if entry.chat_signed_out {
-                lines.push(warning("chat is signed out"));
+                lines.extend(warning("chat is signed out"));
             }
             if entry.accounts.is_empty() {
-                lines.push(quiet("no saved accounts"));
+                lines.extend(quiet("no saved accounts"));
+            }
+            let expired: Vec<&str> = entry
+                .accounts
+                .iter()
+                .filter(|account| login_expired(account, self.now))
+                .map(|account| account.name.as_str())
+                .collect();
+            if !expired.is_empty() {
+                lines.extend(warning(&format!(
+                    "login expired: {} · sign in again with hotswap {app} login",
+                    expired.join(", ")
+                )));
             }
             // Running Claude Code sessions pick up a switch only within the settle time.
             if entry.settling_until.is_some()
                 && let Some(switch) = &entry.last_switch
             {
                 let seconds = self.now.duration_since(switch.at.into()).as_secs().max(0);
-                lines.push(quiet(&format!(
+                lines.extend(quiet(&format!(
                     "switched to {} {seconds}s ago · sessions catch up within 30s",
                     switch.to.name
                 )));
             }
         }
         lines
+    }
+
+    /// A note in `color`, after `head`. One that would pass the list's width goes on at its next ` · ` part,
+    /// on a line of its own under the first part.
+    fn note(&self, head: &str, text: &str, color: Color) -> Vec<String> {
+        let indent = " ".repeat(head.chars().count());
+        let room = WIDTH - INDENT.len() - indent.len();
+        wrap_parts(text.split(" · "), room)
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let lead = if i == 0 { head } else { indent.as_str() };
+                self.cell().paint(&format!("{lead}{part}"), color).text
+            })
+            .collect()
     }
 
     pub(super) fn row(&self, kind: SectionKind, row: &Row<'_>) -> RowLines {
@@ -180,19 +204,30 @@ impl Context<'_> {
         };
         let mut status = vec![status_word];
         let expires_at = row.account.expires_at.map(Timestamp::from);
-        if let Some(at) = expires_at.filter(|&at| at <= shift(self.now, EXPIRY_WARNING)) {
+        if !row.expired_on.is_empty() {
+            let expired = if row.expired_on.len() == row.saved_on.len() {
+                String::from("login expired")
+            } else {
+                let apps: Vec<&str> = row.expired_on.iter().map(|&app| short_label(app)).collect();
+                format!("login expired ({})", apps.join("/"))
+            };
+            status.push(self.cell().paint(&expired, Color::Red));
+        } else if let Some(at) = expires_at.filter(|&at| at <= shift(self.now, EXPIRY_WARNING)) {
             let warning = format!("! expires {}", format_date(at, self.tz));
             status.push(self.cell().paint(&warning, Color::Yellow));
         }
 
-        // A reading that stands in shows as any other: the daemon stops sending it once it is too old.
+        // A reading that stands in shows as any other: the daemon stops sending it once it is too old. An
+        // expired login says so in the status column, so its mark adds nothing here.
+        let first_expired = row.saved_on.first().is_some_and(|app| row.expired_on.contains(app));
         let mut bars = match reading {
             Reading::Usage(usage, _) => self.bars(usage),
             Reading::Unknown(_) => Vec::new(),
+            Reading::SignedOut(_) if first_expired => Vec::new(),
             Reading::SignedOut(message) => vec![self.cell().paint(message, Color::Red)],
         };
         let window_bars = if word.is_some() { bars.len() } else { 0 };
-        if bars.is_empty() {
+        if bars.is_empty() && !first_expired {
             let rate_limited_until = match reading {
                 Reading::Unknown(until) => until,
                 Reading::Usage(..) | Reading::SignedOut(_) => None,

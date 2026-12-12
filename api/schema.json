@@ -2184,8 +2184,11 @@
           "type": "string"
         },
         "name": {
-          "description": "The name to show a person, such as `Pro`.",
-          "type": "string"
+          "description": "The short name to show a person, such as `Pro`, or `null` when the id has none: no client shows the\nservice's id to a person.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2837,6 +2840,14 @@
           },
           "type": "array"
         },
+        "usable_at": {
+          "description": "When the resets the weekly window holds (`blocked_weekly`) become usable: the weekly window's reset\ntime, when that is known and ahead.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "usable_count": {
           "format": "uint32",
           "minimum": 0,
@@ -2847,7 +2858,8 @@
         "kind",
         "count",
         "usable_count",
-        "reasons"
+        "reasons",
+        "usable_at"
       ],
       "type": "object"
     },

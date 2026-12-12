@@ -90,7 +90,7 @@ fn known_usage() -> Usage {
         }),
         plan: Some(Plan {
             id: "pro".into(),
-            name: "Pro".into(),
+            name: Some("Pro".into()),
         }),
         read_at: at("2026-11-12T15:04:04.5Z"),
         source: UsageSource::StandIn,
@@ -109,12 +109,14 @@ fn resets() -> Resets {
                 count: 1,
                 usable_count: 1,
                 reasons: vec![],
+                usable_at: None,
             },
             ResetGroup {
                 kind: ResetKind::Fable,
                 count: 3,
                 usable_count: 0,
                 reasons: vec![UnusableReason::Cooldown, UnusableReason::BlockedWeekly],
+                usable_at: Some(at("2026-12-08T09:00:00Z")),
             },
         ],
         next_expires_at: Some(at("2026-12-10T22:00:00Z")),

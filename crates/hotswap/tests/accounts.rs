@@ -87,7 +87,7 @@ fn reset_spends_only_a_full_reset_and_reset_list_shows_what_is_left() {
     let before = machine.run("claude-code reset list").stdout;
     assert_eq!(
         before,
-        "\nCLAUDE CODE\n\n  work   full     ×1   clears 5h and weekly   usable now\n         5-hour   ×2   clears 5h and weekly   cooldown\n\n"
+        "\nCLAUDE CODE   full clears 5h + weekly · 5-hour clears 5h + weekly\n\n  work   full   ×1\n         5-hour ×2   usable in a few minutes\n\n"
     );
 
     let run = machine.run("reset work");
@@ -98,13 +98,13 @@ fn reset_spends_only_a_full_reset_and_reset_list_shows_what_is_left() {
         "  ✓ Spent a full reset on work: cleared 5h and weekly\n  ✓ work now: 5h 0%, 7d 0% · 2 banked resets left\n"
     );
     let after = machine.run("claude-code list").stdout;
-    assert!(after.contains("    ↻ 2 5-hour (cooldown)\n"), "{after}");
+    assert!(after.contains("    ↻ 2 5-hour (usable in a few minutes)\n"), "{after}");
     let again = machine.run("claude-code reset work");
     assert_eq!(again.code, Some(1));
     assert_eq!(again.stdout, "");
     assert_eq!(
         again.stderr,
-        "  ✗ work has no full reset\n\n      5-hour   ×2   clears 5h and weekly   cooldown\n\n    Next:  try again once a reset can be used\n"
+        "  ✗ work has no full reset\n\n      5-hour clears 5h + weekly\n      5-hour ×2   usable in a few minutes\n\n    Next:  try again once a reset can be used\n"
     );
 }
 

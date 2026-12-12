@@ -452,8 +452,8 @@ hotswap shows them in the list and spends one on request. It never spends one on
   ```
     ✗ work has no full reset
 
-      Fable clears 5h + Fable weekly
-      Fable ×3   expires Dec 10
+        Fable clears 5h + Fable weekly
+        Fable ×3   expires Dec 10
 
       Next:  hotswap reset work fable
   ```
@@ -1047,7 +1047,7 @@ session until you answer it. So hotswap switches before the active account reach
   - `! chat is signed out` (`DESK-03`);
   - `no saved accounts`;
   - `! login expired: <names> · sign in again with hotswap <app> login`, naming the accounts whose saved
-    login in that app expired (`LIST-07`), in the list's order;
+    login in that app expired (`LIST-07`), in saved order;
   - for `claude-code` within the settle time, `switched to <name> 12s ago · sessions catch up within
     30s`.
 

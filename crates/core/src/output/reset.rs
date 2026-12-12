@@ -6,13 +6,14 @@ use hotswap_protocol::accounts::{
 };
 use hotswap_protocol::error::{ApiError, ErrorCode, ErrorDetails};
 use hotswap_protocol::reply::Outcome;
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::model::App;
 use crate::output::app_name;
-use crate::output::checklist::{self, Mark, Report, Step};
-use crate::output::list::{and_list, clears_names, kind_rows, kind_word, short_usage};
-use crate::output::style::Style;
+use crate::output::checklist::{self, DETAIL_INDENT, Mark, Report, Step};
+use crate::output::list::{Holder, ResetTable, WIDTH, and_list, clears_names, kind_word, short_usage, wrap_parts};
+use crate::output::style::{Color, Style};
 
 /// The facts of a spend, as the result carries them.
 pub(crate) struct Spent<'a> {
@@ -154,8 +155,9 @@ fn count(count: u32, thing: &str) -> String {
 }
 
 /// What `reset <name>` ran into, as a report: the daemon's message as the headline, the account's resets
-/// when the error carries them, and what to do next. `name` is the account the command named.
-pub fn refused(error: &ApiError, name: &str, style: Style, tz: &TimeZone) -> Vec<String> {
+/// when the error carries them, as `reset list` shows them under their legend, and what to do next. `name` is
+/// the account the command named; times are relative to `now`.
+pub fn refused(error: &ApiError, name: &str, style: Style, now: Timestamp, tz: &TimeZone) -> Vec<String> {
     let mut report = Report {
         headline: error.message.clone(),
         ..Report::default()
@@ -170,7 +172,14 @@ pub fn refused(error: &ApiError, name: &str, style: Style, tz: &TimeZone) -> Vec
         _ => None,
     };
     if let Some(resets) = resets {
-        report.rows = kind_rows(resets, style, tz);
+        let room = WIDTH - DETAIL_INDENT.len();
+        let table = ResetTable::of(&[Holder { lead: None, resets }], room, style, now, tz);
+        let legend = wrap_parts(table.legend.iter().map(String::as_str), room);
+        report.details = legend
+            .iter()
+            .map(|part| style.paint(part, Color::Dim))
+            .chain(table.lines)
+            .collect();
     }
     report.next = match (&error.code, &error.details) {
         // Another kind the account holds, and can spend now, is one command away.
@@ -236,6 +245,7 @@ mod tests {
 
     use super::*;
     use crate::testing::api::{account, usage};
+    use crate::testing::now;
 
     fn id(name: &str) -> AccountId {
         AccountId {
@@ -381,6 +391,7 @@ mod tests {
                 count: 3,
                 usable_count: 3,
                 reasons: vec![],
+                usable_at: None,
             }],
             next_expires_at: None,
             items: vec![Reset {
@@ -405,7 +416,7 @@ mod tests {
     }
 
     fn report(error: &ApiError) -> Vec<String> {
-        refused(error, "work", Style::Plain, &TimeZone::UTC)
+        refused(error, "work", Style::Plain, now(), &TimeZone::UTC)
     }
 
     #[test]
@@ -424,7 +435,8 @@ mod tests {
             [
                 "  ✗ work has no full reset",
                 "",
-                "      Fable   ×3   clears 5h and Fable weekly   expires Dec 10   usable now",
+                "      Fable clears 5h + Fable weekly",
+                "      Fable ×3   expires Dec 10",
                 "",
                 "    Next:  hotswap reset work fable",
             ]
@@ -441,24 +453,29 @@ mod tests {
                 count: 1,
                 usable_count: 0,
                 reasons: vec![UnusableReason::Cooldown],
+                usable_at: None,
             },
         );
         let cooling = error(
             ErrorCode::ResetNotUsable,
-            "work's full reset can't be used now (cooldown)",
+            "work's full reset can't be used now (usable in a few minutes)",
             Some(ErrorDetails::ResetNotUsable {
                 reasons: vec![UnusableReason::Cooldown],
                 resets: Some(Box::new(resets.clone())),
             }),
         );
-        let lines = report(&cooling);
-        assert_eq!(lines[0], "  ✗ work's full reset can't be used now (cooldown)");
-        assert!(
-            lines[2].starts_with("      full    ×1   clears every window"),
-            "{lines:?}"
+        assert_eq!(
+            report(&cooling),
+            [
+                "  ✗ work's full reset can't be used now (usable in a few minutes)",
+                "",
+                "      full clears every window · Fable clears 5h + Fable weekly",
+                "      full  ×1                    usable in a few minutes",
+                "      Fable ×3   expires Dec 10",
+                "",
+                "    Next:  hotswap reset work fable",
+            ]
         );
-        assert!(lines[2].ends_with("cooldown"), "{lines:?}");
-        assert_eq!(lines.last().unwrap(), "    Next:  hotswap reset work fable");
         resets.kinds[1].usable_count = 0;
         let nothing_else = error(
             ErrorCode::ResetNotUsable,
@@ -540,6 +557,7 @@ mod tests {
             ),
             "work",
             Style::Color,
+            now(),
             &TimeZone::UTC,
         );
         assert!(

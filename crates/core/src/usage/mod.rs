@@ -138,28 +138,38 @@ pub struct UsageReport {
     pub resets: Option<Resets>,
 }
 
-/// A plan's name for people, from the id a service gives it: `pro` reads `Pro`. An id this build doesn't know
-/// is named from its words, so a person never sees the service's id: `self_serve_business_prolite` reads
-/// `Self-serve Business Pro Lite`.
-pub fn plan_name(id: &str) -> String {
-    let words: Vec<String> = id
-        .split(['_', '-', ' '])
-        .filter(|word| !word.is_empty())
-        .map(|word| match word.to_ascii_lowercase().as_str() {
-            "prolite" => String::from("Pro Lite"),
-            "edu" => String::from("Edu"),
-            "k12" => String::from("K-12"),
-            word => {
-                let mut chars = word.chars();
-                chars
-                    .next()
-                    .map(|first| first.to_uppercase().chain(chars).collect())
-                    .unwrap_or_default()
-            }
-        })
-        .collect();
-    // "Self Serve" reads as one word.
-    words.join(" ").replace("Self Serve", "Self-serve")
+/// Codex's long plan ids, by the short name of their plan family.
+const PLAN_FAMILIES: &[(&str, &str)] = &[
+    ("self_serve_business_prolite", "Business"),
+    ("self_serve_business_usage_based", "Business"),
+    ("enterprise_cbp_automation", "Enterprise"),
+    ("enterprise_cbp_trial", "Enterprise"),
+    ("enterprise_cbp_usage_based", "Enterprise"),
+    ("free_workspace", "Free"),
+];
+
+/// A plan's short name for people, from the id a service gives it: a long id of a known family by its family,
+/// `self_serve_business_prolite` reading `Business`, and an id of one word as that word, `pro` reading `Pro`.
+/// Any other id has no short name, so a person never sees the service's id, and it doesn't widen a column.
+pub fn plan_name(id: &str) -> Option<String> {
+    if let Some(&(_, family)) = PLAN_FAMILIES.iter().find(|&&(long, _)| long == id) {
+        return Some(family.to_owned());
+    }
+    let word = id.to_ascii_lowercase();
+    if word.is_empty() || !word.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(match word.as_str() {
+        "prolite" => String::from("Pro Lite"),
+        "k12" => String::from("K-12"),
+        _ => {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        }
+    })
 }
 
 /// How a usage read ended.
@@ -281,16 +291,20 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_is_named_for_people_never_by_the_services_id() {
+    fn a_plan_has_a_short_name_for_people_or_none_never_the_services_id() {
         for (id, name) in [
-            ("pro", "Pro"),
-            ("plus", "Plus"),
-            ("prolite", "Pro Lite"),
-            ("k12", "K-12"),
-            ("self_serve_business_prolite", "Self-serve Business Pro Lite"),
-            ("enterprise_cbp_usage_based", "Enterprise Cbp Usage Based"),
+            ("pro", Some("Pro")),
+            ("plus", Some("Plus")),
+            ("prolite", Some("Pro Lite")),
+            ("k12", Some("K-12")),
+            ("self_serve_business_prolite", Some("Business")),
+            ("self_serve_business_usage_based", Some("Business")),
+            ("enterprise_cbp_usage_based", Some("Enterprise")),
+            ("free_workspace", Some("Free")),
+            ("enterprise_some_new_tier", None),
+            ("", None),
         ] {
-            assert_eq!(plan_name(id), name, "{id}");
+            assert_eq!(plan_name(id).as_deref(), name, "{id}");
         }
     }
 

@@ -145,7 +145,8 @@ pub fn refused(error: ApiError, view: &View) -> Failed {
     match view {
         View::Reset { name } => {
             let format = Format::for_stderr();
-            Failed::Report(reset::refused(&error, name, format.style, &format.tz))
+            let now = jiff::Timestamp::now();
+            Failed::Report(reset::refused(&error, name, format.style, now, &format.tz))
         }
         View::Result | View::List { .. } | View::ResetList { .. } | View::AutoSwap | View::Debug => {
             Failed::Message(error.message)

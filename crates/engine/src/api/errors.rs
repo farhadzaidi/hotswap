@@ -315,7 +315,7 @@ mod tests {
             }],
             usable_count: None,
         }
-        .as_of(Timestamp::UNIX_EPOCH);
+        .as_of(None, Timestamp::UNIX_EPOCH);
         let fable_only = api::Resets {
             count: 2,
             usable_count: 2,
@@ -324,6 +324,7 @@ mod tests {
                 count: 2,
                 usable_count: 2,
                 reasons: vec![],
+                usable_at: None,
             }],
             next_expires_at: None,
             items: vec![api::Reset {

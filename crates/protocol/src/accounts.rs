@@ -221,8 +221,9 @@ pub struct FableUsage {
 pub struct Plan {
     /// The service's own id for it, such as `pro`.
     pub id: String,
-    /// The name to show a person, such as `Pro`.
-    pub name: String,
+    /// The short name to show a person, such as `Pro`, or `null` when the id has none: no client shows the
+    /// service's id to a person.
+    pub name: Option<String>,
 }
 
 /// An account's banked resets, as of the snapshot's time.
@@ -248,6 +249,9 @@ pub struct ResetGroup {
     pub usable_count: u32,
     /// Why the others can't be used now.
     pub reasons: Vec<UnusableReason>,
+    /// When the resets the weekly window holds (`blocked_weekly`) become usable: the weekly window's reset
+    /// time, when that is known and ahead.
+    pub usable_at: Option<Time>,
 }
 
 /// One grant of resets: a Codex credit is a grant of one.

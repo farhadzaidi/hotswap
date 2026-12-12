@@ -15,7 +15,7 @@ use crate::settings::{DebugSettings, EarlySwitch};
 use crate::switching::Restore;
 use crate::switching::new_login::StayReason;
 use crate::time::format_time;
-use crate::usage::resets::{Blocker, Kind, Which};
+use crate::usage::resets::{Banked, Blocker, Kind, Which};
 
 /// The longest client name or version the log keeps.
 const CLIENT_LABEL_CHARS: usize = 64;
@@ -133,24 +133,7 @@ pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
             asked,
             blockers,
             banked,
-        } => {
-            let why = blockers
-                .iter()
-                .map(|&blocker| blocker_text(blocker))
-                .collect::<Vec<_>>()
-                .join(", ");
-            match asked {
-                Which::Kind(kind) => {
-                    let several = banked
-                        .kinds
-                        .iter()
-                        .any(|counted| counted.kind == *kind && counted.count > 1);
-                    let resets = if several { "resets" } else { "reset" };
-                    format!("{name}'s {} {resets} can't be used now ({why})", kind_word(*kind))
-                }
-                Which::Id(id) => format!("{name}'s reset {id} can't be used now ({why})"),
-            }
-        }
+        } => not_usable(name, asked, blockers, banked, now, tz),
         Refusal::ResetRefused { name, answer, reason } => {
             let reason = reason
                 .as_deref()
@@ -159,6 +142,42 @@ pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
             format!("No reset spent on {name}: {}{reason}", spend_answer(answer))
         }
         Refusal::ResetFailed { name, failure } => spend_failed(name, *failure),
+    }
+}
+
+/// Why the reset asked for can't be spent now, with when it becomes usable.
+fn not_usable(
+    name: &AccountName,
+    asked: &Which,
+    blockers: &[Blocker],
+    banked: &Banked,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> String {
+    let kind = match asked {
+        Which::Kind(kind) => Some(*kind),
+        Which::Id(id) => banked.held.iter().find(|reset| &reset.id == id).map(|reset| reset.kind),
+    };
+    let usable_at = banked
+        .kinds
+        .iter()
+        .find(|counted| Some(counted.kind) == kind)
+        .and_then(|counted| counted.usable_at);
+    let why = blockers
+        .iter()
+        .map(|&blocker| usable_text(blocker, usable_at, now, tz))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match asked {
+        Which::Kind(kind) => {
+            let several = banked
+                .kinds
+                .iter()
+                .any(|counted| counted.kind == *kind && counted.count > 1);
+            let resets = if several { "resets" } else { "reset" };
+            format!("{name}'s {} {resets} can't be used now ({why})", kind_word(*kind))
+        }
+        Which::Id(id) => format!("{name}'s reset {id} can't be used now ({why})"),
     }
 }
 
@@ -183,14 +202,18 @@ pub(crate) fn kind_word(kind: Kind) -> &'static str {
     }
 }
 
-/// Why a banked reset can't be used now, in the words the list and the refusals share.
-pub(crate) fn blocker_text(blocker: Blocker) -> &'static str {
+/// When a banked reset that can't be used now becomes usable, in the words the list, `reset list`, and the
+/// refusals share. `usable_at` is when the weekly window frees the resets it holds, when that is known.
+pub(crate) fn usable_text(blocker: Blocker, usable_at: Option<Timestamp>, now: Timestamp, tz: &TimeZone) -> String {
     match blocker {
-        Blocker::Cooldown => "cooldown",
-        Blocker::BlockedWeekly => "blocked weekly",
-        Blocker::NeedsLimit => "needs a limit",
-        Blocker::NotApplicable => "Codex: not applicable now",
-        Blocker::Other => "not usable now",
+        Blocker::Cooldown => String::from("usable in a few minutes"),
+        Blocker::BlockedWeekly => usable_at.map_or_else(
+            || String::from("usable after the weekly reset"),
+            |at| format!("usable {}", format_time(at, now, tz)),
+        ),
+        Blocker::NeedsLimit => String::from("usable at a limit"),
+        Blocker::NotApplicable => String::from("Codex: not applicable now"),
+        Blocker::Other => String::from("not usable now"),
     }
 }
 
@@ -427,7 +450,6 @@ mod tests {
     use crate::settings::SettingsError;
     use crate::setup::SetupProblem;
     use crate::testing::now;
-    use crate::usage::resets::Banked;
 
     fn name(s: &str) -> AccountName {
         AccountName::new(s).unwrap()
@@ -595,6 +617,18 @@ mod tests {
                 count,
                 usable: 0,
                 blockers: vec![Blocker::Cooldown],
+                usable_at: None,
+            }],
+            ..Banked::default()
+        };
+        let weekly = Banked {
+            count: 1,
+            kinds: vec![crate::usage::resets::KindCount {
+                kind: Kind::Fable,
+                count: 1,
+                usable: 0,
+                blockers: vec![Blocker::BlockedWeekly],
+                usable_at: Some(now() + SignedDuration::from_hours(26)),
             }],
             ..Banked::default()
         };
@@ -622,7 +656,7 @@ mod tests {
                     blockers: vec![Blocker::Cooldown],
                     banked: Box::new(held(1)),
                 },
-                "work's full reset can't be used now (cooldown)",
+                "work's full reset can't be used now (usable in a few minutes)",
             ),
             (
                 Refusal::ResetNotUsable {
@@ -631,7 +665,7 @@ mod tests {
                     blockers: vec![Blocker::Cooldown],
                     banked: Box::new(held(2)),
                 },
-                "work's full resets can't be used now (cooldown)",
+                "work's full resets can't be used now (usable in a few minutes)",
             ),
             (
                 Refusal::ResetNotUsable {
@@ -640,7 +674,16 @@ mod tests {
                     blockers: vec![Blocker::NeedsLimit],
                     banked: Box::new(held(1)),
                 },
-                "work's reset g1 can't be used now (needs a limit)",
+                "work's reset g1 can't be used now (usable at a limit)",
+            ),
+            (
+                Refusal::ResetNotUsable {
+                    name: work.clone(),
+                    asked: kind(Kind::Fable),
+                    blockers: vec![Blocker::BlockedWeekly],
+                    banked: Box::new(weekly),
+                },
+                "work's Fable reset can't be used now (usable Sun 2 PM)",
             ),
         ] {
             assert_eq!(refused(&refusal), expected);

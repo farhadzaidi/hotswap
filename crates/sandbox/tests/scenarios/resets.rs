@@ -312,7 +312,10 @@ async fn nothing_is_sent_when_no_reset_can_be_used_now_and_the_refusal_says_why(
     let full = s.request(reset(Some(App::ClaudeCode), "work", None)).await;
     let error = full.unwrap_err();
     assert_eq!(error.code, ErrorCode::ResetNotUsable);
-    assert_eq!(error.message, "work's full reset can't be used now (cooldown)");
+    assert_eq!(
+        error.message,
+        "work's full reset can't be used now (usable in a few minutes)"
+    );
     let Some(ErrorDetails::ResetNotUsable { reasons, resets }) = error.details else {
         panic!("expected the reasons, got {:?}", error.details);
     };
@@ -321,7 +324,7 @@ async fn nothing_is_sent_when_no_reset_can_be_used_now_and_the_refusal_says_why(
     let named = s.request(reset(Some(App::ClaudeCode), "work", Some("g2"))).await;
     assert_eq!(
         named.unwrap_err().message,
-        "work's reset g2 can't be used now (blocked weekly)"
+        "work's reset g2 can't be used now (usable Tue 12 PM)"
     );
     assert_eq!(s.world.spends(Service::Anthropic, "work"), NONE);
 }

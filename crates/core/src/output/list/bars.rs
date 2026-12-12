@@ -13,19 +13,19 @@ impl Context<'_> {
     /// A reading's bars: a bar per window this build knows, then Fable's.
     pub(super) fn bars(&self, usage: &KnownUsage) -> Vec<Cell> {
         let windows = usage.windows.iter().filter_map(|window| {
-            let (label, span) = period_labels(window.period)?;
-            Some(self.bar(label, span, window.used_percent, window.resets_at, window.out))
+            let (label, _) = period_labels(window.period)?;
+            Some(self.bar(label, window.used_percent, window.resets_at, window.out))
         });
         let fable = usage
             .fable
             .as_ref()
-            .map(|fable| self.bar(FABLE_LABEL, "7d", fable.used_percent, fable.resets_at, fable.out));
+            .map(|fable| self.bar(FABLE_LABEL, fable.used_percent, fable.resets_at, fable.out));
         windows.chain(fable).collect()
     }
 
     /// One bar, such as `5h  ██████░░░░░░   51%  resets 3:30 PM`, its label padded to the list's label
-    /// width and a space. `span` is how long a window that hasn't started lasts.
-    fn bar(&self, label: &str, span: &str, used: f64, resets_at: Option<Time>, out: bool) -> Cell {
+    /// width and a space. A window with no reset time ahead starts with the account's next message.
+    fn bar(&self, label: &str, used: f64, resets_at: Option<Time>, out: bool) -> Cell {
         let color = if out {
             Color::Red
         } else if used >= LOW_PERCENT {
@@ -38,7 +38,7 @@ impl Context<'_> {
         let reset = match resets_at.map(Timestamp::from) {
             Some(at) if out => format!("back {}", format_time(at, self.now, self.tz)),
             Some(at) => format!("resets {}", format_time(at, self.now, self.tz)),
-            None => format!("resets {span} after first use"),
+            None => String::from("starts on first use"),
         };
         self.cell()
             .plain(&format!("{label:<0$} ", self.label_width))

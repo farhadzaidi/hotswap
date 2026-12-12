@@ -118,6 +118,8 @@ pub struct KindCount {
     pub usable: u32,
     /// Why the others can't be used now, each once, in [`Blocker`]'s order.
     pub blockers: Vec<Blocker>,
+    /// When the resets the weekly window holds become usable: its reset time, when that is known and ahead.
+    pub usable_at: Option<Timestamp>,
 }
 
 /// One grant that counts now.
@@ -164,8 +166,9 @@ pub enum Unspendable {
 
 impl Resets {
     /// The resets held as of `now`. A grant that is paused, holds none, hasn't started, or has ended counts
-    /// for nothing.
-    pub fn as_of(&self, now: Timestamp) -> Banked {
+    /// for nothing. `weekly_resets_at` is the reading's weekly reset, which frees the resets the weekly window
+    /// holds.
+    pub fn as_of(&self, weekly_resets_at: Option<Timestamp>, now: Timestamp) -> Banked {
         let held: Vec<Held> = self
             .grants
             .iter()
@@ -189,6 +192,7 @@ impl Resets {
                             count: 0,
                             usable: 0,
                             blockers: Vec::new(),
+                            usable_at: None,
                         },
                     );
                     at
@@ -199,6 +203,11 @@ impl Resets {
             match reset.usability {
                 Usability::Now | Usability::Unknown => kind.usable = kind.usable.saturating_add(reset.count),
                 Usability::Blocked(blocker) => add_blocker(&mut kind.blockers, blocker),
+            }
+        }
+        for kind in &mut kinds {
+            if kind.blockers.contains(&Blocker::BlockedWeekly) {
+                kind.usable_at = weekly_resets_at.filter(|&at| now < at);
             }
         }
         // A service that counts usable resets only for the whole account can still say that fewer apply than
@@ -371,7 +380,7 @@ mod tests {
             gives_back_weekly: true,
             ..grant("g", "full", 1)
         };
-        assert_eq!(resets(vec![fable]).as_of(now()).held[0].kind, Kind::Fable);
+        assert_eq!(resets(vec![fable]).as_of(None, now()).held[0].kind, Kind::Fable);
     }
 
     #[test]
@@ -388,7 +397,11 @@ mod tests {
             (labelled("Fable reset", None, &["seven_day"]), Kind::Weekly),
             (labelled("Full reset", Some("weekly"), &[]), Kind::Weekly),
         ] {
-            assert_eq!(resets(vec![grant.clone()]).as_of(now()).held[0].kind, kind, "{grant:?}");
+            assert_eq!(
+                resets(vec![grant.clone()]).as_of(None, now()).held[0].kind,
+                kind,
+                "{grant:?}"
+            );
         }
     }
 
@@ -401,7 +414,7 @@ mod tests {
             ("codex_rate_limits", Kind::Full),
         ] {
             assert_eq!(
-                resets(vec![grant("g", service_type, 1)]).as_of(now()).held[0].kind,
+                resets(vec![grant("g", service_type, 1)]).as_of(None, now()).held[0].kind,
                 kind,
                 "{service_type}"
             );
@@ -422,7 +435,7 @@ mod tests {
             (&[][..], Kind::Full),
         ] {
             assert_eq!(
-                resets(vec![clearing(clears)]).as_of(now()).held[0].kind,
+                resets(vec![clearing(clears)]).as_of(None, now()).held[0].kind,
                 kind,
                 "{clears:?}"
             );
@@ -447,7 +460,7 @@ mod tests {
                 ..ending_in(grant("current", "full", 2), 1)
             },
         ])
-        .as_of(now());
+        .as_of(None, now());
         assert_eq!(banked.count, 2);
         assert_eq!(banked.held.len(), 1);
         assert_eq!(banked.held[0].id, "current");
@@ -467,7 +480,7 @@ mod tests {
             },
             grant("full", "full", 1),
         ])
-        .as_of(now());
+        .as_of(None, now());
         assert_eq!(
             kinds(&banked),
             [
@@ -476,6 +489,30 @@ mod tests {
             ]
         );
         assert_eq!((banked.count, banked.usable), (5, 2));
+    }
+
+    #[test]
+    fn resets_the_weekly_window_holds_are_usable_at_its_reset_while_that_is_ahead() {
+        let held = || {
+            resets(vec![
+                blocked(grant("full", "full", 1), "cooldown"),
+                Grant {
+                    gives_back_weekly: true,
+                    ..blocked(grant("fable", "full", 1), "blocked_seven_day")
+                },
+            ])
+        };
+        let usable_at = |weekly: Option<Timestamp>| -> Vec<Option<Timestamp>> {
+            held()
+                .as_of(weekly, now())
+                .kinds
+                .iter()
+                .map(|kind| kind.usable_at)
+                .collect()
+        };
+        assert_eq!(usable_at(Some(in_minutes(90))), [None, Some(in_minutes(90))]);
+        assert_eq!(usable_at(Some(in_minutes(-1))), [None, None]);
+        assert_eq!(usable_at(None), [None, None]);
     }
 
     #[test]
@@ -489,16 +526,16 @@ mod tests {
             ..waiting.clone()
         };
         assert_eq!(
-            resets(vec![waiting]).as_of(now()).held[0].usability,
+            resets(vec![waiting]).as_of(None, now()).held[0].usability,
             Usability::Blocked(Blocker::NeedsLimit)
         );
         assert_eq!(
-            resets(vec![free]).as_of(now()).held[0].usability,
+            resets(vec![free]).as_of(None, now()).held[0].usability,
             Usability::Blocked(Blocker::Other)
         );
         assert_eq!(
             resets(vec![blocked(grant("g", "full", 1), "plan_paused")])
-                .as_of(now())
+                .as_of(None, now())
                 .held[0]
                 .usability,
             Usability::Blocked(Blocker::Other)
@@ -511,13 +548,13 @@ mod tests {
             grants: vec![credit("c1"), credit("c2")],
             usable_count: Some(usable_count),
         };
-        assert_eq!(kinds(&codex(2).as_of(now())), [(Kind::Full, 2, 2, vec![])]);
+        assert_eq!(kinds(&codex(2).as_of(None, now())), [(Kind::Full, 2, 2, vec![])]);
         assert_eq!(
-            kinds(&codex(1).as_of(now())),
+            kinds(&codex(1).as_of(None, now())),
             [(Kind::Full, 2, 1, vec![Blocker::NotApplicable])]
         );
         assert_eq!(
-            kinds(&codex(0).as_of(now())),
+            kinds(&codex(0).as_of(None, now())),
             [(Kind::Full, 2, 0, vec![Blocker::NotApplicable])]
         );
     }
@@ -529,7 +566,7 @@ mod tests {
             ending_in(grant("late", "full", 1), 90),
             ending_in(grant("soon", "full", 1), 30),
         ])
-        .as_of(now());
+        .as_of(None, now());
         assert_eq!(banked.next_expiry, Some(in_minutes(30)));
     }
 
@@ -554,9 +591,9 @@ mod tests {
             ending_in(grant("late", "full", 1), 90),
             ending_in(grant("soon", "full", 1), 30),
         ])
-        .as_of(now());
+        .as_of(None, now());
         assert_eq!(banked.pick(FULL).map(|reset| reset.id.as_str()), Ok("soon"));
-        let without_ends = resets(vec![grant("never", "full", 1)]).as_of(now());
+        let without_ends = resets(vec![grant("never", "full", 1)]).as_of(None, now());
         assert_eq!(without_ends.pick(FULL).map(|reset| reset.id.as_str()), Ok("never"));
     }
 
@@ -566,13 +603,13 @@ mod tests {
             ending_in(fable("fable"), 5),
             ending_in(grant("full", "full", 1), 90),
         ])
-        .as_of(now());
+        .as_of(None, now());
         assert_eq!(banked.pick(FULL).map(|reset| reset.id.as_str()), Ok("full"));
         assert_eq!(
             banked.pick(&Which::Kind(Kind::Fable)).map(|reset| reset.id.as_str()),
             Ok("fable")
         );
-        let only_fable = resets(vec![fable("fable")]).as_of(now());
+        let only_fable = resets(vec![fable("fable")]).as_of(None, now());
         assert_eq!(only_fable.pick(FULL), Err(Unspendable::NoSuchReset));
         assert_eq!(
             only_fable.pick(&id("fable")).map(|reset| reset.id.as_str()),
@@ -582,19 +619,19 @@ mod tests {
 
     #[test]
     fn a_reset_named_by_its_id_is_spent_when_it_can_be_used() {
-        let banked = resets(vec![grant("a", "full", 1), ending_in(grant("b", "full", 1), 5)]).as_of(now());
+        let banked = resets(vec![grant("a", "full", 1), ending_in(grant("b", "full", 1), 5)]).as_of(None, now());
         assert_eq!(banked.pick(&id("a")).map(|reset| reset.id.as_str()), Ok("a"));
         assert_eq!(banked.pick(&id("c")), Err(Unspendable::NoSuchReset));
     }
 
     #[test]
     fn nothing_is_spent_without_resets_or_with_none_of_the_kind_usable() {
-        assert_eq!(resets(vec![]).as_of(now()).pick(FULL), Err(Unspendable::NoResets));
+        assert_eq!(resets(vec![]).as_of(None, now()).pick(FULL), Err(Unspendable::NoResets));
         let waiting = resets(vec![
             blocked(grant("a", "full", 1), "cooldown"),
             blocked(grant("b", "weekly", 1), "blocked_seven_day"),
         ])
-        .as_of(now());
+        .as_of(None, now());
         assert_eq!(waiting.pick(FULL), Err(Unspendable::NotUsable(vec![Blocker::Cooldown])));
         assert_eq!(
             waiting.pick(&id("b")),
@@ -609,7 +646,7 @@ mod tests {
                 grants: vec![credit("c1"), ending_in(credit("c2"), 60)],
                 usable_count: Some(usable_count),
             }
-            .as_of(now())
+            .as_of(None, now())
         };
         assert_eq!(codex(1).pick(FULL).map(|reset| reset.id.as_str()), Ok("c2"));
         assert_eq!(codex(0).pick(FULL).map(|reset| reset.id.as_str()), Ok("c2"));

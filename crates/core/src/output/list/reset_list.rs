@@ -1,15 +1,19 @@
-//! `reset list`: each account's banked resets, one row per kind, with the account's name and its plan on
-//! its first row, in the list's sections and order. Accounts without resets are left out.
-
-use std::iter;
+//! `reset list`: each account's banked resets, one line per kind, with the account's name and its plan on its
+//! first line, in the list's sections and order. Each section opens with a legend of what each kind in it
+//! clears and lines up its own columns. Accounts without resets are left out.
 
 use hotswap_protocol::accounts::{Accounts, KnownUsage, Usage};
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::resets::kind_rows;
+use super::resets::{Holder, ResetTable, wrap_parts};
 use super::rows::{Row, sorted_sections};
-use crate::output::checklist::{Report, Step, columns};
+use super::{INDENT, WIDTH};
+use crate::output::checklist::{Report, Step};
 use crate::output::style::{Color, Style};
+
+/// The room between a section's title and its legend.
+const TITLE_GAP: &str = "   ";
 
 /// The resets of every account, or of the account named `name`, as lines. A name that no app has saved is
 /// an error, as the report that says so.
@@ -23,52 +27,55 @@ pub fn render_resets(
     style: Style,
     tz: &TimeZone,
 ) -> Result<Vec<String>, Vec<String>> {
+    let now = Timestamp::from(accounts.as_of);
     let sections = sorted_sections(accounts);
     let named = |row: &&Row<'_>| name.is_none_or(|name| row.account.name == name);
     if name.is_some() && !sections.iter().flat_map(|(_, rows)| rows).any(|row| named(&row)) {
         let report = Report {
             headline: format!("No saved account is named {}", name.unwrap_or_default()),
-            rows: Vec::new(),
+            details: Vec::new(),
             next: vec![Step::run("hotswap list")],
         };
         return Err(report.lines(style));
     }
 
-    // One table for every section, so the columns line up across them.
-    let mut table = Vec::new();
-    let mut titles = Vec::new();
+    let mut lines = Vec::new();
     for (section, rows) in &sections {
-        let before = table.len();
-        for (row, usage) in rows.iter().filter(named).filter_map(|row| Some((row, held(row)?))) {
-            let Some(resets) = &usage.resets else {
-                continue;
-            };
-            for (i, kind) in kind_rows(resets, style, tz).into_iter().enumerate() {
-                let mut lead = style.cell();
-                if i == 0 {
-                    lead = lead.plain(&row.account.name);
-                    if let Some(plan) = &usage.plan {
-                        lead = lead.paint(&format!(" · {}", plan.name), Color::Dim);
-                    }
+        let holders: Vec<Holder<'_>> = rows
+            .iter()
+            .filter(named)
+            .filter_map(|row| {
+                let usage = held(row)?;
+                let mut lead = style.cell().plain(&row.account.name);
+                if let Some(plan) = usage.plan.as_ref().and_then(|plan| plan.name.as_deref()) {
+                    lead = lead.paint(&format!(" · {plan}"), Color::Dim);
                 }
-                table.push(iter::once(lead).chain(kind).collect::<Vec<_>>());
-            }
+                Some(Holder {
+                    lead: Some(lead),
+                    resets: usage.resets.as_ref()?,
+                })
+            })
+            .collect();
+        if holders.is_empty() {
+            continue;
         }
-        if table.len() > before {
-            titles.push((section.kind.title(), table.len() - before));
+        let table = ResetTable::of(&holders, WIDTH - INDENT.len(), style, now, tz);
+        let title = section.kind.title();
+        let head = format!("{title}{TITLE_GAP}");
+        let legend = wrap_parts(table.legend.iter().map(String::as_str), WIDTH - head.len());
+        lines.push(String::new());
+        for (i, part) in legend.iter().enumerate() {
+            let lead = if i == 0 { head.clone() } else { " ".repeat(head.len()) };
+            lines.push(format!("{lead}{}", style.paint(part, Color::Dim)));
         }
+        lines.push(String::new());
+        lines.extend(table.lines.iter().map(|line| format!("{INDENT}{line}")));
     }
-    if table.is_empty() {
+    if lines.is_empty() {
         return Ok(vec![name.map_or_else(
             || String::from("No banked resets."),
             |name| format!("{name} has no banked resets."),
         )]);
-    }
-    let mut table = columns(&table).into_iter();
-    let mut lines = Vec::new();
-    for (title, count) in titles {
-        lines.extend([String::new(), title.to_owned(), String::new()]);
-        lines.extend(table.by_ref().take(count).map(|row| format!("  {row}")));
     }
     lines.push(String::new());
     Ok(lines)
