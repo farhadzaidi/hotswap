@@ -133,7 +133,7 @@ impl<P: Ports> Engine<P> {
 
     async fn latest_codex_marker(&self, path: &Path) -> Option<Marker> {
         match self.ports.transcripts().tail(path, transcript::TAIL_BYTES).await {
-            Ok(tail) => rollout::latest_marker(&tail?),
+            Ok(tail) => rollout::latest_marker(&tail?.bytes),
             Err(error) => {
                 self.log(&format!("{APP}: couldn't read a transcript: {error}"));
                 None

@@ -72,6 +72,14 @@ impl Timers {
         self.queue.values().any(matches)
     }
 
+    /// The wakes held until they may go out.
+    pub(crate) fn held_wakes(&self) -> impl Iterator<Item = &HeldWake> {
+        self.queue.values().filter_map(|timer| match timer {
+            Timer::Wake(wake) => Some(wake),
+            _ => None,
+        })
+    }
+
     /// Removes the timers that match, in due order.
     pub(crate) fn take(&mut self, matches: impl Fn(&Timer) -> bool) -> Vec<Timer> {
         self.queue

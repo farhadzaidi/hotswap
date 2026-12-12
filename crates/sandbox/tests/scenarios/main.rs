@@ -23,6 +23,7 @@ mod stopping;
 mod switching;
 mod usage;
 mod waits;
+mod wakes;
 
 use hotswap_core::model::Service;
 use hotswap_core::output::messages;

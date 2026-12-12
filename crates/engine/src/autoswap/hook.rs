@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use hotswap_core::model::{AccountKey, App, SessionId};
 use hotswap_core::output::messages;
 use hotswap_core::session;
-use hotswap_core::session::hook::HeadlessStop;
+use hotswap_core::session::hook::{HeadlessStop, HookEvent};
 use hotswap_core::session::transcript::{self, NoteId, Notes};
 use hotswap_core::switching::limit::{self, Failure, LimitInput, Outcome, Reason};
 use hotswap_core::switching::pick::{Candidate, UsageSign};
@@ -21,7 +21,7 @@ use crate::accounts::switch::Target;
 use crate::accounts::usage::Reads;
 use crate::answer::{Answer, DoneReason, Progress};
 use crate::api::Responder;
-use crate::autoswap::wake::{FailedOn, HeldWake};
+use crate::autoswap::wake::{FailedOn, HeldWake, TranscriptMark};
 use crate::engine::{Engine, EngineError};
 use crate::notice::{Notice, Trigger};
 use crate::ports::{Clock, Ports, Processes, Transcripts};
@@ -53,6 +53,16 @@ pub(crate) enum TurnKind {
     UsageLimit,
 }
 
+impl TurnKind {
+    /// The hook of Claude Code's that reports a turn that ended this way.
+    fn hook_event(self) -> HookEvent {
+        match self {
+            TurnKind::Completed => HookEvent::Stop,
+            TurnKind::UsageLimit => HookEvent::StopFailure,
+        }
+    }
+}
+
 impl fmt::Display for TurnKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -65,8 +75,12 @@ impl fmt::Display for TurnKind {
 /// Who a limit decision's wake goes to.
 #[derive(Debug)]
 pub(crate) enum Waiter {
-    /// A client, waiting on its connection for the verdict.
-    Client(Responder),
+    /// A client, waiting on its connection for the verdict, and where its session's transcript ended when
+    /// the turn end arrived.
+    Client {
+        responder: Responder,
+        transcript: Option<TranscriptMark>,
+    },
     /// A headless session whose client was answered at once, because a late verdict couldn't reach it. Its
     /// wakes are left for later turn ends.
     Headless(Handoff),
@@ -76,12 +90,12 @@ impl Waiter {
     /// Whether the waiting client went away, such as when its session ended. A headless handoff never
     /// does, because its client was answered already.
     pub(super) fn is_gone(&self) -> bool {
-        matches!(self, Waiter::Client(responder) if responder.is_closed())
+        matches!(self, Waiter::Client { responder, .. } if responder.is_closed())
     }
 
     /// Tells a waiting client where its verdict stands.
     fn progress(&self, progress: Progress) {
-        if let Waiter::Client(responder) = self {
+        if let Waiter::Client { responder, .. } = self {
             responder.progress(progress);
         }
     }
@@ -135,7 +149,7 @@ impl<P: Ports> Engine<P> {
 
     /// Answers the waiter, if it is a client, that its session has nothing to do, and why.
     pub(super) fn waiter_done(&self, waiter: Waiter, reason: DoneReason) {
-        if let Waiter::Client(responder) = waiter {
+        if let Waiter::Client { responder, .. } = waiter {
             self.done(responder, reason);
         }
     }
@@ -150,17 +164,20 @@ impl<P: Ports> Engine<P> {
             self.done(responder, DoneReason::HandedOff);
             None
         };
-        let notes = self.latest_notes(&turn).await;
+        let (notes, transcript) = self.read_transcript(&turn).await;
         if !self.is_limit(&turn, notes.limit) {
             let sign = self.near_limit(&turn.session_id, notes.near_limit);
             return match responder {
-                Some(responder) => self.ordinary_turn_end(turn.session_id, responder, sign).await,
+                Some(responder) => {
+                    self.ordinary_turn_end(turn.session_id, responder, transcript, sign)
+                        .await;
+                }
                 // A wake left for the session stays for a turn end whose client can take it.
                 None => self.turn_end_check(App::ClaudeCode, sign).await,
             };
         }
         let waiter = match responder {
-            Some(responder) => Waiter::Client(responder),
+            Some(responder) => Waiter::Client { responder, transcript },
             None => Waiter::Headless(self.handoff(&turn).await),
         };
         let after = self.limit_hit(&turn.session_id).await;
@@ -210,7 +227,13 @@ impl<P: Ports> Engine<P> {
 
     /// A turn that ended normally, for a client that waits: the early check runs, and a wake left for the
     /// session goes out.
-    async fn ordinary_turn_end(&mut self, session: SessionId, responder: Responder, sign: UsageSign) {
+    async fn ordinary_turn_end(
+        &mut self,
+        session: SessionId,
+        responder: Responder,
+        transcript: Option<TranscriptMark>,
+        sign: UsageSign,
+    ) {
         let Some(left) = self.state.left_wakes.remove(&session) else {
             // The early check can take a usage read, and its switch wakes nothing, so the client needn't wait.
             self.done(responder, DoneReason::NothingToDo);
@@ -232,6 +255,7 @@ impl<P: Ports> Engine<P> {
             responder,
             headless: left.headless,
             failed_on,
+            transcript,
         });
     }
 
@@ -397,11 +421,12 @@ impl<P: Ports> Engine<P> {
     /// later turn ends.
     pub(super) fn wake(&mut self, session: SessionId, waiter: Waiter, failed_on: FailedOn) {
         match waiter {
-            Waiter::Client(responder) => self.park_wake(HeldWake {
+            Waiter::Client { responder, transcript } => self.park_wake(HeldWake {
                 session,
                 responder,
                 headless: Vec::new(),
                 failed_on: Some(failed_on),
+                transcript,
             }),
             Waiter::Headless(handoff) => self.leave_wakes(handoff),
         }
@@ -466,18 +491,27 @@ impl<P: Ports> Engine<P> {
         Err(reason)
     }
 
-    /// The usage-limit notes in the session's transcript that still apply.
-    async fn latest_notes(&self, turn: &TurnEnd) -> Notes {
-        let Some(path) = turn.transcript_path.as_deref() else {
-            return Notes::default();
+    /// The usage-limit notes in the session's transcript that still apply, and where the transcript ends now,
+    /// as the hook's event arrives.
+    async fn read_transcript(&self, turn: &TurnEnd) -> (Notes, Option<TranscriptMark>) {
+        let Some(path) = turn.transcript_path.as_ref() else {
+            return (Notes::default(), None);
         };
-        match self.ports.transcripts().tail(path, transcript::TAIL_BYTES).await {
-            Ok(tail) => tail.map(|tail| transcript::notes(&tail)).unwrap_or_default(),
+        let tail = match self.ports.transcripts().tail(path, transcript::TAIL_BYTES).await {
+            Ok(tail) => tail,
             Err(error) => {
                 self.log(&format!("{}: couldn't read a transcript: {error}", turn.app));
-                Notes::default()
+                return (Notes::default(), None);
             }
-        }
+        };
+        let mark = TranscriptMark {
+            path: path.clone(),
+            // A transcript that appears later is read from its start.
+            end: tail.as_ref().map_or(0, |tail| tail.end),
+            event: turn.kind.hook_event(),
+        };
+        let notes = tail.map(|tail| transcript::notes(&tail.bytes)).unwrap_or_default();
+        (notes, Some(mark))
     }
 
     /// The session that started a headless one, from the headless process's starting environment.

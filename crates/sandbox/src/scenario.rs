@@ -56,6 +56,7 @@ impl Scenario {
         let (sender, events) = hotswap_engine::channel();
         world.watchers.borrow_mut().clear();
         world.rollout_watchers.borrow_mut().clear();
+        world.transcript_watch.borrow_mut().take();
         engine.start(&sender);
         Self { world, engine, events }
     }

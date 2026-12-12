@@ -1,6 +1,6 @@
 //! The engine: state, the event loop, and saving.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -45,6 +45,8 @@ pub enum Event {
     LoginChanged(App),
     /// Codex wrote to these files in its rollouts folder.
     RolloutsWritten(Vec<PathBuf>),
+    /// Claude Code wrote to these transcripts of sessions whose wakes the engine holds.
+    TranscriptsWritten(Vec<PathBuf>),
 }
 
 /// Why a request failed inside the engine. It has no `Display`: a refusal's message holds local times,
@@ -128,6 +130,10 @@ pub struct Engine<P: Ports> {
     pub(crate) run_id: String,
     /// Set by a shutdown request; the loop ends once that request is answered.
     pub(crate) stopping: bool,
+    /// Where the watches the engine starts while it runs report, once it has started.
+    events: Option<EventSender>,
+    /// The transcripts watched now, of the sessions whose wakes the engine holds.
+    watched_transcripts: Vec<PathBuf>,
 }
 
 impl<P: Ports> Engine<P> {
@@ -166,6 +172,8 @@ impl<P: Ports> Engine<P> {
             holds: Holds::default(),
             run_id,
             stopping: false,
+            events: None,
+            watched_transcripts: Vec::new(),
         };
         // A state.json from an older hotswap differs from what this build would write, so the first save
         // brings it up to date.
@@ -215,6 +223,7 @@ impl<P: Ports> Engine<P> {
         if let Err(error) = self.ports.watcher().watch_rollouts(&rollouts, events.clone()) {
             self.log(&format!("codex: couldn't watch the rollouts: {error}"));
         }
+        self.events = Some(events.clone());
     }
 
     /// Handles events, timers, and the ends of holds until a stop, or until every sender is gone. Its steps
@@ -295,6 +304,7 @@ impl<P: Ports> Engine<P> {
             Event::Request { request, responder } => self.request(request, responder).await,
             Event::LoginChanged(app) => self.login_changed(app),
             Event::RolloutsWritten(files) => self.codex_rollouts_written(&files).await,
+            Event::TranscriptsWritten(files) => self.transcripts_written(&files).await,
         }
         self.end_step();
     }
@@ -316,7 +326,7 @@ impl<P: Ports> Engine<P> {
                     responder,
                 } => self.confirm_sign_in(app, tries_left, responder).await,
                 Timer::SignInExpires { sign_in } => self.sign_in_expired(&sign_in),
-                Timer::Wake(wake) => self.deliver_wake(wake),
+                Timer::Wake(wake) => self.deliver_wake(wake).await,
                 Timer::WaitEnd {
                     session,
                     waiter,
@@ -343,10 +353,35 @@ impl<P: Ports> Engine<P> {
         self.end_holds();
     }
 
-    /// Saves what the step changed, then sends the subscribers its events.
+    /// Watches the transcripts of the wakes the step left held, saves what it changed, then sends the
+    /// subscribers its events.
     fn end_step(&mut self) {
+        self.watch_held_transcripts();
         self.persist();
         self.publish();
+    }
+
+    /// Watches the transcripts of the sessions whose wakes are held, and no others, so a session that notices
+    /// the switch wakes at once (`autoswap::wake`). The watcher hears of the set only when it changed.
+    fn watch_held_transcripts(&mut self) {
+        let Some(events) = &self.events else {
+            return;
+        };
+        let held: BTreeSet<&PathBuf> = self
+            .timers
+            .held_wakes()
+            .filter_map(|wake| wake.transcript.as_ref().map(|mark| &mark.path))
+            .collect();
+        let held: Vec<PathBuf> = held.into_iter().cloned().collect();
+        if held == self.watched_transcripts {
+            return;
+        }
+        if let Err(error) = self.ports.watcher().watch_transcripts(&held, events.clone()) {
+            self.log(&format!(
+                "claude-code: couldn't watch the transcripts of held wakes: {error}"
+            ));
+        }
+        self.watched_transcripts = held;
     }
 
     /// Waits for a burst of writes to settle before reading the login, so it is read once.
@@ -453,6 +488,7 @@ impl Step {
             Step::Event(Event::Request { request, .. }) => request.kind().to_owned(),
             Step::Event(Event::LoginChanged(app)) => format!("reading {app}'s changed login"),
             Step::Event(Event::RolloutsWritten(_)) => String::from("reading Codex's rollouts"),
+            Step::Event(Event::TranscriptsWritten(_)) => String::from("reading the transcripts of held wakes"),
             Step::HoldsClosed => String::from("the holds whose clients went away"),
             Step::Timers => String::from("the timers due"),
         }

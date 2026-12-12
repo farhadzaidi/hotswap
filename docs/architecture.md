@@ -107,7 +107,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | | `reset` | What a spent reset does to the app's active account: nothing, a switch, or a stay with the reset banked (`RESET-15`). |
 | | `retention` | How long each short-lived record is kept. |
 | `session` | `hook` | `HookEvent`: the turn ends the hooks report, each hook command's argument, and whether its hook waits for the verdict. Facts about the session a hook ran in: whether it bypasses the saved login, whether it is headless, and which session started it. |
-| | `transcript` | Finding an unhandled usage-limit note in a transcript tail, by its `usageLimitNote` tag first and its text otherwise (`LIMIT-02`). |
+| | `transcript` | Finding an unhandled usage-limit note in a transcript tail, by its `usageLimitNote` tag first and its text otherwise (`LIMIT-02`); in what a session wrote since its hook, Claude Code noticing a login change (`WAKE-06`) and a turn the session ran (`WAKE-07`). |
 | | `rollout` | Codex's rollouts: the limit marker in a rollout's tail, of any limit type (`CODEX-01`); whether a marker is recent enough to act on, and the thread a rollout's file name names (`CODEX-08`). |
 | `setup` | | `Setup`: the facts that decide an app's setup problem, and the problem itself (`APP-02`). |
 | | `hook_files` | hotswap's entries in the apps' hook files. |
@@ -166,7 +166,8 @@ lane of its own ([Stopping](#stopping)):
 
 - a request from a client, together with the responder its progress, answer, or events go back on;
 - a watched login file that changed;
-- the rollouts Codex wrote to in the last second.
+- the rollouts Codex wrote to in the last second;
+- the transcripts of held wakes that Claude Code wrote to in the last second.
 
 Timers are not events on the channel. The engine keeps its own queue of timers, and the loop waits
 for whichever comes first: the next event or the next timer. That needs no task per timer, and the
@@ -196,8 +197,8 @@ real, and the sandbox implements each one with a fake.
 | `Anthropic` | Profile, usage with the banked resets, spending a reset, and token renewal. | HTTPS |
 | `OpenAi` | Usage with the reset credits (two calls when the account holds any), spending a credit, and token renewal. | HTTPS |
 | `Processes` | A process's starting environment. | per-OS |
-| `Watcher` | Reports changes to the watched files as events. All watches share one OS watcher, since Linux allows each user few inotify instances (128 by default) across all their programs; the thread that owns it routes each event to the watches it concerns and moves them as folders come and go. A login watch covers, on macOS, the login files themselves, on Linux their folders, and on Windows their folders and the folders above them, since a removed folder's watch ends there without an event; a missing folder is watched from its nearest existing parent until it appears. A second kind of watch covers a whole folder tree, Codex's rollouts, and reports the files written in it, gathered for a second. | file watching |
-| `Transcripts` | Reads the last bytes of a session's transcript, and names the folder Codex writes its rollouts in. | file reads |
+| `Watcher` | Reports changes to the watched files as events. All watches share one OS watcher, since Linux allows each user few inotify instances (128 by default) across all their programs; the thread that owns it routes each event to the watches it concerns and moves them as folders come and go. A login watch covers, on macOS, the login files themselves, on Linux their folders, and on Windows their folders and the folders above them, since a removed folder's watch ends there without an event; a missing folder is watched from its nearest existing parent until it appears. A second kind of watch covers a whole folder tree, Codex's rollouts, and reports the files written in it, gathered for a second. A third covers the transcripts of held wakes, a set each call replaces, and reports them the same way, by the paths the engine named. | file watching |
+| `Transcripts` | Reads the last bytes of a session's transcript with the length it has, or the transcript from a point on, and names the folder Codex writes its rollouts in. | file reads |
 | `ClaudeConfig` | Applies a change the engine gives, as a function from the config to the config, to Claude Code's `~/.claude.json` under Claude Code's own lock (`LOGIN-14`). | `apps::claude_code::config` |
 
 A port reports facts, and the engine decides. For example, `LoginSlot::read_active` returns the raw
@@ -874,9 +875,11 @@ and only the client at the other end differs (`API-50`).
 3. On a switch, the engine saves the outgoing login (`LoginSlot`, then `Vault`), approves the session
    moves between saved accounts (`ClaudeConfig`), writes the target login, and records the switch time.
    A timer due at once then renews the outgoing login, so sessions still on it move over (`SWITCH-08`).
-4. For a wake, the engine sends `settling` progress and sets a timer for the end of the settle time.
-   When it fires, the engine checks the state again and sends the `continue` verdict to the waiting
-   client. The hook client prints its message and exits 2; a host sends it to the session.
+4. For a wake, the engine sends `settling` progress and sets a timer for the end of the settle time, and
+   watches the session's transcript, which can send the wake sooner ([What a held wake
+   reads](#what-a-held-wake-reads)). When it goes out, the engine checks the state again and sends the
+   `continue` verdict to the waiting client. The hook client prints its message and exits 2; a host
+   sends it to the session.
 
 **A Claude Code turn ends** (`Stop`):
 1. The engine looks for an unhandled usage-limit note through `core::session::transcript` and the
@@ -999,6 +1002,34 @@ approved in `~/.claude.json` (`LOGIN-13`), and a running session leaves its old 
 | The renewal | A step of its own after the switch: a timer due at once. | Inside the switch: the answer would wait on a token call, and a failed renewal would look like a failed switch. |
 | A renewal the service rejects | Marks the login expired (`OUT-01`), as every renewal does. | Only a log line: the saved login can't be used either way, and the mark tells the person now rather than at the next switch to it. |
 | The settle time | 65 seconds on every OS. | A shorter one off macOS: a second rule for a gain nobody measured, and a running session there also leaves its old token only after a `401`. |
+
+## What a held wake reads
+
+A held wake goes out early when the session's transcript shows that Claude Code noticed the switch
+(`WAKE-06`), and is dropped when the session ran a turn of its own since its hook (`WAKE-07`). How:
+
+- **The mark is taken at the turn end.** The engine reads the transcript's tail for the usage-limit notes
+  anyway; `Transcripts::tail` also gives the transcript's length, which the wake keeps as a
+  `TranscriptMark` with the hook it came from. Everything the wake reads later is
+  `Transcripts::read_from` that mark, so an entry from before the hook never counts.
+- **The rules are core's.** `core::session::transcript` finds the latest login-change entry and says
+  whether a turn ran, by the `Stop` or `StopFailure` rule; `core::switching::wait::on_new_login` says
+  whether the session is on the new login.
+- **The watch follows the held wakes.** At the end of every step the engine collects the transcripts of
+  the wakes its timers hold, and hands the `Watcher` the set when it changed. The adapter keeps it as one
+  watch on the shared OS watcher, replaced as a whole, and reports each file by the path the engine named,
+  since the OS names some folders otherwise. A write the old watch gathered and hadn't reported yet moves
+  to the new watch when that one still covers the file.
+- **One check at delivery.** A transcript write only decides whether the wake goes out now; the delivery
+  itself, early or at the settle time, reads the transcript again and applies every rule. The loop
+  handles one step at a time, so nothing lands between that read and the answer.
+
+| Choice | Chosen | Considered, and why not |
+| --- | --- | --- |
+| Noticing the login change | The daemon's file watcher on the held wakes' transcripts, with the settle time as the backstop. | Reading each held transcript every second: the daemon would wake while nothing happens (`DMN-07`), and a one-second poll is no faster than the watch's one-second gathering. |
+| Where the transcript stood | The length the turn end's tail read saw. | A separate size read: one more call for the same fact, and a write between the two reads would fall on neither side. |
+| The verdict for a dropped wake | `done` with `nothing_to_do`: the session has nothing left to do. | A reason of its own: a new value every host must learn, for an outcome that asks nothing of the host. |
+| A turn after a `Stop` | Counts only after an entry that starts a turn. | Any reply since the hook: the turn that just ended can write its last replies after its `Stop` hook started, and its wake would be lost. |
 
 ## Errors and logging
 

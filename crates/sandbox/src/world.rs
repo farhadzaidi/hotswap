@@ -76,6 +76,8 @@ pub struct World {
     pub(crate) actions: RefCell<Vec<Action>>,
     pub(crate) watchers: RefCell<Vec<(App, EventSender)>>,
     pub(crate) rollout_watchers: RefCell<Vec<EventSender>>,
+    /// The transcripts the engine watches now, and where it hears of their writes.
+    pub(crate) transcript_watch: RefCell<Option<(BTreeSet<PathBuf>, EventSender)>>,
     /// The processes the fake OS reports, by pid, each with the environment it started with.
     pub(crate) processes: RefCell<BTreeMap<u32, BTreeMap<String, String>>>,
     pub(crate) transcripts: RefCell<BTreeMap<PathBuf, Vec<u8>>>,
@@ -174,6 +176,7 @@ impl World {
             actions: RefCell::default(),
             watchers: RefCell::default(),
             rollout_watchers: RefCell::default(),
+            transcript_watch: RefCell::default(),
             processes: RefCell::default(),
             transcripts: RefCell::default(),
             chat_session: Cell::new(None),
@@ -649,12 +652,29 @@ impl World {
         PathBuf::from(format!("/fake/transcripts/{session}.jsonl"))
     }
 
-    /// The session adds one entry, a line of JSON, to its transcript.
+    /// The session adds one entry, a line of JSON, to its transcript, and the transcript watch reports it
+    /// when the engine watches that transcript.
     pub fn append_transcript(&self, session: &str, line: &str) {
+        let path = Self::transcript_path(session);
         let mut transcripts = self.transcripts.borrow_mut();
-        let transcript = transcripts.entry(Self::transcript_path(session)).or_default();
+        let transcript = transcripts.entry(path.clone()).or_default();
         transcript.extend_from_slice(line.as_bytes());
         transcript.push(b'\n');
+        if let Some((watched, events)) = &*self.transcript_watch.borrow()
+            && watched.contains(&path)
+        {
+            // The scenario holds the receiver for as long as the world exists.
+            let _ = events.send(Event::TranscriptsWritten(vec![path]));
+        }
+    }
+
+    /// The transcripts the engine watches now.
+    pub fn watched_transcripts(&self) -> BTreeSet<PathBuf> {
+        self.transcript_watch
+            .borrow()
+            .as_ref()
+            .map(|(watched, _)| watched.clone())
+            .unwrap_or_default()
     }
 
     /// Where a Codex thread's rollout is: in the folder of the day the thread started.

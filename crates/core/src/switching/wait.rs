@@ -125,6 +125,19 @@ pub fn wake_at(last_switch: Option<Timestamp>, settle: SignedDuration, now: Time
     last_switch.map_or(now, |last| now.max(shift(last, settle)))
 }
 
+/// Whether a held wake goes out at `now`: the settle time after the last switch has passed, or the
+/// session's transcript recorded at `noticed` that Claude Code noticed the switch. Claude Code notices a
+/// change of login within seconds, so a session that recorded it at or after the switch is on the new login.
+pub fn on_new_login(
+    last_switch: Option<Timestamp>,
+    settle: SignedDuration,
+    noticed: Option<Timestamp>,
+    now: Timestamp,
+) -> bool {
+    wake_at(last_switch, settle, now) <= now
+        || noticed.is_some_and(|noticed| last_switch.is_none_or(|last| noticed >= last))
+}
+
 /// Whether a session may be woken at `at`, given when it was last woken. The failures of a burst all
 /// ask to wake at the same moment; this lets only the first through.
 pub fn may_wake(last_wake: Option<Timestamp>, at: Timestamp) -> bool {
@@ -313,6 +326,22 @@ mod tests {
         );
         assert_eq!(wake_at(Some(in_minutes(-5)), settle, now()), now());
         assert_eq!(wake_at(None, settle, now()), now());
+    }
+
+    #[test]
+    fn a_wake_goes_out_early_once_the_session_noticed_the_switch() {
+        let settle = SignedDuration::from_secs(65);
+        let switched = now() - SignedDuration::from_secs(12);
+        let noticed = |secs| Some(switched + SignedDuration::from_secs(secs));
+        assert!(!on_new_login(Some(switched), settle, None, now()));
+        assert!(on_new_login(Some(switched), settle, noticed(10), now()));
+        assert!(on_new_login(Some(switched), settle, noticed(0), now()));
+        assert!(
+            !on_new_login(Some(switched), settle, noticed(-1), now()),
+            "a notice from before the switch is about an earlier one"
+        );
+        assert!(on_new_login(Some(in_minutes(-5)), settle, None, now()));
+        assert!(on_new_login(None, settle, None, now()));
     }
 
     #[test]

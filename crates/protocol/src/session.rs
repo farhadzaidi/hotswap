@@ -63,7 +63,8 @@ pub enum TurnOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DoneReason {
-    /// The turn ended normally, or a Codex thread isn't due a continuation.
+    /// The turn ended normally, a Codex thread isn't due a continuation, or the session ran a turn since it
+    /// reported this one, so its wake was dropped.
     NothingToDo,
     AutoSwapOff,
     /// Fewer than two saved logins.
