@@ -7,6 +7,8 @@ signin codex work
 expect log contains codex: saved work
 signin codex personal
 expect log contains codex: saved personal
+# The new login's usage is read once it is saved; personal runs out only after that read.
+expect log contains codex: usage for personal: fresh
 
 usage personal 5h=100 --reset 60
 codex turn-end t1 --limit
