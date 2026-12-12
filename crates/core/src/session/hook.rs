@@ -6,7 +6,6 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{App, SessionId};
-use crate::remote::command::CONFIG_VARIABLE;
 
 /// The variable that holds a Claude Code session's ID in the environment of the processes it starts.
 pub const SESSION_ID_VAR: &str = "CLAUDE_CODE_SESSION_ID";
@@ -38,7 +37,7 @@ pub fn bypasses_saved_login(app: App, is_set: impl Fn(&str) -> bool) -> bool {
 pub fn overrides(app: App, is_set: impl Fn(&str) -> bool) -> Vec<&'static str> {
     let vars: &[&'static str] = match app {
         App::ClaudeCode => &[
-            CONFIG_VARIABLE,
+            "CLAUDE_CONFIG_DIR",
             "CLAUDE_CODE_OAUTH_TOKEN",
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",

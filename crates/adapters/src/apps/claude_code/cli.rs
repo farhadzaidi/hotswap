@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use hotswap_core::remote::command::{ClaudeCommand, PROGRAM};
+use hotswap_core::paths::CLAUDE_PROGRAM;
+use hotswap_core::remote::command::ClaudeCommand;
 use hotswap_engine::ports::{ClaudeCli, PortError};
 
 use crate::blocking;
@@ -34,7 +35,7 @@ impl ClaudeProgram {
 impl ClaudeCli for ClaudeProgram {
     async fn run(&self, command: &ClaudeCommand) -> Result<String, PortError> {
         let command = command.clone();
-        let program = program_to_run(Path::new(PROGRAM), &self.search);
+        let program = program_to_run(Path::new(CLAUDE_PROGRAM), &self.search);
         blocking(move || {
             let mut process = Command::new(program);
             process
@@ -53,12 +54,12 @@ impl ClaudeCli for ClaudeProgram {
             }
             let mut child = process
                 .spawn()
-                .map_err(|error| PortError::new(format!("couldn't run {PROGRAM}: {error}")))?;
+                .map_err(|error| PortError::new(format!("couldn't run {CLAUDE_PROGRAM}: {error}")))?;
             let stdout = child.stdout.take().map(collect);
             let stderr = child.stderr.take().map(collect);
             let status = child
                 .wait()
-                .map_err(|error| PortError::new(format!("couldn't wait for {PROGRAM}: {error}")))?;
+                .map_err(|error| PortError::new(format!("couldn't wait for {CLAUDE_PROGRAM}: {error}")))?;
             let stdout = stdout.map(Collected::finish).unwrap_or_default();
             let stderr = stderr.map(Collected::finish).unwrap_or_default();
             if status.success() {
@@ -74,7 +75,9 @@ impl ClaudeCli for ClaudeProgram {
                 .unwrap_or("")
                 .trim()
                 .to_owned();
-            Err(PortError::new(format!("{PROGRAM} {what} exited with {status}: {last}")))
+            Err(PortError::new(format!(
+                "{CLAUDE_PROGRAM} {what} exited with {status}: {last}"
+            )))
         })
         .await
     }

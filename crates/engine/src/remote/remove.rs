@@ -4,8 +4,9 @@
 
 use std::rc::Rc;
 
+use hotswap_core::paths::CLAUDE_PROGRAM;
 use hotswap_core::refusal::RemoteRefusal;
-use hotswap_core::remote::command::{Config, PROGRAM};
+use hotswap_core::remote::command::Config;
 use hotswap_core::remote::moves::{self as rules, Selection};
 use hotswap_core::time::shift;
 use jiff::SignedDuration;
@@ -144,7 +145,7 @@ async fn exits_within<P: Ports>(ports: &P, pid: u32, wait: SignedDuration) -> bo
     let until = shift(clock.now(), wait);
     loop {
         match ports.processes().info(pid).await {
-            Ok(Some(process)) if process.command == PROGRAM => {}
+            Ok(Some(process)) if process.command == CLAUDE_PROGRAM => {}
             Ok(_) => return true,
             // It can't be told; nothing is deleted on a guess.
             Err(_) => {}

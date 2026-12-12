@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use hotswap_core::login::Identity;
 use hotswap_core::model::{AccountKey, App, Service};
-use hotswap_core::remote::command::{CONFIG_VARIABLE, ClaudeCommand, Config};
+use hotswap_core::remote::command::{ClaudeCommand, Config};
 use hotswap_core::remote::moves::short_id;
 use hotswap_core::remote::setup::LinkState;
 use hotswap_core::service::CallError;
@@ -40,6 +40,8 @@ pub(crate) const CODEX_ROLLOUTS: &str = "/fake/codex/sessions";
 /// Where the fake desktop app is installed.
 const DESKTOP_APP: &str = "/fake/Applications/Claude.app";
 
+/// The variable that points Claude Code at a config folder.
+pub(crate) const CLAUDE_CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 /// Claude Code's process name, and the argument its background sessions' processes run with.
 const CLAUDE_COMMAND: &str = "claude";
 const BACKGROUND_SESSION_ARG: &str = "bg-spare";
@@ -855,7 +857,7 @@ impl World {
         if self.read_remote(|remote| remote.claude_fails) {
             return Err(String::from("claude: command not found"));
         }
-        let config = if command.set.iter().any(|(name, _)| name == CONFIG_VARIABLE) {
+        let config = if command.set.iter().any(|(name, _)| name == CLAUDE_CONFIG_DIR_VAR) {
             Config::Remote
         } else {
             Config::Yours

@@ -12,8 +12,9 @@ mod setup;
 use std::path::PathBuf;
 
 use hotswap_core::model::{App, JobId};
+use hotswap_core::paths::CLAUDE_PROGRAM;
 use hotswap_core::refusal::RemoteRefusal;
-use hotswap_core::remote::command::{ClaudeCommand, Config, PROGRAM};
+use hotswap_core::remote::command::{ClaudeCommand, Config};
 use hotswap_core::remote::moves as rules;
 use hotswap_core::remote::orchestrator::{self as orchestrator_rules, Restart};
 use hotswap_core::remote::setup::{self as setup_rules, RemoteAccount, RemoteSettings};
@@ -188,7 +189,7 @@ pub(crate) async fn running<P: Ports>(ports: &P, config: Config) -> Result<Vec<R
     Ok(files
         .into_iter()
         .zip(processes)
-        .filter(|(_, process)| matches!(process, Ok(Some(process)) if process.command == PROGRAM))
+        .filter(|(_, process)| matches!(process, Ok(Some(process)) if process.command == CLAUDE_PROGRAM))
         .map(|(file, _)| Running { file, config })
         .collect())
 }

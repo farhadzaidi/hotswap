@@ -7,9 +7,10 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::command::{
     BACKGROUND_FLAG, ClaudeCommand, Config, NAME_FLAG, PERMISSION_MODE_FLAG, REMOTE_CONTROL_FLAG, RESUME_FLAG,
-    SIGN_IN_ARGS, SIGN_OUT_ARGS,
+    SIGN_OUT_ARGS,
 };
 use super::setup::PermissionMode;
+use crate::login::CLAUDE_SIGN_IN_ARGS;
 use crate::model::{JobId, SessionId};
 use crate::refusal::RemoteRefusal;
 use crate::time::shift;
@@ -229,7 +230,7 @@ pub fn agents_command(config: Config, remote: &Path) -> ClaudeCommand {
 
 /// `claude auth login --email <email>` on the remote config, which fills the email in on the login page.
 pub fn login_command(remote: &Path, email: Option<&str>) -> ClaudeCommand {
-    let mut args = ClaudeCommand::words(&SIGN_IN_ARGS);
+    let mut args = ClaudeCommand::words(&CLAUDE_SIGN_IN_ARGS);
     if let Some(email) = email {
         args.extend(["--email".to_owned(), email.to_owned()]);
     }

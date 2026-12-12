@@ -17,6 +17,9 @@ pub const EXPIRY_WARNING: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// A sign-in that isn't finished within this long ends by itself.
 pub const SIGN_IN_LIFETIME: SignedDuration = SignedDuration::from_mins(30);
 
+/// `claude`'s arguments that sign Claude Code in.
+pub const CLAUDE_SIGN_IN_ARGS: [&str; 2] = ["auth", "login"];
+
 /// The claims object in an OpenAI token that carries the ChatGPT IDs.
 const OPENAI_AUTH_CLAIM: &str = "https://api.openai.com/auth";
 

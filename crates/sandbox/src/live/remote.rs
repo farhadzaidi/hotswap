@@ -19,7 +19,6 @@ use std::thread;
 use std::time::Duration;
 
 use hotswap_core::paths::{CLAUDE_FOLDER, CLAUDE_JSON_FILE};
-use hotswap_core::remote::command::CONFIG_VARIABLE;
 use hotswap_core::remote::moves::short_id;
 use serde_json::{Value, json};
 
@@ -27,7 +26,7 @@ use super::root::Root;
 use super::stand_in::CLAUDE_STAND_IN;
 use super::{SandboxError, io_error};
 use crate::logins::{CLAUDE_ACCOUNT_KEY, claude_account};
-use crate::world::BACKGROUND_KIND;
+use crate::world::{BACKGROUND_KIND, CLAUDE_CONFIG_DIR_VAR};
 
 /// The stand-in's own commands that play a background session and Claude Code's background process, and
 /// what tells a background session it is connected.
@@ -40,7 +39,7 @@ const JOBS_FOLDER: &str = "jobs";
 
 /// The config folder `CLAUDE_CONFIG_DIR` names, or your own.
 pub(super) fn config(root: &Root) -> PathBuf {
-    std::env::var_os(CONFIG_VARIABLE).map_or_else(|| root.home().join(CLAUDE_FOLDER), PathBuf::from)
+    std::env::var_os(CLAUDE_CONFIG_DIR_VAR).map_or_else(|| root.home().join(CLAUDE_FOLDER), PathBuf::from)
 }
 
 /// The config's `.claude.json`: the remote config keeps it inside the folder, your own beside it.
@@ -144,7 +143,7 @@ pub(super) fn start_background(root: &Root, args: &[&str]) -> Result<ExitCode, S
             name.as_deref().unwrap_or(&job),
             connected,
         ])
-        .env(CONFIG_VARIABLE, &config)
+        .env(CLAUDE_CONFIG_DIR_VAR, &config)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -169,7 +168,7 @@ fn background_process(root: &Root, config: &Path) -> Result<(), SandboxError> {
     }
     let child = Command::new(root.bin().join(CLAUDE_STAND_IN))
         .arg(DAEMON_COMMAND)
-        .env(CONFIG_VARIABLE, config)
+        .env(CLAUDE_CONFIG_DIR_VAR, config)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

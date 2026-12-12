@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use hotswap_core::model::{JobId, SessionId};
-use hotswap_core::remote::command::{ClaudeCommand, Config, PROGRAM, job_from_output};
+use hotswap_core::paths::CLAUDE_PROGRAM;
+use hotswap_core::remote::command::{ClaudeCommand, Config, job_from_output};
 use hotswap_core::remote::moves as move_rules;
 use hotswap_core::remote::orchestrator::{
     self as rules, Activity, BACKGROUND_PROCESS_CHECK_EVERY, CHECK_EVERY, Conversation, OrchestratorRecord, Plan,
@@ -442,7 +443,7 @@ impl<P: Ports> Engine<P> {
             let alive = match self.ports.claude_sessions().background_process(config).await {
                 Ok(Some(pid)) => matches!(
                     self.ports.processes().info(pid).await,
-                    Ok(Some(process)) if process.command == PROGRAM
+                    Ok(Some(process)) if process.command == CLAUDE_PROGRAM
                 ),
                 Ok(None) => false,
                 // A file that can't be read says nothing; the next check looks again.

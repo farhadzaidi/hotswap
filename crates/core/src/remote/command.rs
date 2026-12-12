@@ -23,13 +23,9 @@ const SESSION_VARIABLES: [&str; 11] = [
 ];
 
 /// The variable that points Claude Code at a config folder.
-pub const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
+const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 
-/// The program every command runs.
-pub const PROGRAM: &str = "claude";
-
-/// `claude`'s arguments that sign a config in, and that sign it out.
-pub const SIGN_IN_ARGS: [&str; 2] = ["auth", "login"];
+/// `claude`'s arguments that sign a config out.
 pub const SIGN_OUT_ARGS: [&str; 2] = ["auth", "logout"];
 
 /// Runs the session in the background, as a job of the config's background process.

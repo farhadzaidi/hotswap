@@ -10,9 +10,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use hotswap_core::model::{JobId, SessionId};
+use hotswap_core::paths::CLAUDE_PROGRAM;
 use hotswap_core::refusal::RemoteRefusal;
 use hotswap_core::remote::attach::{HOTSWAP, TerminalKey};
-use hotswap_core::remote::command::{Config, PROGRAM, job_from_output};
+use hotswap_core::remote::command::{Config, job_from_output};
 use hotswap_core::remote::moves::{self as rules, HostSession, MoveOutcome, MoveSkip, Moving, Selection};
 use hotswap_core::remote::setup::{self as setup_rules, FolderProblem};
 use hotswap_core::time::shift;
@@ -346,7 +347,7 @@ impl<P: Ports> Engine<P> {
         let mut pids = Vec::new();
         for name in names {
             let args = ["attach".to_owned(), name];
-            if let Ok(found) = self.ports.processes().find(PROGRAM, &args).await {
+            if let Ok(found) = self.ports.processes().find(CLAUDE_PROGRAM, &args).await {
                 pids.extend(found.into_iter().filter(|pid| !pids.contains(pid)).collect::<Vec<_>>());
             }
         }

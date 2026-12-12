@@ -117,10 +117,10 @@ every command, and `sandbox run <file>` runs a scenario script from `crates/sand
 
 A number or string the program depends on gets a named constant, with a doc comment that says what it is.
 
-- **Shared names live in one place.** File, folder, and environment variable names that more than one
-  crate uses are in `core::paths`. HTTP statuses are in `core::service::status`. Unix file modes are in
-  `adapters::files::mode`. `claude`'s program name, flags, and sign-in arguments are in
-  `core::remote::command`. Grep for an existing constant before you add one.
+- **Shared names live in one place.** File, folder, environment variable, and program names that more
+  than one crate uses are in `core::paths`. HTTP statuses are in `core::service::status`. Unix file modes
+  are in `adapters::files::mode`. `claude`'s sign-in arguments are in `core::login`. Grep for an existing
+  constant before you add one.
 - **Same text, different meaning, separate constants.** hotswap's `settings.json` (`SETTINGS_FILE`) and
   Claude Code's (`CLAUDE_SETTINGS_FILE`) are different files.
 - **The sandbox spells wire formats on its own.** JSON keys of the services' and apps' formats, and the

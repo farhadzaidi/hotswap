@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{paths, remote};
+use crate::paths;
 
 /// A program whose login hotswap manages. The order of the variants is the order hotswap shows them in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -61,7 +61,7 @@ impl App {
     /// only where its command is found.
     pub const fn command(self) -> Option<&'static str> {
         match self {
-            App::ClaudeCode => Some(remote::command::PROGRAM),
+            App::ClaudeCode => Some(paths::CLAUDE_PROGRAM),
             App::ClaudeDesktop => None,
             App::Codex => Some(paths::CODEX_PROGRAM),
         }

@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use hotswap_core::model::{App, JobId};
-use hotswap_core::remote::command::{ClaudeCommand, PROGRAM};
+use hotswap_core::paths::CLAUDE_PROGRAM;
+use hotswap_core::remote::command::ClaudeCommand;
 use hotswap_core::remote::moves::{HostSession, MoveOutcome, Selection};
 use hotswap_core::remote::orchestrator::{Restart, RestartReason};
 use hotswap_core::remote::setup::{RemoteAccount, RemoteSettings, SavedAccount, SetupRequest};
@@ -49,7 +50,7 @@ pub(super) fn setup_request(
 
 pub(super) fn command(command: &ClaudeCommand) -> api::ClaudeCommand {
     api::ClaudeCommand {
-        program: PROGRAM.to_owned(),
+        program: CLAUDE_PROGRAM.to_owned(),
         args: command.args.clone(),
         cwd: command.folder.as_ref().map(|folder| folder.display().to_string()),
         set_env: command.set.iter().cloned().collect(),

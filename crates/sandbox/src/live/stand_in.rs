@@ -15,13 +15,13 @@ use std::process::ExitCode;
 
 use hotswap_core::model::Service;
 use hotswap_core::paths::{CODEX_HOME_VAR, HOTSWAP_HOME_VAR};
-use hotswap_core::remote::command::CONFIG_VARIABLE;
 
 use super::commands::find_account;
 use super::remote;
 use super::root::{HOME_VAR, ROOT_VAR, Root};
 use super::{SandboxError, io_error};
 use crate::logins::AppHomes;
+use crate::world::CLAUDE_CONFIG_DIR_VAR;
 
 /// The exit code for a command a stand-in doesn't play.
 const UNSUPPORTED: u8 = 64;
@@ -64,7 +64,7 @@ fn claude(root: &Root, args: &[&str]) -> Result<ExitCode, SandboxError> {
     match args {
         ["--version"] => println!("2.1.0 (Claude Code)"),
         // Another config folder keeps a login of its own, as the remote config does.
-        ["auth", "login", ..] if std::env::var_os(CONFIG_VARIABLE).is_some() => {
+        ["auth", "login", ..] if std::env::var_os(CLAUDE_CONFIG_DIR_VAR).is_some() => {
             let (name, email) = signing_in_as(root, Service::Anthropic)?;
             remote::signs_in(root, &name, &email)?;
             println!("Signed in as {email}");
