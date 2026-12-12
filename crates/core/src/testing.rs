@@ -159,6 +159,7 @@ pub(crate) mod api {
             in_use: false,
             expires_at: None,
             signed_out: None,
+            renewal_failed: None,
             usage,
         }
     }

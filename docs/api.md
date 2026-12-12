@@ -273,6 +273,7 @@ The result:
               "in_use": true,
               "expires_at": "2026-12-01T09:00:00Z",
               "signed_out": null,
+              "renewal_failed": null,
               "usage": {
                 "type": "known",
                 "status": "ready",
@@ -310,6 +311,7 @@ The result:
               "in_use": false,
               "expires_at": null,
               "signed_out": null,
+              "renewal_failed": null,
               "usage": {
                 "type": "known",
                 "status": "out",
@@ -335,6 +337,7 @@ The result:
               "in_use": false,
               "expires_at": null,
               "signed_out": {"at": "2026-11-11T22:10:00Z", "reason": "expired", "message": "login expired"},
+              "renewal_failed": null,
               "usage": {"type": "unknown", "rate_limited_until": null}
             }
           ]
@@ -451,7 +454,7 @@ Switches the app to the account.
     "from": {"key": "user-7d1c/org-41f0", "name": "work"},
     "account": {
       "key": "user-02aa/org-41f0", "name": "personal", "email": "me@home.example", "in_use": true,
-      "expires_at": null, "signed_out": null,
+      "expires_at": null, "signed_out": null, "renewal_failed": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "warnings": []
@@ -523,7 +526,7 @@ that can be used now, and the request is never sent twice.
     "app": "claude-code",
     "account": {
       "key": "user-7d1c/org-41f0", "name": "work", "email": "me@work.example", "in_use": true,
-      "expires_at": null, "signed_out": null,
+      "expires_at": null, "signed_out": null, "renewal_failed": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "reset": {"id": "grant_8f2a", "kind": "full"},
@@ -911,7 +914,7 @@ nothing), `app_did_not_quit`.
     "app": "codex",
     "account": {
       "key": "user-a91f/acct-77b0", "name": "side", "email": "side@home.example", "in_use": true,
-      "expires_at": null, "signed_out": null,
+      "expires_at": null, "signed_out": null, "renewal_failed": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "new_account": true,
@@ -942,7 +945,7 @@ nothing), `app_did_not_quit`.
     "app": "claude-code",
     "account": {
       "key": "user-5e2b/org-41f0", "name": "syed3", "email": "syed3@home.example", "in_use": false,
-      "expires_at": "2026-12-16T15:20:11Z", "signed_out": null,
+      "expires_at": "2026-12-16T15:20:11Z", "signed_out": null, "renewal_failed": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "new_account": true,

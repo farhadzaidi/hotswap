@@ -17,7 +17,8 @@ hotswap codex next            # switch Codex to whichever account has the most r
 ## What it does
 
 - **Keeps your logins.** Claude Code, the Claude desktop app, and Codex each get their own set of saved
-  logins. Switching swaps the login the app uses; you never sign in again.
+  logins. Switching swaps the login the app uses; you never sign in again. Saved Claude Code logins you
+  aren't using are renewed before they expire.
 - **Switches on its own.** When an account hits its limit, hotswap moves to the account with the most
   room, wakes the Claude Code sessions that stopped, and continues the Codex threads. It also switches a
   little early, once an account passes 90% of a window while another is still below that, so most turns

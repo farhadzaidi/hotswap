@@ -39,6 +39,9 @@ pub mod part {
 /// The key in Claude Code's `oauth` part that holds when its access token expires.
 const EXPIRES_AT: &str = "expiresAt";
 
+/// The key in Claude Code's `oauth` part that holds when its refresh token expires.
+const REFRESH_EXPIRES_AT: &str = "refreshTokenExpiresAt";
+
 /// The key in Claude Code's `account` part that names the account's organization.
 const ORGANIZATION_NAME: &str = "organizationName";
 
@@ -205,10 +208,16 @@ impl ClaudeCodeLogin {
         let mut oauth: Map<String, Value> = read_part(&self.parts, part::OAUTH)?;
         oauth.insert("accessToken".into(), tokens.access_token.expose().as_str().into());
         oauth.insert("refreshToken".into(), tokens.refresh_token.expose().as_str().into());
-        match tokens.expires_in.and_then(|lasts| now.checked_add(lasts).ok()) {
-            Some(at) => oauth.insert(EXPIRES_AT.into(), at.as_millisecond().into()),
-            None => oauth.remove(EXPIRES_AT),
-        };
+        // An expiry the endpoint doesn't give again no longer holds for the new tokens, so it goes.
+        for (key, lasts) in [
+            (EXPIRES_AT, tokens.expires_in),
+            (REFRESH_EXPIRES_AT, tokens.refresh_expires_in),
+        ] {
+            match lasts.and_then(|lasts| now.checked_add(lasts).ok()) {
+                Some(at) => oauth.insert(key.into(), at.as_millisecond().into()),
+                None => oauth.remove(key),
+            };
+        }
         let mut parts = self.parts.clone();
         parts.insert(part::OAUTH, to_bytes(&oauth));
         Self::parse(parts)
@@ -473,15 +482,36 @@ mod tests {
             access_token: Secret::new("a2".into()),
             refresh_token: Secret::new("r2".into()),
             expires_in: Some(SignedDuration::from_hours(8)),
+            refresh_expires_in: Some(SignedDuration::from_hours(7 * 24)),
             id_token: None,
         };
         let renewed = login.renewed(&tokens, now()).unwrap();
         assert_eq!(renewed.access_token.expose(), "a2");
         assert_eq!(renewed.refresh_token.as_ref().unwrap().expose(), "r2");
         assert_eq!(renewed.expires_at, Some(now() + SignedDuration::from_hours(8)));
+        assert_eq!(
+            renewed.refresh_expires_at,
+            Some(now() + SignedDuration::from_hours(7 * 24))
+        );
         let oauth: Value = serde_json::from_slice(renewed.parts.get(part::OAUTH).unwrap()).unwrap();
         assert_eq!(oauth["scopes"], json!(["a"]));
         assert!(renewed.named_account.is_some());
+    }
+
+    #[test]
+    fn a_renewal_that_names_no_refresh_expiry_drops_the_old_one() {
+        let Login::ClaudeCode(login) = claude_code("a1", "r1") else {
+            panic!()
+        };
+        assert!(login.refresh_expires_at.is_some());
+        let tokens = RenewedTokens {
+            access_token: Secret::new("a2".into()),
+            refresh_token: Secret::new("r2".into()),
+            expires_in: None,
+            refresh_expires_in: None,
+            id_token: None,
+        };
+        assert_eq!(login.renewed(&tokens, now()).unwrap().refresh_expires_at, None);
     }
 
     #[test]
@@ -538,6 +568,7 @@ mod tests {
             access_token: Secret::new("a2".into()),
             refresh_token: Secret::new("r2".into()),
             expires_in: None,
+            refresh_expires_in: None,
             id_token: Some(Secret::new("id2".into())),
         };
         let renewed = login.renewed(&tokens, now()).unwrap();

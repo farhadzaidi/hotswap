@@ -11,8 +11,40 @@ use crate::time::shift;
 /// Claude Code renews a token this close to expiring, so hotswap treats it as expired already.
 const CLAUDE_CODE_EXPIRY_MARGIN: SignedDuration = SignedDuration::from_secs(60);
 
-/// A login that expires within this long gets a warning in `list` and `doctor`.
-pub const EXPIRY_WARNING: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// A login that expires within this long gets a warning in `list` and `doctor`. hotswap renews saved
+/// `claude-code` logins sooner ([`RENEW_BEFORE`]), so the warning means those renewals failed.
+pub const EXPIRY_WARNING: SignedDuration = SignedDuration::from_hours(3 * 24);
+
+/// hotswap renews a saved `claude-code` login whose refresh token expires within this long. The days
+/// between it and [`EXPIRY_WARNING`] give a failing renewal several more tries before anyone is warned.
+pub const RENEW_BEFORE: SignedDuration = SignedDuration::from_hours(5 * 24);
+
+/// A renewal before expiry is tried again this long after the last try: one that failed, found the app
+/// using the login, or renewed it to a refresh token that expires within [`RENEW_BEFORE`] already.
+pub const RENEW_RETRY: SignedDuration = SignedDuration::from_hours(24);
+
+/// What decides when a saved `claude-code` login is renewed before it expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenewalFacts {
+    /// When its refresh token expires, when known.
+    pub expires_at: Option<Timestamp>,
+    pub signed_out: bool,
+    /// It is the account the app was last seen using. The app renews that login itself.
+    pub last_active: bool,
+    /// The last time hotswap tried to renew it before expiry.
+    pub last_try: Option<Timestamp>,
+}
+
+/// When a saved login's renewal before expiry is due: [`RENEW_BEFORE`] before its refresh token expires,
+/// and no sooner than [`RENEW_RETRY`] after the last try. `None` for a login hotswap doesn't renew: one
+/// the app uses, one that is signed out, and one whose expiry is unknown.
+pub fn renewal_due(facts: &RenewalFacts) -> Option<Timestamp> {
+    if facts.signed_out || facts.last_active {
+        return None;
+    }
+    let due = shift(facts.expires_at?, -RENEW_BEFORE);
+    Some(facts.last_try.map_or(due, |tried| due.max(shift(tried, RENEW_RETRY))))
+}
 
 /// A sign-in that isn't finished within this long ends by itself.
 pub const SIGN_IN_LIFETIME: SignedDuration = SignedDuration::from_mins(30);
@@ -128,6 +160,59 @@ mod tests {
 
     use super::*;
     use crate::testing::{in_minutes, now};
+
+    fn days(days: i64) -> SignedDuration {
+        SignedDuration::from_hours(days * 24)
+    }
+
+    fn expiring_in(days_left: i64) -> RenewalFacts {
+        RenewalFacts {
+            expires_at: Some(now() + days(days_left)),
+            signed_out: false,
+            last_active: false,
+            last_try: None,
+        }
+    }
+
+    #[test]
+    fn a_saved_login_is_due_for_renewal_five_days_before_it_expires() {
+        assert_eq!(renewal_due(&expiring_in(7)), Some(now() + days(2)));
+        assert_eq!(renewal_due(&expiring_in(5)), Some(now()));
+        assert_eq!(renewal_due(&expiring_in(1)), Some(now() - days(4)));
+    }
+
+    #[test]
+    fn a_renewal_is_tried_again_a_day_after_the_last_try() {
+        let tried = RenewalFacts {
+            last_try: Some(now() - SignedDuration::from_hours(2)),
+            ..expiring_in(4)
+        };
+        assert_eq!(renewal_due(&tried), Some(now() + SignedDuration::from_hours(22)));
+        let long_ago = RenewalFacts {
+            last_try: Some(now() - days(3)),
+            ..expiring_in(4)
+        };
+        assert_eq!(renewal_due(&long_ago), Some(now() - days(1)));
+    }
+
+    #[test]
+    fn the_active_a_signed_out_or_an_undated_login_is_never_renewed_before_expiry() {
+        let active = RenewalFacts {
+            last_active: true,
+            ..expiring_in(1)
+        };
+        let signed_out = RenewalFacts {
+            signed_out: true,
+            ..expiring_in(1)
+        };
+        let undated = RenewalFacts {
+            expires_at: None,
+            ..expiring_in(1)
+        };
+        assert_eq!(renewal_due(&active), None);
+        assert_eq!(renewal_due(&signed_out), None);
+        assert_eq!(renewal_due(&undated), None);
+    }
 
     #[test]
     fn chat_is_noted_signed_out_only_for_a_closed_app_with_a_login_and_no_session() {

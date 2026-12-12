@@ -301,7 +301,7 @@ fn from_json<T: serde::de::DeserializeOwned>(file: &'static str, bytes: &[u8]) -
 
 #[cfg(test)]
 mod tests {
-    use hotswap_core::model::{SignedOut, SignedOutReason};
+    use hotswap_core::model::{RenewalFailed, SignedOut, SignedOutReason};
     use hotswap_core::usage::resets::{Grant, Resets};
     use hotswap_core::usage::{Usage, UsageRead, UsageReport, Window};
     use jiff::SignedDuration;
@@ -333,6 +333,10 @@ mod tests {
                 signed_out: Some(SignedOut {
                     at: now(),
                     reason: SignedOutReason::Expired,
+                }),
+                renewal_failed: Some(RenewalFailed {
+                    at: now(),
+                    reason: String::from("server error 503"),
                 }),
             },
             usage: UsageCache::default(),

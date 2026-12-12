@@ -43,6 +43,9 @@ pub(crate) enum Timer {
     ApproveSessionMoves,
     /// Renew the saved `claude-code` login a switch left, so sessions still on it move over.
     RenewOutgoing { key: AccountKey },
+    /// Renew the saved `claude-code` logins whose refresh tokens expire soon. One stands at the earliest
+    /// time one comes due, set again after every step.
+    RenewLogins,
 }
 
 /// Timers in the order they are due. Timers due at the same time run in the order they were set.

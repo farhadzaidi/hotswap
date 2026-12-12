@@ -136,6 +136,15 @@ impl<P: Ports> Engine<P> {
         self.debug(|| format!("{app}: usage for {name}: {}", describe(&read)));
         read
     }
+
+    /// Records what renewing a saved login changed: its new expiry, and that renewing it works again. The
+    /// renewal saved the login itself.
+    pub(super) fn record_renewal(&mut self, app: App, key: &AccountKey, renewed: &Login) {
+        if let Some(saved) = self.state.login_mut(app, key) {
+            saved.meta.expires_at = renewed.refresh_expires_at();
+            saved.meta.renewal_failed = None;
+        }
+    }
 }
 
 fn describe(read: &Read) -> String {

@@ -85,6 +85,8 @@ pub struct World {
     pub(crate) chat_session: Cell<Option<bool>>,
     /// Codex's daemon fails to continue threads.
     pub(crate) continue_fails: Cell<bool>,
+    /// Claude Code logins carry no refresh token expiry, as when the app doesn't report one.
+    pub(crate) refresh_expiry_unknown: Cell<bool>,
     /// The apps whose login can't be written.
     pub(crate) unwritable_logins: RefCell<BTreeSet<App>>,
     /// The apps whose login reads never return.
@@ -181,6 +183,7 @@ impl World {
             transcripts: RefCell::default(),
             chat_session: Cell::new(None),
             continue_fails: Cell::new(false),
+            refresh_expiry_unknown: Cell::new(false),
             unwritable_logins: RefCell::default(),
             stalled_logins: RefCell::default(),
             setups: RefCell::default(),
@@ -338,6 +341,12 @@ impl World {
         fake.refresh.retain(|_, owner| owner != handle);
     }
 
+    /// Claude Code logins issued from now on carry no refresh token expiry, so hotswap has none to renew them
+    /// by.
+    pub fn hide_refresh_expiry(&self) {
+        self.refresh_expiry_unknown.set(true);
+    }
+
     /// Every call to the service fails as if the network were down.
     pub fn set_unreachable(&self, service: Service, unreachable: bool) {
         self.service(service).unreachable = unreachable;
@@ -371,7 +380,8 @@ impl World {
                         "accessToken": access,
                         "refreshToken": refresh,
                         "expiresAt": expires_at.as_millisecond(),
-                        "refreshTokenExpiresAt": (self.now() + REFRESH_LIFETIME).as_millisecond(),
+                        "refreshTokenExpiresAt": (!self.refresh_expiry_unknown.get())
+                            .then(|| (self.now() + REFRESH_LIFETIME).as_millisecond()),
                         "scopes": ["user:inference", "user:profile"],
                     })),
                 );

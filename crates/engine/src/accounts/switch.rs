@@ -131,7 +131,11 @@ impl<P: Ports> Engine<P> {
             .await?
             .ok_or_else(|| EngineError::missing("find the saved login"))?;
         match renew_if_expired(&*self.ports, key, &login).await {
-            Ok(renewed) => Ok(renewed.unwrap_or(login)),
+            Ok(Some(renewed)) => {
+                self.record_renewal(app, key, &renewed);
+                Ok(renewed)
+            }
+            Ok(None) => Ok(login),
             Err(RenewFailure::Expired) => {
                 self.mark_signed_out(app, key, SignedOutReason::Expired);
                 Err(self.signed_out_refusal(app, key))
@@ -162,9 +166,14 @@ impl<P: Ports> Engine<P> {
             return;
         }
         match renew(&*self.ports, &key, &saved).await {
-            Ok(_) => self.log(&format!(
-                "{app}: renewed {name}'s login, so sessions still on it move to the active account"
-            )),
+            Ok(Some(renewed)) => {
+                self.record_renewal(app, &key, &renewed);
+                self.log(&format!(
+                    "{app}: renewed {name}'s login, so sessions still on it move to the active account"
+                ));
+            }
+            // Only the desktop app's logins aren't renewed.
+            Ok(None) => {}
             Err(RenewFailure::Expired) => self.mark_signed_out(app, &key, SignedOutReason::Expired),
             Err(RenewFailure::Failed(reason)) => self.log(&format!(
                 "{app}: {name}'s login wasn't renewed after the switch ({reason}), so sessions still on it stay \
@@ -175,7 +184,7 @@ impl<P: Ports> Engine<P> {
 
     /// Whether the app uses the account's login: it is the account last seen active, or the app's login has
     /// the saved login's refresh token. A login that can't be read counts as in use.
-    async fn in_use(&self, app: App, key: &AccountKey, saved: &Login) -> bool {
+    pub(super) async fn in_use(&self, app: App, key: &AccountKey, saved: &Login) -> bool {
         if self.state.app(app).last_active.as_ref() == Some(key) {
             return true;
         }

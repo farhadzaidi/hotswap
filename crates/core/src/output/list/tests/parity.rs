@@ -14,6 +14,8 @@ enum Instead {
     ResetList,
     /// Only `list --json` and hosts have it.
     Json,
+    /// `doctor` shows it, and so do `list --json` and hosts.
+    Doctor,
 }
 
 /// Snapshot fields `list` leaves out, by their path in the snapshot, with where they show instead and why.
@@ -49,6 +51,16 @@ const HIDDEN: &[(&str, Instead, &str)] = &[
         "apps[].accounts[].signed_out.at",
         Instead::Json,
         "the list says whether a login works, not since when",
+    ),
+    (
+        "apps[].accounts[].renewal_failed.at",
+        Instead::Doctor,
+        "a failed renewal is tried again, and the list warns once the login nears its expiry",
+    ),
+    (
+        "apps[].accounts[].renewal_failed.reason",
+        Instead::Doctor,
+        "a failed renewal is tried again, and the list warns once the login nears its expiry",
     ),
     (
         "apps[].accounts[].usage.read_at",
@@ -182,6 +194,10 @@ fn full_snapshot() -> Value {
     let mut work = AccountEntry {
         email: Some("work@example.com".into()),
         expires_at: Some(time(in_minutes(3 * DAY))),
+        renewal_failed: Some(api::RenewalFailed {
+            at: time(in_minutes(-60)),
+            reason: "the service answered 503".into(),
+        }),
         ..in_use(account(
             "work",
             with_resets(with_fable(usage(38.0, 7.0), 19.0, 3 * DAY, Some(50.0)), resets),
@@ -368,9 +384,9 @@ fn every_snapshot_field_is_drawn_or_named_as_left_out_with_a_reason() {
                 in_resets.contains(path),
                 "HIDDEN says reset list draws {path}, and it doesn't"
             ),
-            Some((_, Instead::Json, _)) => assert!(
+            Some((_, Instead::Json | Instead::Doctor, _)) => assert!(
                 !in_resets.contains(path),
-                "reset list draws {path}, which HIDDEN says only list --json has"
+                "reset list draws {path}, which HIDDEN says it leaves out"
             ),
         }
     }

@@ -1031,6 +1031,31 @@ A held wake goes out early when the session's transcript shows that Claude Code 
 | The verdict for a dropped wake | `done` with `nothing_to_do`: the session has nothing left to do. | A reason of its own: a new value every host must learn, for an outcome that asks nothing of the host. |
 | A turn after a `Stop` | Counts only after an entry that starts a turn. | Any reply since the hook: the turn that just ended can write its last replies after its `Stop` hook started, and its wake would be lost. |
 
+## Renewing saved logins before they expire
+
+A saved `claude-code` login that no session uses is never renewed by Claude Code, so its refresh token runs
+out (`LOGIN-15`). How hotswap keeps it alive:
+
+- **The rule is core's.** `core::login::renewal_due` takes a login's facts (its expiry, whether it is signed
+  out or the app's last active account, and the last try) and says when its renewal is due.
+- **One timer, set after every step.** `accounts::renewal` keeps `Timer::RenewLogins` at the earliest due
+  time, the way the entries timer follows the state, so a sign-in, a switch, or a renewal moves it without
+  each of them knowing about it. When it fires, every login due by then is renewed in turn.
+- **The renewal everyone uses.** It is `accounts::usage::renew`, which saves the renewed login before
+  anything else, as a switch's renewal of the outgoing login and a usage read's do. Every renewal that goes
+  through the engine records the login's new expiry and clears a failed renewal (`record_renewal`).
+- **What a try leaves.** A failed try is kept on the login (`LoginMeta::renewal_failed`), which `state.json`
+  saves and the accounts snapshot carries for `doctor`. Every try, including one that found the app using
+  the login, is also kept in memory, so the next one is a day later and the timer never fires in a loop.
+
+| Choice | Chosen | Considered, and why not |
+| --- | --- | --- |
+| When to look | One timer at the earliest due time. | A pass at turn ends or limit scans: it would hang on whatever happens to run, and a machine with no sessions would never renew. |
+| The login the app uses | Never renewed: the last active account is left out of the timer, and a saved login with the app's refresh token is put off a day. | Renewing it from the saved copy: that ends the tokens the app holds, and its sessions fall back to `/login`. |
+| A renewed login that can't be saved | Reported as a failed try; the next try a day later finds the old refresh token refused and marks the login expired. | Keeping the new tokens in a second store until a save works: a second copy of a secret, for a failure of the vault that leaves everything else broken too. |
+| The refresh token's expiry | Taken from the token endpoint's `refresh_token_expires_in` at every renewal, and dropped when it isn't given. | Keeping the old expiry: it no longer holds, and a login renewed from it would look due again at once. |
+| The warning in `list` and `doctor` | Within 3 days of expiry, past the 5 days at which renewal starts. | 7 days: every saved login would show the warning before its renewal had a chance. |
+
 ## Errors and logging
 
 - **Typed errors:** each crate has its own error enums, made with `thiserror`. A refusal is a typed

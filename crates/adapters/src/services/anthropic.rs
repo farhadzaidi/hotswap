@@ -686,13 +686,17 @@ mod tests {
     #[tokio::test]
     async fn renewal_sends_the_refresh_token_client_and_scopes() {
         let (base, seen) = serve(Canned::json(
-            r#"{"access_token":"a2","refresh_token":"r2","expires_in":28800,"token_type":"Bearer"}"#,
+            r#"{"access_token":"a2","refresh_token":"r2","expires_in":28800,"refresh_token_expires_in":604800,"token_type":"Bearer"}"#,
         ));
         let scopes = ["user:inference".to_owned(), "user:profile".to_owned()];
         let renewed = api(&base).renew(&Secret::new("r1".into()), &scopes).await.unwrap();
         assert_eq!(renewed.access_token.expose(), "a2");
         assert_eq!(renewed.refresh_token.expose(), "r2");
         assert_eq!(renewed.expires_in, Some(jiff::SignedDuration::from_hours(8)));
+        assert_eq!(
+            renewed.refresh_expires_in,
+            Some(jiff::SignedDuration::from_hours(7 * 24))
+        );
         let seen = seen.recv().unwrap();
         assert_eq!((seen.method.as_str(), seen.path.as_str()), ("POST", "/v1/oauth/token"));
         assert_eq!(seen.header("content-type"), Some("application/json"));
@@ -713,6 +717,7 @@ mod tests {
         let (base, _seen) = serve(Canned::json(r#"{"access_token":"a2"}"#));
         let renewed = api(&base).renew(&Secret::new("r1".into()), &[]).await.unwrap();
         assert_eq!(renewed.refresh_token.expose(), "r1");
+        assert_eq!(renewed.refresh_expires_in, None);
     }
 
     #[tokio::test]

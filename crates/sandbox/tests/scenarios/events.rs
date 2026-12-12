@@ -15,7 +15,7 @@ use hotswap_protocol::sign_in::SignInStep;
 use hotswap_sandbox::{Scenario, Verdict, codex_stop, entry, environment, key, stop, stop_failure};
 use jiff::{SignedDuration, Timestamp};
 
-use crate::{mins, out_until, secs};
+use crate::{idle, mins, out_until, secs};
 
 const CODE: App = App::ClaudeCode;
 const CODEX: App = App::Codex;
@@ -86,8 +86,9 @@ async fn a_switch_is_announced_with_its_trigger_then_the_entry_that_changed() {
     s.use_account(CODE, "work").await.unwrap();
 
     let events = sub.events();
-    assert_eq!(kinds(&events), ["switched", "app_changed"]);
-    assert_eq!(events.iter().map(|event| event.seq).collect::<Vec<_>>(), [1, 2]);
+    // The second entry is the outgoing login's new expiry, once the switch renewed it.
+    assert_eq!(kinds(&events), ["switched", "app_changed", "app_changed"]);
+    assert_eq!(events.iter().map(|event| event.seq).collect::<Vec<_>>(), [1, 2, 3]);
     assert!(events.iter().all(|event| Timestamp::from(event.at) == s.world.now()));
     assert_eq!(
         events[0].event,
@@ -120,7 +121,7 @@ async fn an_entry_that_changes_by_time_alone_goes_out_from_a_timer_at_that_momen
 
     let events = sub.events();
     assert_eq!(kinds(&events), ["app_changed"]);
-    assert_eq!(events[0].seq, 3);
+    assert_eq!(events[0].seq, 4);
     assert_eq!(Timestamp::from(events[0].at), switched_at + SETTLE);
     assert_eq!(changed_entry(&events).settling_until, None);
     // Only the reading taken as personal's login was noticed, two seconds in, changes later: ten minutes
@@ -138,14 +139,14 @@ async fn without_a_subscriber_no_timer_waits_for_entries_to_change() {
     let mut s = Scenario::two(CODE).await;
     s.use_account(CODE, "work").await.unwrap();
     s.list(None).await;
-    assert_eq!(s.engine().next_timer(), None);
+    assert!(idle(&s));
 
     let sub = s.subscribe(None, None).await;
-    assert!(s.engine().next_timer().is_some());
+    assert!(!idle(&s));
 
     drop(sub);
     s.request(Request::SettingsGet).await.unwrap();
-    assert_eq!(s.engine().next_timer(), None);
+    assert!(idle(&s));
 }
 
 #[tokio::test]
@@ -210,12 +211,14 @@ async fn a_limit_is_announced_with_the_decision_then_the_switch_and_once_settled
 
     assert!(matches!(verdict, Verdict::Wake(_)), "{verdict:?}");
     let events = sub.events();
-    // The readings stop counting as recent 20 seconds in, and the wake goes out once the settle time ends.
+    // The outgoing login's renewal moves its expiry, the readings stop counting as recent 20 seconds in, and
+    // the wake goes out once the settle time ends.
     assert_eq!(
         kinds(&events),
         [
             "limit_hit",
             "switched",
+            "app_changed",
             "app_changed",
             "app_changed",
             "session_resumed",
@@ -242,7 +245,7 @@ async fn a_limit_is_announced_with_the_decision_then_the_switch_and_once_settled
         Event::Switched { trigger: SwitchTrigger::UsageLimit, to, .. } if *to == id(ANTHROPIC, "work")
     ));
     assert_eq!(
-        events[4].event,
+        events[5].event,
         Event::SessionResumed {
             app: CODE.into(),
             session_id: String::from("s1"),
@@ -251,7 +254,7 @@ async fn a_limit_is_announced_with_the_decision_then_the_switch_and_once_settled
     );
     assert_eq!(
         events.iter().map(|event| event.seq).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6]
+        [1, 2, 3, 4, 5, 6, 7]
     );
 }
 
@@ -317,7 +320,8 @@ async fn an_early_switch_is_announced_as_one() {
     assert_eq!(s.hook(stop("s1")).await, Verdict::Done);
 
     let events = sub.events();
-    assert_eq!(kinds(&events), ["switched", "app_changed"]);
+    // The second entry is the outgoing login's new expiry, once the switch renewed it.
+    assert_eq!(kinds(&events), ["switched", "app_changed", "app_changed"]);
     assert!(matches!(
         events[0].event,
         Event::Switched {
@@ -493,7 +497,7 @@ async fn a_subscription_to_some_apps_hears_only_about_them() {
     s.use_account(CODE, "work").await.unwrap();
 
     assert_eq!(codex.events(), []);
-    assert_eq!(kinds(&code.events()), ["switched", "app_changed"]);
+    assert_eq!(kinds(&code.events()), ["switched", "app_changed", "app_changed"]);
 }
 
 #[tokio::test]
@@ -550,7 +554,7 @@ async fn a_subscriber_whose_connection_closed_is_dropped_at_the_next_step() {
 
     s.use_account(CODE, "work").await.unwrap();
 
-    assert_eq!(s.engine().next_timer(), None, "no subscriber keeps a timer");
+    assert!(idle(&s), "no subscriber keeps a timer");
 }
 
 #[tokio::test]
@@ -562,8 +566,11 @@ async fn a_daemon_that_stops_says_so_to_each_subscriber_and_ends_its_subscriptio
     s.request(Request::DaemonShutdown).await.unwrap();
 
     let events = sub.events();
-    assert_eq!(kinds(&events), ["switched", "app_changed", "daemon_stopping"]);
-    assert_eq!(events[2].seq, 3);
+    assert_eq!(
+        kinds(&events),
+        ["switched", "app_changed", "app_changed", "daemon_stopping"]
+    );
+    assert_eq!(events[3].seq, 4);
     assert!(sub.ended());
-    assert_eq!(s.engine().next_timer(), None);
+    assert!(idle(&s));
 }

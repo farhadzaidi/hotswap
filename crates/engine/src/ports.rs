@@ -336,6 +336,8 @@ pub struct RenewedTokens {
     pub refresh_token: Secret<String>,
     /// How long the new access token lasts, when the endpoint says.
     pub expires_in: Option<SignedDuration>,
+    /// How long the new refresh token lasts, when the endpoint says.
+    pub refresh_expires_in: Option<SignedDuration>,
     /// OpenAI also returns a new `id_token`.
     pub id_token: Option<Secret<String>>,
 }

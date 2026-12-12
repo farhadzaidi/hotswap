@@ -284,6 +284,9 @@ async fn the_daemon_loop_answers_requests_and_replies_that_wait_on_a_timer() {
         world.add_account(Service::Anthropic, handle);
     }
     world.set_used(Service::Anthropic, "personal", 100.0, 10.0);
+    // The fake clock jumps to the next timer whenever the loop sleeps, and a renewal weeks away would carry
+    // the test there between its requests.
+    world.hide_refresh_expiry();
     let engine = Engine::load(FakePorts::new(&world)).unwrap();
     let (events, receiver) = hotswap_engine::channel();
     // No stop comes; dropping every sender ends the loop.

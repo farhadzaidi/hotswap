@@ -134,6 +134,9 @@ pub struct Engine<P: Ports> {
     events: Option<EventSender>,
     /// The transcripts watched now, of the sessions whose wakes the engine holds.
     watched_transcripts: Vec<PathBuf>,
+    /// When the engine last tried to renew each saved login before it expires. Not saved: after a restart a
+    /// login only comes due again sooner.
+    pub(crate) renewals_tried: BTreeMap<AccountKey, Timestamp>,
 }
 
 impl<P: Ports> Engine<P> {
@@ -174,6 +177,7 @@ impl<P: Ports> Engine<P> {
             stopping: false,
             events: None,
             watched_transcripts: Vec::new(),
+            renewals_tried: BTreeMap::new(),
         };
         // A state.json from an older hotswap differs from what this build would write, so the first save
         // brings it up to date.
@@ -336,6 +340,7 @@ impl<P: Ports> Engine<P> {
                 Timer::ContinueThread { thread } => self.continue_thread(thread).await,
                 Timer::ApproveSessionMoves => self.approve_session_moves().await,
                 Timer::RenewOutgoing { key } => self.renew_outgoing(key).await,
+                Timer::RenewLogins => self.renew_due_logins().await,
                 // Publishing at the end of the step sends what changed.
                 Timer::EntriesChange => {}
             }
@@ -353,10 +358,11 @@ impl<P: Ports> Engine<P> {
         self.end_holds();
     }
 
-    /// Watches the transcripts of the wakes the step left held, saves what it changed, then sends the
-    /// subscribers its events.
+    /// Watches the transcripts of the wakes the step left held, sets the timers that follow the state, saves
+    /// what the step changed, then sends the subscribers its events.
     fn end_step(&mut self) {
         self.watch_held_transcripts();
+        self.set_renewal_timer();
         self.persist();
         self.publish();
     }

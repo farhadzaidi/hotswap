@@ -15,7 +15,7 @@ use hotswap_protocol::sign_in::{RunCommand, SignInStep};
 use hotswap_sandbox::{Action, CODEX_PROGRAM, Reply, Scenario, World};
 use jiff::SignedDuration;
 
-use crate::refusal;
+use crate::{idle, refusal};
 
 /// How long a sign-in has to be finished.
 const LIFETIME: SignedDuration = SignedDuration::from_mins(30);
@@ -367,7 +367,7 @@ async fn a_sign_in_finished_in_time_leaves_no_expiry_behind() {
         (String::from("personal"), true)
     );
 
-    assert_eq!(s.engine().next_timer(), None);
+    assert!(idle(&s));
 }
 
 #[tokio::test]

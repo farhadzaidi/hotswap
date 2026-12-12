@@ -461,6 +461,7 @@ fn renew(world: &World, service: Service, refresh: &str) -> Result<RenewedTokens
         access_token: Secret::new(tokens.access),
         refresh_token: Secret::new(tokens.refresh),
         expires_in: Some(TOKEN_LIFETIME),
+        refresh_expires_in: (!world.refresh_expiry_unknown.get()).then_some(crate::REFRESH_LIFETIME),
         id_token: tokens.id.map(Secret::new),
     })
 }

@@ -12,6 +12,7 @@ mod headless;
 mod holds;
 mod limits;
 mod new_logins;
+mod renewals;
 mod resets;
 mod saved_logins;
 mod session_moves;
@@ -38,6 +39,13 @@ fn secs(seconds: i64) -> SignedDuration {
 
 fn mins(minutes: i64) -> SignedDuration {
     SignedDuration::from_mins(minutes)
+}
+
+/// Whether the engine has nothing due within a week. The one timer an idle engine keeps renews saved logins
+/// before they expire, weeks after a test signs in to them.
+fn idle(s: &Scenario) -> bool {
+    let week = SignedDuration::from_hours(7 * 24);
+    s.engine().next_timer().is_none_or(|at| at > s.world.now() + week)
 }
 
 /// The verdict that wakes a session on `account`.
