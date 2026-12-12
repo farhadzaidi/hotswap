@@ -111,7 +111,7 @@ async fn a_turn_end_needs_only_the_app_the_session_and_how_the_turn_ended() {
     assert_eq!(
         failed,
         Reported {
-            progress: vec![settling(failed_at + secs(35))],
+            progress: vec![settling(failed_at + secs(65))],
             verdict: wake_on(CODE, "work", true),
         }
     );
@@ -238,9 +238,9 @@ async fn failures_in_a_burst_are_woken_once_and_the_rest_are_done_as_woken_recen
     s.advance(secs(5)).await;
     let mut second = s.start_request(Request::SessionTurnEnded(stop_failure("s1"))).await;
 
-    s.advance(secs(30)).await;
+    s.advance(secs(60)).await;
 
-    assert_eq!(first.progress(), [settling(switched_at + secs(35))]);
+    assert_eq!(first.progress(), [settling(switched_at + secs(65))]);
     assert_eq!(first.answer(), Some(Ok(wake_on(CODE, "work", false))));
     assert_eq!(second.answer(), Some(Ok(done(DoneReason::WokenRecently))));
 }
@@ -253,7 +253,7 @@ async fn a_wake_whose_account_logged_out_meanwhile_is_done_because_the_account_i
 
     s.world.log_out(CODE);
     s.login_file_changed(CODE).await;
-    s.advance(secs(35)).await;
+    s.advance(secs(65)).await;
 
     assert_eq!(pending.answer(), Some(Ok(done(DoneReason::AccountUnknown))));
 }
@@ -267,16 +267,16 @@ async fn a_wake_held_for_the_settle_time_says_when_it_goes_out_and_again_when_a_
     let first_switch = s.world.now();
     s.advance(secs(10)).await;
     let mut pending = s.start_request(Request::SessionTurnEnded(stop_failure("s1"))).await;
-    assert_eq!(pending.progress(), [settling(first_switch + secs(35))]);
+    assert_eq!(pending.progress(), [settling(first_switch + secs(65))]);
     s.advance(secs(10)).await;
     s.use_account(CODE, "personal").await.unwrap();
     let second_switch = s.world.now();
 
-    s.advance(secs(35)).await;
+    s.advance(secs(65)).await;
 
     assert_eq!(
         pending.progress(),
-        [settling(first_switch + secs(35)), settling(second_switch + secs(35))]
+        [settling(first_switch + secs(65)), settling(second_switch + secs(65))]
     );
     assert_eq!(pending.answer(), Some(Ok(wake_on(CODE, "personal", true))));
 }
@@ -296,7 +296,7 @@ async fn a_wait_says_when_it_decides_again_and_when_the_first_account_is_back_th
         Reported {
             progress: vec![
                 waiting(failed_at + mins(61), failed_at + mins(60)),
-                settling(failed_at + mins(61) + secs(35)),
+                settling(failed_at + mins(61) + secs(65)),
             ],
             verdict: wake_on(CODE, "work", true),
         }
@@ -498,7 +498,7 @@ async fn a_host_that_closes_its_connection_cancels_its_held_wake() {
     s.world.set_used(ANTHROPIC, "personal", 100.0, 20.0);
     drop(s.start_request(Request::SessionTurnEnded(stop_failure("s1"))).await);
 
-    s.advance(secs(40)).await;
+    s.advance(secs(70)).await;
 
     // The wake never went out, so the next one isn't held back as too soon. This failure was on the
     // account the switch moved to, so nothing switched since.

@@ -9,9 +9,10 @@ use thiserror::Error;
 
 use crate::model::App;
 
-/// How long after a switch every running Claude Code session uses the new login. Sessions re-read the
-/// login at most every 30 seconds.
-const SETTLE: SignedDuration = SignedDuration::from_secs(35);
+/// How long after a switch every running Claude Code session uses the new login. The switch renews the
+/// outgoing login, so a session's next request on it gets a 401 and reads the login again. That read can
+/// come from a cache up to 30 seconds old, and a stale read is tried again 30 seconds later.
+const SETTLE: SignedDuration = SignedDuration::from_secs(65);
 
 /// The early-switch percentage.
 const EARLY_SWITCH_PERCENT: u8 = 90;
@@ -273,7 +274,7 @@ mod tests {
         assert!(settings.auto_swap(App::ClaudeCode));
         assert!(settings.auto_swap(App::Codex));
         assert_eq!(settings.early_switch(), Some(90));
-        assert_eq!(settings.settle(), SignedDuration::from_secs(35));
+        assert_eq!(settings.settle(), SignedDuration::from_secs(65));
         assert_eq!(settings.early_check_spacing(), SignedDuration::from_mins(5));
         assert!(!settings.debug.has_overrides());
         assert_eq!(settings.validate(), Ok(()));
@@ -333,8 +334,8 @@ mod tests {
         assert_eq!(settings.validate(), Ok(()));
         assert_eq!(settings.settle(), SignedDuration::from_secs(2));
         assert_eq!(settings.early_check_spacing(), SignedDuration::ZERO);
-        let settings = parse(r#"{"debug":{"settle_seconds":36}}"#);
-        assert_eq!(settings.validate(), Err(SettingsError::Settle(36)));
+        let settings = parse(r#"{"debug":{"settle_seconds":66}}"#);
+        assert_eq!(settings.validate(), Err(SettingsError::Settle(66)));
         let settings = parse(r#"{"debug":{"early_check_minutes":6}}"#);
         assert_eq!(settings.validate(), Err(SettingsError::EarlyCheck(6)));
     }

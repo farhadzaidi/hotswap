@@ -241,7 +241,7 @@ impl<P: Ports> Engine<P> {
     ) -> Result<Answer, Rejection> {
         let (app, key) = self.target(app, account, Reach::Records, environment).await?;
         let new_name = AccountName::new(new_name).map_err(|error| Rejection::bad_request("new_name", &error))?;
-        Ok(self.rename(app, key, new_name)?)
+        Ok(self.rename(app, key, new_name).await?)
     }
 
     async fn accounts_remove(

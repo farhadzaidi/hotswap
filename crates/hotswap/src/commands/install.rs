@@ -5,7 +5,9 @@ use std::path::Path;
 
 use hotswap_adapters::service::{BackgroundService, ServiceSpec};
 use hotswap_adapters::{Env, PasswordStore, read_app_json, write_app_json};
+use hotswap_core::model::App;
 use hotswap_core::output::install::{self as text, DaemonStop, Installed, Uninstalled};
+use hotswap_core::setup::account_moves::{self, EnvShapeError};
 use hotswap_core::setup::hook_files::{self, Platform, Program, ShapeError};
 use hotswap_engine::ports::PortError;
 use hotswap_engine::state::LoadError;
@@ -46,6 +48,8 @@ pub enum HookFileError {
     Io(#[from] PortError),
     #[error(transparent)]
     Shape(#[from] ShapeError),
+    #[error(transparent)]
+    Env(#[from] EnvShapeError),
 }
 
 /// Writes the hooks, (re)starts the daemon through the service, applies `--no-auto`, saves each app's
@@ -65,7 +69,10 @@ pub fn install(
     let files = hook_files(env);
     for file in &files {
         edit_hooks(&file.path, |root| {
-            hook_files::install(root, file.app, Program::new(&program, Platform::CURRENT))
+            let hooks = hook_files::install(root, file.app, Program::new(&program, Platform::CURRENT))?;
+            // Claude Code's settings also turn its session-account dialog off in every session.
+            let dialog = file.app == App::ClaudeCode && account_moves::turn_dialog_off(root)?;
+            Ok(hooks || dialog)
         })?;
     }
 
@@ -127,9 +134,15 @@ pub fn uninstall(
     purge: bool,
 ) -> Result<Vec<String>, InstallError> {
     let mut changed = Vec::new();
-    for path in hook_files(env).map(|file| file.path) {
-        if edit_hooks(&path, hook_files::remove)? {
-            changed.push(env.tilde(&path));
+    for file in hook_files(env) {
+        let removed = edit_hooks(&file.path, |root| {
+            let hooks = hook_files::remove(root)?;
+            // Only the value `install` writes goes; the approvals in `~/.claude.json` stay, as the person's own.
+            let dialog = file.app == App::ClaudeCode && account_moves::remove_dialog_setting(root);
+            Ok(hooks || dialog)
+        })?;
+        if removed {
+            changed.push(env.tilde(&file.path));
         }
     }
     let service_removed = remove_service(service)?;
@@ -169,14 +182,14 @@ fn remove_service(service: &impl BackgroundService) -> Result<bool, InstallError
 /// edit changed it. Returns whether it did.
 fn edit_hooks(
     path: &Path,
-    edit: impl FnOnce(&mut hotswap_adapters::Object) -> Result<bool, ShapeError>,
+    edit: impl FnOnce(&mut hotswap_adapters::Object) -> Result<bool, HookFileError>,
 ) -> Result<bool, InstallError> {
     let error = |source: HookFileError| InstallError::HookFile {
         file: path.display().to_string(),
         source,
     };
     let mut root = read_app_json(path).map_err(|e| error(e.into()))?.unwrap_or_default();
-    let changed = edit(&mut root).map_err(|e| error(e.into()))?;
+    let changed = edit(&mut root).map_err(error)?;
     if changed {
         write_app_json(path, &root).map_err(|e| error(e.into()))?;
     }

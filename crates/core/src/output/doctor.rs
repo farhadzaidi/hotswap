@@ -4,14 +4,16 @@
 use hotswap_protocol::accounts::{AccountId, ActiveAccount, AppEntry, SetupProblem};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use serde_json::{Map, Value};
 
 use crate::login::EXPIRY_WARNING;
-use crate::model::{self, App};
+use crate::model::{self, AccountKey, App};
 use crate::output::checklist::{self, Mark};
 use crate::output::style::Style;
 use crate::output::{absence, messages};
 use crate::settings::DebugSettings;
 use crate::setup::ServiceState;
+use crate::setup::account_moves::{self, DIALOG_VARIABLE};
 use crate::setup::hook_files::HookCheck;
 use crate::time::{format_date, shift};
 
@@ -117,6 +119,16 @@ pub struct AppFacts {
     pub hooks: Fact<HookFacts>,
     /// The daemon's report, or `None` when no daemon answered.
     pub accounts: Option<AppReport>,
+    /// Claude Code's `~/.claude.json`, which approves the session moves between saved accounts; not
+    /// applicable to the other apps.
+    pub claude_config: Fact<ClaudeJson>,
+}
+
+/// Claude Code's `~/.claude.json` as found; a missing file reads as empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaudeJson {
+    pub file: String,
+    pub config: Map<String, Value>,
 }
 
 /// The app's `--version` line, as its command gave it.
@@ -158,6 +170,8 @@ pub struct HookFacts {
     pub all_disabled: bool,
     /// Whether Codex has approved the hook; `None` for an app that needs no approval.
     pub approved: Option<bool>,
+    /// Whether Claude Code's settings turn its session-account dialog off; `None` for the other apps.
+    pub dialog_off: Option<bool>,
 }
 
 /// What the daemon reports about one app: its entry in the accounts snapshot, with its setup problem,
@@ -266,7 +280,10 @@ pub fn app_section(facts: &AppFacts, now: Timestamp, tz: &TimeZone) -> Section {
         Fact::NotApplicable => {}
     }
     match &facts.accounts {
-        Some(report) => account_checks(app, report, now, tz, &mut checks),
+        Some(report) => {
+            account_checks(app, report, now, tz, &mut checks);
+            move_checks(&facts.claude_config, &report.entry, &mut checks);
+        }
         None => checks.push(warn("the accounts are unknown while the daemon isn't running")),
     }
     Section {
@@ -310,6 +327,16 @@ fn hook_checks(hooks: &HookFacts, checks: &mut Vec<Check>) {
     }
     if hooks.check.is_current() {
         checks.push(pass(format!("the hooks in {file} are current")));
+    }
+    match hooks.dialog_off {
+        Some(true) => checks.push(pass(format!(
+            "Claude Code's session-account dialog is off ({DIALOG_VARIABLE} in {file})"
+        ))),
+        Some(false) => checks.push(fail(format!(
+            "{file} doesn't set {DIALOG_VARIABLE}, so a session can stop with \"This session belongs to another \
+             account\" after a switch; run {INSTALL}"
+        ))),
+        None => {}
     }
     // An approval matters only for a hook that is there.
     match hooks.approved {
@@ -367,6 +394,46 @@ fn account_checks(app: App, report: &AppReport, now: Timestamp, tz: &TimeZone, c
                 )));
             }
         }
+    }
+}
+
+/// Whether Claude Code's config approves every session move between the saved accounts, which matters once
+/// there are two.
+fn move_checks(config: &Fact<ClaudeJson>, entry: &AppEntry, checks: &mut Vec<Check>) {
+    let config = match config {
+        Fact::Known(config) => config,
+        Fact::Unknown(error) => return checks.push(fail(error.clone())),
+        Fact::NotApplicable => return,
+    };
+    if entry.accounts.len() < 2 {
+        return;
+    }
+    let file = &config.file;
+    let keys: Vec<AccountKey> = entry
+        .accounts
+        .iter()
+        .map(|account| AccountKey::from(account.key.clone()))
+        .collect();
+    let gaps = account_moves::gaps(&config.config, &keys);
+    checks.push(if gaps.unapproved > 0 {
+        fail(format!(
+            "{file} doesn't approve {} of the {} session moves between saved accounts, so a switch can stop \
+             sessions with \"This session belongs to another account\"; run {INSTALL}",
+            gaps.unapproved, gaps.moves
+        ))
+    } else {
+        pass(format!(
+            "{file} approves the session moves between all {} saved accounts",
+            keys.len()
+        ))
+    });
+    if gaps.unnamed > 0 {
+        let accounts = if gaps.unnamed == 1 { "account" } else { "accounts" };
+        checks.push(warn(format!(
+            "{file}'s knownAccounts can't name {} saved {accounts}, so Claude Code's dialogs can't either; run \
+             {INSTALL}",
+            gaps.unnamed
+        )));
     }
 }
 
@@ -451,6 +518,7 @@ mod tests {
             version: Version::NoCommand,
             hooks: Fact::NotApplicable,
             accounts: Some(report),
+            claude_config: Fact::NotApplicable,
         }
     }
 
@@ -613,6 +681,7 @@ mod tests {
             check: HookCheck { events, stray: vec![] },
             all_disabled: false,
             approved,
+            dialog_off: None,
         }
     }
 
@@ -853,6 +922,117 @@ mod tests {
             ["the accounts are unknown while the daemon isn't running"]
         );
         assert_eq!(section.checks.len(), 1, "no setup line without the daemon's judgment");
+    }
+
+    #[test]
+    fn a_session_account_dialog_left_on_fails_and_one_turned_off_passes() {
+        let mut facts = app_facts(
+            App::ClaudeCode,
+            report(App::ClaudeCode, saved("work"), vec![login("work"), login("personal")]),
+        );
+        let mut hooks = hook_facts(vec![("Stop", EventState::Current)], None);
+        hooks.file = String::from("~/.claude/settings.json");
+        hooks.dialog_off = Some(false);
+        facts.hooks = Fact::Known(hooks.clone());
+        let section = app_section(&facts, now(), &TimeZone::UTC);
+        assert_eq!(
+            texts(&section, Mark::Fail),
+            [
+                "~/.claude/settings.json doesn't set CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG, so a session can stop with \
+                 \"This session belongs to another account\" after a switch; run hotswap install"
+            ]
+        );
+        hooks.dialog_off = Some(true);
+        facts.hooks = Fact::Known(hooks);
+        let section = app_section(&facts, now(), &TimeZone::UTC);
+        assert!(texts(&section, Mark::Pass).contains(
+            &"Claude Code's session-account dialog is off (CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG in \
+                  ~/.claude/settings.json)"
+        ));
+        assert!(passed(&[section]));
+    }
+
+    /// Claude Code with `work` and `personal` saved, under keys that name an organization, and this config.
+    fn claude_code_with_config(config: serde_json::Value) -> AppFacts {
+        let keyed = |name: &str| AccountEntry {
+            key: format!("{name}/org"),
+            ..login(name)
+        };
+        AppFacts {
+            claude_config: Fact::Known(ClaudeJson {
+                file: String::from("~/.claude.json"),
+                config: serde_json::from_value(config).unwrap(),
+            }),
+            ..app_facts(
+                App::ClaudeCode,
+                report(App::ClaudeCode, saved("work"), vec![keyed("work"), keyed("personal")]),
+            )
+        }
+    }
+
+    #[test]
+    fn a_session_move_between_saved_accounts_left_unapproved_fails() {
+        let section = app_section(
+            &claude_code_with_config(serde_json::json!({
+                "approvedAccountMoves": {"login:work:org>login:personal:org": true},
+                "knownAccounts": {"work": {"organizations": {"org": "Org"}}},
+            })),
+            now(),
+            &TimeZone::UTC,
+        );
+        assert_eq!(
+            texts(&section, Mark::Fail),
+            [
+                "~/.claude.json doesn't approve 1 of the 2 session moves between saved accounts, so a switch can \
+                 stop sessions with \"This session belongs to another account\"; run hotswap install"
+            ]
+        );
+        assert_eq!(
+            texts(&section, Mark::Warn),
+            [
+                "~/.claude.json's knownAccounts can't name 1 saved account, so Claude Code's dialogs can't either; \
+                 run hotswap install"
+            ]
+        );
+    }
+
+    #[test]
+    fn every_session_move_approved_passes() {
+        let section = app_section(
+            &claude_code_with_config(serde_json::json!({
+                "approvedAccountMoves": {
+                    "login:work:org>login:personal:org": true,
+                    "login:personal:org>login:work:org": true,
+                },
+                "knownAccounts": {
+                    "work": {"organizations": {"org": "Org"}},
+                    "personal": {"organizations": {"org": "Org"}},
+                },
+            })),
+            now(),
+            &TimeZone::UTC,
+        );
+        assert!(
+            texts(&section, Mark::Pass)
+                .contains(&"~/.claude.json approves the session moves between all 2 saved accounts")
+        );
+        assert!(passed(&[section]));
+    }
+
+    #[test]
+    fn the_approvals_are_checked_only_with_two_saved_logins_and_an_unreadable_config_fails() {
+        let mut facts = claude_code_with_config(serde_json::json!({}));
+        if let Some(report) = &mut facts.accounts {
+            report.entry.accounts.truncate(1);
+        }
+        let section = app_section(&facts, now(), &TimeZone::UTC);
+        assert!(passed(&[section]));
+        facts.claude_config = Fact::Unknown(String::from("~/.claude.json isn't a JSON object (line 1, column 2)"));
+        let section = app_section(&facts, now(), &TimeZone::UTC);
+        assert_eq!(
+            texts(&section, Mark::Fail),
+            ["~/.claude.json isn't a JSON object (line 1, column 2)"]
+        );
     }
 
     #[test]

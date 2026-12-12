@@ -174,7 +174,7 @@ async fn a_headless_turn_that_ends_on_a_usage_limit_note_is_woken_like_an_intera
     let verdict = s.hook(headless(stop("child"), 900)).await;
 
     assert_eq!(verdict, wake("work"));
-    assert_eq!(s.world.now(), ended_at + secs(35));
+    assert_eq!(s.world.now(), ended_at + secs(65));
 }
 
 #[tokio::test]

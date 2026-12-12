@@ -36,7 +36,7 @@ async fn an_out_active_account_switches_and_wakes_once_the_settle_time_has_passe
 
     assert_eq!(s.world.active_handle(CODE).as_deref(), Some("work"));
     assert_eq!(verdict, wake("work"));
-    assert_eq!(s.world.now(), failed_at + secs(35));
+    assert_eq!(s.world.now(), failed_at + secs(65));
     assert!(s.logged_line("claude-code: limit hit, the active account is out (5h 100%, 7d 20%): personal -> work"));
 }
 
@@ -50,7 +50,7 @@ async fn a_failure_within_the_settle_time_stays_and_wakes_once_it_has_passed() {
     let verdict = s.hook(stop_failure("s1")).await;
 
     assert_eq!(verdict, wake("work"));
-    assert_eq!(s.world.now(), switched_at + secs(35));
+    assert_eq!(s.world.now(), switched_at + secs(65));
     assert_eq!(s.world.active_handle(CODE).as_deref(), Some("work"));
     assert!(s.logged_line("claude-code: limit hit on work, staying: the session was still on the previous login"));
 }
@@ -71,7 +71,7 @@ async fn a_first_failure_on_an_account_with_room_wakes_at_once() {
 async fn a_second_failure_after_the_settle_time_switches_and_wakes() {
     let mut s = Scenario::two(CODE).await;
     s.use_account(CODE, "work").await.unwrap();
-    s.advance(secs(60)).await;
+    s.advance(secs(90)).await;
     assert_eq!(s.hook(stop_failure("s1")).await, wake("work"));
     s.advance(secs(10)).await;
 
@@ -235,8 +235,8 @@ async fn failures_in_a_burst_wake_their_session_once_per_30_seconds() {
         s.advance(secs(5)).await;
         burst.push(s.start_hook(stop_failure("s1")).await);
     }
-    s.advance(secs(20)).await;
-    assert_eq!(s.world.now(), switched_at + secs(35));
+    s.advance(secs(50)).await;
+    assert_eq!(s.world.now(), switched_at + secs(65));
     let verdicts: Vec<Option<Verdict>> = burst.iter_mut().map(PendingHook::verdict).collect();
     assert_eq!(verdicts, [Some(wake("work")), Some(Verdict::Done), Some(Verdict::Done)]);
 
@@ -257,12 +257,12 @@ async fn a_switch_during_the_wait_for_a_wake_starts_the_wait_again() {
     s.advance(secs(10)).await;
     s.use_account(CODE, "personal").await.unwrap();
 
-    s.advance((first_switch + secs(54)).duration_since(s.world.now())).await;
+    s.advance((first_switch + secs(84)).duration_since(s.world.now())).await;
     assert_eq!(hook.verdict(), None);
     s.advance(secs(1)).await;
 
     assert_eq!(hook.verdict(), Some(wake("personal")));
-    assert_eq!(s.world.now(), first_switch + secs(55));
+    assert_eq!(s.world.now(), first_switch + secs(85));
 }
 
 #[tokio::test]
@@ -277,7 +277,7 @@ async fn a_hook_whose_session_ends_loses_its_pending_wake() {
     s.use_account(CODE, "work").await.unwrap();
     let hook = s.start_hook(stop_failure("s1")).await;
     drop(hook);
-    s.advance(secs(40)).await;
+    s.advance(secs(70)).await;
 
     assert!(s.logged_line("debug claude-code: dropped the wake for session s1: its hook ended"));
     // The dropped wake never went out, so the next failure's wake isn't held back as too soon.

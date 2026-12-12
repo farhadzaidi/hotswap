@@ -1,6 +1,7 @@
 //! Each app's setup, the setup problem that stops hotswap managing the app, hotswap's entries in the
-//! apps' hook files, and where hotswap's background service stands.
+//! apps' hook files, Claude Code's approved session moves, and where hotswap's background service stands.
 
+pub mod account_moves;
 pub mod hook_files;
 
 use std::fmt;

@@ -15,7 +15,7 @@ use hotswap_engine::login::part;
 use hotswap_engine::ports::{LoginParts, StoreFile};
 use hotswap_engine::{Event, EventSender};
 use jiff::{SignedDuration, Timestamp};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// How long the fake services' access tokens last.
 pub(crate) const TOKEN_LIFETIME: SignedDuration = SignedDuration::from_hours(8);
@@ -93,6 +93,10 @@ pub struct World {
     issued: Cell<u32>,
     /// Every token and cookie the world issued, so tests can check none leaks.
     secrets: RefCell<Vec<String>>,
+    /// Claude Code's `~/.claude.json`, or `None` while it doesn't exist.
+    pub(crate) claude_config: RefCell<Option<Map<String, Value>>>,
+    /// Claude Code holds its lock on `~/.claude.json`, so nothing else can write it.
+    pub(crate) claude_config_locked: Cell<bool>,
 }
 
 /// A fake Anthropic or OpenAI: its accounts and the tokens it issued.
@@ -169,7 +173,32 @@ impl World {
             sign_in_homes_made: Cell::new(0),
             issued: Cell::new(0),
             secrets: RefCell::default(),
+            claude_config: RefCell::new(Some(Map::new())),
+            claude_config_locked: Cell::new(false),
         }
+    }
+
+    /// Claude Code's `~/.claude.json`, or `None` while it doesn't exist.
+    pub fn claude_config(&self) -> Option<Value> {
+        self.claude_config.borrow().clone().map(Value::Object)
+    }
+
+    /// Replaces Claude Code's `~/.claude.json`, as Claude Code saves its own copy; `None` removes it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `config` isn't an object.
+    pub fn set_claude_config(&self, config: Option<Value>) {
+        let config = config.map(|config| match config {
+            Value::Object(config) => config,
+            other => panic!("~/.claude.json must be an object, not {other}"),
+        });
+        *self.claude_config.borrow_mut() = config;
+    }
+
+    /// Claude Code takes or releases its lock on `~/.claude.json`.
+    pub fn lock_claude_config(&self, locked: bool) {
+        self.claude_config_locked.set(locked);
     }
 
     pub fn now(&self) -> Timestamp {
@@ -676,6 +705,7 @@ fn account_json(identity: &Identity, handle: &str) -> Value {
     json!({
         "accountUuid": format!("uuid-{handle}"),
         "organizationUuid": format!("org-{handle}"),
+        "organizationName": format!("Org {handle}"),
         "emailAddress": identity.email,
         "displayName": identity.display_name,
     })

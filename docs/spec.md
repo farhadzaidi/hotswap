@@ -207,6 +207,47 @@ code or test names. A retired ID is never used again, and neither are the retire
   account that stays is logged. hotswap's own switches don't count as a new login, since each one records
   the account it switched to first, and neither do renewed tokens of the same account. While a sign-in
   through hotswap is under way for the app, its finish checks the new account instead (`SIGNIN-05`).
+- **LOGIN-13** Claude Code records in each session the account it started on. From version 2.1.339, it
+  stops a session whose account differs from the signed-in one, with "This session belongs to another
+  account", unless the move between the two accounts is approved. A switch changes the account under
+  running sessions, so hotswap keeps every move between two saved `claude-code` accounts approved in
+  `~/.claude.json`:
+  - `approvedAccountMoves` holds `true` under `login:<account>:<organization>>login:<account>:<organization>`
+    for each ordered pair of saved accounts, the account moved from first. Each direction is a move of
+    its own.
+  - `knownAccounts` holds each saved account under its account UUID, with its `emailAddress` and, under
+    `organizations`, its organization's name by organization UUID, so Claude Code's dialogs can name it.
+    What Claude Code recorded there wins. Otherwise the email is the account's, and the organization's
+    name comes from the account's saved login, then from `oauthAccount` when it names the same
+    organization, and is the organization's UUID when neither names it.
+  - Every other key stays, and so do the approvals between accounts that aren't both saved. A file
+    without either key gets it only when there is something to put in it.
+  - When an account's `claude-code` login is removed, the moves between it and the accounts still saved
+    go. hotswap remembers the removal until a sync drops them, so a later sync finishes a removal whose
+    own sync failed.
+
+  hotswap syncs the file when the daemon starts, when it saves a new `claude-code` account, at `rename`
+  and `remove`, and at every `claude-code` switch before it writes the target login (`SWITCH-03`), so no
+  session sees the new account without the approval. A missing `~/.claude.json` is left missing. A sync
+  that fails never fails what it ran for; it is logged: `claude-code: couldn't approve session moves
+  between saved accounts in ~/.claude.json (<reason>); hotswap tries again at the next switch`.
+- **LOGIN-14** Claude Code and its running sessions write `~/.claude.json` too, so hotswap writes it as
+  Claude Code does. This covers the approvals (`LOGIN-13`) and `oauthAccount` (`LOGIN-09`):
+  - It holds Claude Code's lock on the file while it reads and writes: an empty folder named
+    `.claude.json.lock` beside the file's own path, a link's included. It waits up to 5 seconds for
+    another holder, and takes over a lock nobody has touched for 10 seconds. A lock it can't take fails
+    the write: hotswap never writes the file without it.
+  - It reads the file just before it writes, and writes only when its change changes it.
+  - It writes a new file beside the file and renames it over it, keeping the file's mode. It follows a
+    link, so the link stays a link.
+  - When the file changed since it was read, it renames nothing.
+  - It never rewrites a file that isn't a JSON object.
+  - Once written, it reads the file again, and when another program wrote over the change, the write
+    failed.
+
+  A failed try is tried once more after a short pause, except for a lock it couldn't take: waiting again
+  would hold up a switch twice as long. The approvals never create a missing file. `oauthAccount` does,
+  since Claude Code needs it beside the login.
 
 ## Identifying the active account (`IDENT`)
 
@@ -479,7 +520,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
   5. It brings back what it stopped: it reopens an app that was open, and restarts Codex's background
      daemon (`CODEX-03`).
 
-  Step 5 always runs, even when an earlier step fails.
+  Step 5 always runs, even when an earlier step fails. For `claude-code`, the session moves between saved
+  accounts are approved between steps 2 and 3 (`LOGIN-13`), and the outgoing login is renewed after the
+  switch (`SWITCH-08`).
 - **SWITCH-04** hotswap waits up to 20 seconds for an app to quit. If the app is still running, the
   switch fails with "The <app> did not quit. Quit it yourself and try again."
 - **SWITCH-05** The success message is `<app>: switched to <name> (<email>) (5h 18%, 7d 40%)`,
@@ -490,6 +533,18 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **SWITCH-07** `hotswap <app> next` switches to the account that `PICK-01` chooses. When every other
   account is out, it switches nothing and says: "Every other <app> account is [signed out or] at its
   usage limit. The first one is back at <time>."
+- **SWITCH-08** A running Claude Code session keeps its access token in memory. It reads the login again
+  only after a `401`, near the token's expiry, or when it has no token, and a usage limit is none of
+  these. So after every `claude-code` switch, hotswap renews the outgoing account's saved login and saves
+  it as `LOGIN-06` does. That ends the old access token: a session still on it gets a `401` at its next
+  request, reads the login again, and moves to the new account.
+  - The renewal is a step of its own after the switch, so it never delays or fails the switch.
+  - It is skipped when the outgoing login wasn't a saved account's, or is the target.
+  - It is skipped when the login is the app's login again by the time the step runs (`LOGIN-07`).
+  - A renewal the token endpoint rejects marks the login expired (`OUT-01`). Any other failure is only
+    logged: `claude-code: <name>'s login wasn't renewed after the switch (<reason>), so sessions still on
+    it stay there until they restart`. A renewal that goes through is logged too: `claude-code: renewed
+    <name>'s login, so sessions still on it move to the active account`.
 
 ## Signing in (`SIGNIN`)
 
@@ -613,9 +668,10 @@ hotswap shows them in the list and spends one on request. It never spends one on
   fails too, the row above it applies, and hotswap switches. When that row finds no other account
   with room, the session stays without a wake. A switch that the hook can't make safely
   (`LOGIN-05`) is a stay without a wake, because a wake would only fail again.
-- **LIMIT-04** The settle time is 35 seconds. Running Claude Code sessions re-read the login at most
-  every 30 seconds, so a session that just failed can send its next request on the old login for up
-  to 30 seconds after a switch.
+- **LIMIT-04** The settle time is 65 seconds, on every OS. After a switch, a running session's next
+  request on the old login gets a `401` (`SWITCH-08`), and the session reads the login again. That read
+  can come from a cache up to 30 seconds old, and a stale read is tried again 30 seconds later, so a
+  session that just failed can send requests on the old login for up to 60 seconds after a switch.
 - **LIMIT-05** A hook does nothing when the session's environment bypasses the saved login (`APP-02`).
   Neither does a host's session request whose `environment` names such a variable (`API-50`).
 - **LIMIT-06** A hook never fails the session. An error goes to the log, and the hook exits 0.
@@ -691,7 +747,7 @@ session until you answer it. So hotswap switches before the active account reach
   - If another account with room is below the percentage, it switches to the one with the most room
     among those.
 - **EARLY-03** The turn ended normally, so an early switch wakes nothing. Sessions use the new account
-  within 30 seconds.
+  within the settle time (`LIMIT-04`).
 - **EARLY-04** The early-switch percentage is 90%. It is part of auto-swap and has no setting of its
   own. A debug setting can change it to 50–99% or turn it off (`SET-04`).
 - **EARLY-05** A usage-limit note that was handled earlier does not stop the check.
@@ -956,7 +1012,7 @@ session until you answer it. So hotswap switches before the active account reach
   - `! chat is signed out` (`DESK-03`);
   - `no saved accounts`;
   - for `claude-code` within the settle time, `switched to <name> 12s ago · sessions catch up within
-    30s`.
+    65s`, which names the settle time.
 - **LIST-09** Colors appear only on a terminal, and only when `NO_COLOR` is unset. They come from the
   256-color palette, whose entries are fixed colors that a terminal theme can't remap: green 77,
   yellow 221, red 203, dim 245, faint 240, track 238.
@@ -1466,7 +1522,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
      (`CODEX-01`) into `$CODEX_HOME/hooks.json`. It replaces older hotswap entries and keeps every other
      hook, including other commands in the same group. hotswap recognizes its own entries by the
      command, whether the path is single-quoted, double-quoted, or bare. It writes them whether or not
-     the apps are installed, so they work once an app is;
+     the apps are installed, so they work once an app is. In `~/.claude/settings.json` it also sets
+     `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` to `1` in `env`, keeping the rest of `env`, which turns Claude
+     Code's session-account dialog off in every session (`LOGIN-13`);
   2. registers and starts the background service, unless `--no-service` is given;
   3. saves each app's active login, and prints it for each app that isn't absent (`INST-06`);
   4. prints the one-time steps left, in order, leaving out what concerns an absent app:
@@ -1488,6 +1546,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 - **INST-04** `hotswap uninstall`:
   - removes hotswap's hook entries. It keeps the other commands in a group, drops groups and events
     left empty, and drops the `hooks` key when nothing is left;
+  - removes `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` from `env` in `~/.claude/settings.json`, but only while
+    it still holds `1`, the value `install` writes, and drops `env` when nothing is left in it. The
+    approvals in `~/.claude.json` stay;
   - stops and removes the background service, but only when this home installed it.
 
   `--purge` also deletes the vault key, every saved login, and hotswap's files, in that order: without
@@ -1514,11 +1575,17 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     - whether the hooks are present and current. A hook is current when it has the same command,
       matcher, `asyncRewake`, and timeout as `install` writes. Missing or outdated events are named.
       `disableAllHooks` in Claude Code's settings fails;
+    - for `claude-code`, whether `~/.claude/settings.json` sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` to
+      `1`; a missing setting fails, with `hotswap install` as the fix (`LOGIN-13`);
     - whether Codex has approved the hook;
     - the active account, and whether it is saved;
     - for `claude-code`, a saved login whose unexpired token belongs to another account fails, with
       the command that repairs it;
     - fewer than two saved logins;
+    - for `claude-code` with two or more saved logins, whether `~/.claude.json` approves every session
+      move between them (`LOGIN-13`). A missing approval fails, and a saved account `knownAccounts`
+      can't name warns, each with `hotswap install` as the fix: it restarts the daemon, which syncs the
+      file when it starts;
     - each signed-out login;
     - each login that expired or expires within 7 days.
 
@@ -1780,7 +1847,14 @@ hotswap reads the tag first, and the text only for an entry without a tag it kno
 - The `event_msg` entry whose `payload.type` is `task_started`, which starts each Codex turn
   (`CODEX-09`). It comes from Codex's own event protocol; the contract check's run ends at the limit, so
   it never records a second turn.
-- Running Claude Code sessions re-read the login at most every 30 seconds.
+- A running Claude Code session reads its login again only after a `401`, near its access token's expiry,
+  or without a token, from a cache up to 30 seconds old, and tries a stale read again 30 seconds later
+  (seen with Claude Code 2.1.329). Renewing a login ends its old access token (`SWITCH-08`, `LIMIT-04`).
+- Claude Code's session-account check (2.1.339): the `approvedAccountMoves` key a "don't ask again"
+  records for a sign-in, `login:<account>:<organization>>login:<account>:<organization>`; the shape of
+  `knownAccounts`; `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`; and the lock Claude Code takes on
+  `~/.claude.json`, an empty `.lock` folder beside it that its holder touches every few seconds and that
+  Claude Code takes over once untouched for 10 seconds (`LOGIN-13`, `LOGIN-14`).
 - The starting session's `CLAUDE_CODE_SESSION_ID` in a headless process's starting environment.
 - `codex queue --resume` continuing a thread on a running Codex daemon, and the daemon's command line.
 - Codex running no `Stop` hook for a turn that fails at a usage limit (`CODEX-08`). Seen with Codex

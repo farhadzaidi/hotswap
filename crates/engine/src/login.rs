@@ -39,6 +39,9 @@ pub mod part {
 /// The key in Claude Code's `oauth` part that holds when its access token expires.
 const EXPIRES_AT: &str = "expiresAt";
 
+/// The key in Claude Code's `account` part that names the account's organization.
+const ORGANIZATION_NAME: &str = "organizationName";
+
 /// Why parts don't make a login. Messages never quote the parts, which hold secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum LoginError {
@@ -209,6 +212,13 @@ impl ClaudeCodeLogin {
         let mut parts = self.parts.clone();
         parts.insert(part::OAUTH, to_bytes(&oauth));
         Self::parse(parts)
+    }
+
+    /// The name of the organization of the account `~/.claude.json` named beside the login, which Claude
+    /// Code's dialogs show.
+    pub(crate) fn organization_name(&self) -> Option<String> {
+        let account: Map<String, Value> = read_part(&self.parts, part::ACCOUNT).ok()?;
+        account.get(ORGANIZATION_NAME)?.as_str().map(str::to_owned)
     }
 
     /// The same login with `saved`'s account part, for when `~/.claude.json` named another account.
