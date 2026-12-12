@@ -13,17 +13,15 @@ use hotswap_core::output::messages;
 use hotswap_core::switching::limit;
 use hotswap_protocol::accounts as api;
 use hotswap_protocol::event::{Event, EventEnvelope, LimitDecision, SwitchTrigger};
-use hotswap_protocol::remote as api_remote;
 use hotswap_protocol::reply::{DaemonMessage, Outcome};
 use hotswap_protocol::request::Environment;
 use hotswap_protocol::settings::SettingsView;
 use jiff::Timestamp;
 
-use super::remote;
 use super::{Responder, Unsent};
 use crate::accounts::usage::Reads;
 use crate::engine::Engine;
-use crate::notice::{MoveTrigger, Notice, Trigger};
+use crate::notice::{Notice, Trigger};
 use crate::ports::Ports;
 use crate::timers::Timer;
 
@@ -272,29 +270,6 @@ impl<P: Ports> Engine<P> {
                         id: reset,
                         kind: kind.into(),
                     },
-                },
-            ),
-            Notice::RemoteMoved { sessions } => (
-                App::ClaudeCode,
-                Event::RemoteMoved {
-                    sessions: sessions.iter().map(|moved| self.moved(moved)).collect(),
-                },
-            ),
-            Notice::RemoteMovedBack { trigger, sessions } => (
-                App::ClaudeCode,
-                Event::RemoteMovedBack {
-                    trigger: match trigger {
-                        MoveTrigger::Command => api_remote::MoveTrigger::Command,
-                        MoveTrigger::UsageLimit => api_remote::MoveTrigger::UsageLimit,
-                    },
-                    sessions: sessions.iter().map(|moved| self.moved(moved)).collect(),
-                },
-            ),
-            Notice::OrchestratorChanged { state, restart } => (
-                App::ClaudeCode,
-                Event::OrchestratorChanged {
-                    orchestrator: self.orchestrator_view(&state),
-                    restart: restart.map(remote::restart_reason),
                 },
             ),
         };

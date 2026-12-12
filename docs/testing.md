@@ -17,12 +17,7 @@ No test, sandbox, or VM run touches the real machine:
 - **Apps and terminals:** app paths point at stand-ins whose names are no real app's, and fake sessions
   run without a terminal.
 - **Service manager:** tests pass `install --no-service`, and the sandbox refuses `uninstall` and any
-  `install` without it. launchd and systemd know one service per user, not per home. Remote has no
-  service of its own.
-- **Remote:** the `claude` stand-in plays the remote config's sign-in, background sessions with their
-  job records and background process, `claude stop`, `rm`, `agents`, and `attach`, inside the sandbox
-  only, with its files under the sandbox's folders (`TEST-12`). Scenario tests fake the remote config,
-  Claude Code's files, its background process, and `claude` instead.
+  `install` without it. launchd and systemd know one service per user, not per home.
 - **Cleanup:** a test stops what it started and removes its folders, however it ends.
 
 ## Layers
@@ -140,6 +135,5 @@ same shape, with the `task_started` entry from Codex's event protocol.
 
 Not covered yet: the Codex `Stop` hook's input, and that Codex runs no hook for a turn that fails at a
 limit, because Codex runs a hook only after it is approved with a hash of its command;
-`codex queue --resume` against a running Codex daemon (the check confirms only the flags); how often
-running Claude Code sessions re-read the login; and the Remote Control dialogs, since the fake servers
-don't serve Remote Control.
+`codex queue --resume` against a running Codex daemon (the check confirms only the flags); and how often
+running Claude Code sessions re-read the login.

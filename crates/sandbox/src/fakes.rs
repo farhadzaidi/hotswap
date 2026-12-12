@@ -8,11 +8,7 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use hotswap_core::login::Identity;
-use hotswap_core::model::{AccountKey, App, JobId, Service, SessionId, ThreadId};
-use hotswap_core::paths::CLAUDE_FOLDER;
-use hotswap_core::remote::attach::TerminalKey;
-use hotswap_core::remote::command::{ClaudeCommand, Config};
-use hotswap_core::remote::setup::{LINKED, LinkFacts, LinkState};
+use hotswap_core::model::{AccountKey, App, Service, ThreadId};
 use hotswap_core::secret::Secret;
 use hotswap_core::service::{CallError, status};
 use hotswap_core::setup::Setup;
@@ -20,13 +16,11 @@ use hotswap_core::usage::UsageReport;
 use hotswap_core::usage::resets::SpendAnswer;
 use hotswap_engine::EventSender;
 use hotswap_engine::ports::{
-    Anthropic, AppControl, AttachMarkers, ClaudeCli, ClaudeSessions, Clock, JobRecord, Launch, LoginParts, LoginSlot,
-    OpenAi, PortError, Ports, ProcessInfo, Processes, RemoteConfig, RenewedTokens, SessionFile, SignInHomes, Signal,
-    SlotFacts, Store, StoreFile, Transcripts, Vault, Watcher, YourFiles,
+    Anthropic, AppControl, Clock, LoginParts, LoginSlot, OpenAi, PortError, Ports, Processes, RenewedTokens,
+    SignInHomes, SlotFacts, Store, StoreFile, Transcripts, Vault, Watcher,
 };
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use serde_json::Value;
 
 use crate::services::{FIVE_HOUR_NAME, SEVEN_DAY_NAME, UNAVAILABLE};
 use crate::world::{Action, CODEX_PROGRAM, CODEX_ROLLOUTS, TOKEN_LIFETIME, World};
@@ -41,13 +35,9 @@ pub struct FakePorts {
     anthropic: FakeAnthropic,
     openai: FakeOpenAi,
     processes: FakeProcesses,
-    claude_sessions: FakeClaudeSessions,
     transcripts: FakeTranscripts,
     watcher: FakeWatcher,
     sign_in_homes: FakeSignInHomes,
-    remote_config: FakeRemoteConfig,
-    claude_cli: FakeClaudeCli,
-    attach_markers: FakeAttachMarkers,
 }
 
 impl FakePorts {
@@ -64,13 +54,9 @@ impl FakePorts {
             anthropic: FakeAnthropic(w()),
             openai: FakeOpenAi(w()),
             processes: FakeProcesses(w()),
-            claude_sessions: FakeClaudeSessions(w()),
             transcripts: FakeTranscripts(w()),
             watcher: FakeWatcher(w()),
             sign_in_homes: FakeSignInHomes(w()),
-            remote_config: FakeRemoteConfig(w()),
-            claude_cli: FakeClaudeCli(w()),
-            attach_markers: FakeAttachMarkers(w()),
         }
     }
 }
@@ -84,13 +70,9 @@ impl Ports for FakePorts {
     type Anthropic = FakeAnthropic;
     type OpenAi = FakeOpenAi;
     type Processes = FakeProcesses;
-    type ClaudeSessions = FakeClaudeSessions;
     type Transcripts = FakeTranscripts;
     type Watcher = FakeWatcher;
     type SignInHomes = FakeSignInHomes;
-    type RemoteConfig = FakeRemoteConfig;
-    type ClaudeCli = FakeClaudeCli;
-    type AttachMarkers = FakeAttachMarkers;
 
     fn clock(&self) -> &FakeClock {
         &self.clock
@@ -132,10 +114,6 @@ impl Ports for FakePorts {
         &self.processes
     }
 
-    fn claude_sessions(&self) -> &FakeClaudeSessions {
-        &self.claude_sessions
-    }
-
     fn transcripts(&self) -> &FakeTranscripts {
         &self.transcripts
     }
@@ -147,25 +125,13 @@ impl Ports for FakePorts {
     fn sign_in_homes(&self) -> &FakeSignInHomes {
         &self.sign_in_homes
     }
-
-    fn remote_config(&self) -> &FakeRemoteConfig {
-        &self.remote_config
-    }
-
-    fn claude_cli(&self) -> &FakeClaudeCli {
-        &self.claude_cli
-    }
-
-    fn attach_markers(&self) -> &FakeAttachMarkers {
-        &self.attach_markers
-    }
 }
 
 /// The world's clock. Waiting moves the clock forward at once, so hours pass instantly.
 pub struct FakeClock(Rc<World>);
 
 /// Gives way once to other futures on the same task, as a real wait would, so work that waits side by
-/// side, like Remote Control in several sessions, takes turns instead of running one after another.
+/// side, like the usage reads of several accounts, takes turns instead of running one after another.
 async fn give_way() {
     let mut waited = false;
     std::future::poll_fn(|cx| {
@@ -520,203 +486,13 @@ impl OpenAi for FakeOpenAi {
 pub struct FakeProcesses(Rc<World>);
 
 impl Processes for FakeProcesses {
-    async fn info(&self, pid: u32) -> Result<Option<ProcessInfo>, PortError> {
-        Ok(self.0.processes.borrow().get(&pid).map(|process| process.info.clone()))
-    }
-
     async fn starting_env_var(&self, pid: u32, name: &str) -> Result<Option<String>, PortError> {
         Ok(self
             .0
             .processes
             .borrow()
             .get(&pid)
-            .and_then(|process| process.env.get(name).cloned()))
-    }
-
-    async fn launch(&self, pid: u32) -> Result<Option<Launch>, PortError> {
-        Ok(self
-            .0
-            .processes
-            .borrow()
-            .get(&pid)
-            .map(|process| process.launch.clone()))
-    }
-
-    async fn find(&self, program: &str, args: &[String]) -> Result<Vec<u32>, PortError> {
-        Ok(self
-            .0
-            .processes
-            .borrow()
-            .iter()
-            .filter(|(_, process)| {
-                process.info.command == program
-                    && process
-                        .launch
-                        .command_line
-                        .get(1..)
-                        .is_some_and(|given| given.starts_with(args))
-            })
-            .map(|(pid, _)| *pid)
-            .collect())
-    }
-
-    async fn signal(&self, pid: u32, signal: Signal) -> Result<(), PortError> {
-        self.0.signal(pid, signal);
-        Ok(())
-    }
-}
-
-pub struct FakeClaudeSessions(Rc<World>);
-
-impl ClaudeSessions for FakeClaudeSessions {
-    async fn list(&self, config: Config) -> Result<Vec<SessionFile>, PortError> {
-        Ok(match config {
-            Config::Yours => self.0.sessions.borrow().clone(),
-            Config::Remote => self.0.read_remote(|remote| remote.sessions.clone()),
-        })
-    }
-
-    async fn job(&self, config: Config, job: &JobId) -> Result<Option<JobRecord>, PortError> {
-        Ok(self.0.read_remote(|remote| {
-            remote.jobs.get(&(config, job.to_string())).map(|job| JobRecord {
-                session_id: job.session_id.as_str().into(),
-                respawn_flags: job.flags.clone(),
-            })
-        }))
-    }
-
-    async fn background_process(&self, config: Config) -> Result<Option<u32>, PortError> {
-        Ok(self.0.read_remote(|remote| remote.background.get(&config).copied()))
-    }
-}
-
-/// Where the fake remote config is, and the fake home and binary.
-pub const REMOTE_CONFIG: &str = "/fake/state/claude-remote";
-const HOME: &str = "/fake/home";
-const PROGRAM: &str = "/fake/bin/hotswap";
-
-/// The remote config and your Claude Code files in the world.
-pub struct FakeRemoteConfig(Rc<World>);
-
-impl FakeRemoteConfig {
-    fn transcript_path(id: &str) -> PathBuf {
-        PathBuf::from(format!("{HOME}/.claude/projects/-src-app/{id}.jsonl"))
-    }
-}
-
-impl RemoteConfig for FakeRemoteConfig {
-    fn folder(&self) -> PathBuf {
-        PathBuf::from(REMOTE_CONFIG)
-    }
-
-    fn home(&self) -> PathBuf {
-        PathBuf::from(HOME)
-    }
-
-    fn yours(&self) -> PathBuf {
-        PathBuf::from(HOME).join(CLAUDE_FOLDER)
-    }
-
-    async fn is_folder(&self, path: &Path) -> bool {
-        self.0.read_remote(|remote| remote.folders.contains(path))
-    }
-
-    fn program(&self) -> PathBuf {
-        PathBuf::from(PROGRAM)
-    }
-
-    async fn your_files(&self) -> Result<YourFiles, PortError> {
-        Ok(self.0.read_remote(|remote| YourFiles {
-            settings: remote.your_settings.clone(),
-            config: remote.your_config.clone(),
-        }))
-    }
-
-    async fn settings(&self) -> Result<Value, PortError> {
-        Ok(self.0.read_remote(|remote| remote.settings.clone()))
-    }
-
-    async fn config(&self) -> Result<Value, PortError> {
-        Ok(self.0.read_remote(|remote| remote.config.clone()))
-    }
-
-    async fn write_settings(&self, settings: &Value) -> Result<(), PortError> {
-        self.0.remote(|remote| remote.settings = settings.clone());
-        self.0.record(Action::WroteRemoteSettings);
-        Ok(())
-    }
-
-    async fn write_config(&self, config: &Value) -> Result<(), PortError> {
-        self.0.remote(|remote| remote.config = config.clone());
-        self.0.record(Action::WroteRemoteConfig);
-        Ok(())
-    }
-
-    async fn links(&self) -> Result<Vec<LinkFacts>, PortError> {
-        Ok(self.0.read_remote(|remote| {
-            LINKED
-                .into_iter()
-                .map(|name| LinkFacts {
-                    name,
-                    yours_exists: remote.yours.contains(name),
-                    remote: remote.links.get(name).copied().unwrap_or(LinkState::Missing),
-                })
-                .collect()
-        }))
-    }
-
-    async fn link(&self, name: &str, create_yours: bool) -> Result<(), PortError> {
-        self.0.remote(|remote| {
-            if create_yours {
-                remote.yours.insert(name.to_owned());
-            }
-            remote.links.insert(name.to_owned(), LinkState::Linked);
-        });
-        self.0.record(Action::Linked(name.to_owned()));
-        Ok(())
-    }
-
-    async fn transcript(&self, session_id: &SessionId) -> Result<Option<PathBuf>, PortError> {
-        Ok(self
-            .0
-            .read_remote(|remote| remote.transcripts.contains_key(session_id.as_str()))
-            .then(|| Self::transcript_path(session_id.as_str())))
-    }
-
-    async fn append_to_transcript(&self, path: &Path, line: &str) -> Result<(), PortError> {
-        let id = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .ok_or_else(|| PortError::new("not a transcript"))?
-            .to_owned();
-        self.0.remote(|remote| {
-            remote.transcripts.entry(id).or_default().push(line.to_owned());
-        });
-        Ok(())
-    }
-
-    async fn forget_login(&self) -> Result<(), PortError> {
-        self.0.record(Action::ForgotRemoteLogin);
-        Ok(())
-    }
-
-    async fn remove(&self) -> Result<(), PortError> {
-        self.0.remote(|remote| {
-            remote.settings = Value::Null;
-            remote.config = Value::Null;
-            remote.links.clear();
-        });
-        self.0.record(Action::RemovedRemoteConfig);
-        Ok(())
-    }
-}
-
-/// `claude` in the world.
-pub struct FakeClaudeCli(Rc<World>);
-
-impl ClaudeCli for FakeClaudeCli {
-    async fn run(&self, command: &ClaudeCommand) -> Result<String, PortError> {
-        self.0.run_claude(command).map_err(PortError::new)
+            .and_then(|env| env.get(name).cloned()))
     }
 }
 
@@ -776,30 +552,6 @@ impl Watcher for FakeWatcher {
 
     fn watch_rollouts(&self, _folder: &Path, events: EventSender) -> Result<(), PortError> {
         self.0.rollout_watchers.borrow_mut().push(events);
-        Ok(())
-    }
-}
-
-/// The attach markers in the world, by terminal key.
-pub struct FakeAttachMarkers(Rc<World>);
-
-impl AttachMarkers for FakeAttachMarkers {
-    fn mark(&self, key: &TerminalKey) -> Result<(), PortError> {
-        self.0.remote(|remote| {
-            remote.markers.insert(key.to_string());
-        });
-        Ok(())
-    }
-
-    fn unmark(&self, key: &TerminalKey) -> Result<(), PortError> {
-        self.0.remote(|remote| {
-            remote.markers.remove(key.as_str());
-        });
-        Ok(())
-    }
-
-    fn clear(&self) -> Result<(), PortError> {
-        self.0.remote(|remote| remote.markers.clear());
         Ok(())
     }
 }

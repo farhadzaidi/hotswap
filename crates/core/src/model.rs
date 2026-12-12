@@ -1,4 +1,4 @@
-//! Apps, services, accounts, and their names, and the IDs the apps give their sessions, threads, and jobs.
+//! Apps, services, accounts, and their names, and the IDs the apps give their sessions and threads.
 
 use std::borrow::Borrow;
 use std::fmt;
@@ -316,11 +316,6 @@ app_id!(
 app_id!(
     /// A Codex thread, as its rollout file and `codex` name it.
     ThreadId
-);
-
-app_id!(
-    /// A Claude Code background job, as `claude --bg` prints it and its job folder is named.
-    JobId
 );
 
 /// A Codex session and its thread share one ID.

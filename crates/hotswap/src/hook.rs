@@ -78,10 +78,7 @@ fn turn_end(args: &[String], input: &[u8], var: impl Fn(&str) -> Option<OsString
     };
     let app: App = app.parse().ok()?;
     let event = HookEvent::parse(app, event)?;
-    // The remote config's own hooks run with `CLAUDE_CONFIG_DIR` set on purpose.
-    if !event.is_remote()
-        && session::hook::bypasses_saved_login(app, |name| var(name).is_some_and(|value| !value.is_empty()))
-    {
+    if session::hook::bypasses_saved_login(app, |name| var(name).is_some_and(|value| !value.is_empty())) {
         return None;
     }
     let Input {
@@ -106,7 +103,6 @@ fn turn_end(args: &[String], input: &[u8], var: impl Fn(&str) -> Option<OsString
         waits: event.waits(app, headless),
         app_pid: text(session::hook::APP_PID_VAR).and_then(|pid| pid.parse().ok()),
         environment: None,
-        remote: event.is_remote(),
     })
 }
 
@@ -160,21 +156,8 @@ mod tests {
                 waits: true,
                 app_pid: Some(4242),
                 environment: None,
-                remote: false,
             }
         );
-    }
-
-    #[test]
-    fn the_remote_configs_hooks_report_a_remote_turn_that_does_not_wait() {
-        let vars = env(&[("CLAUDE_CONFIG_DIR", "/data/claude-remote")]);
-        let failure = turn_end(&args(&["claude-code", "remote-stop-failure"]), INPUT, &vars).unwrap();
-        assert!(failure.remote);
-        assert!(!failure.waits);
-        assert_eq!(failure.outcome, TurnOutcome::UsageLimit);
-        let stop = turn_end(&args(&["claude-code", "remote-stop"]), INPUT, &vars).unwrap();
-        assert_eq!((stop.remote, stop.outcome), (true, TurnOutcome::Completed));
-        assert!(turn_end(&args(&["claude-code", "stop"]), INPUT, &vars).is_none());
     }
 
     #[test]
@@ -209,6 +192,7 @@ mod tests {
     fn a_session_that_bypasses_the_saved_login_makes_no_turn_end() {
         let hook = args(&["claude-code", "stop"]);
         assert!(turn_end(&hook, INPUT, env(&[("ANTHROPIC_API_KEY", "sk")])).is_none());
+        assert!(turn_end(&hook, INPUT, env(&[("CLAUDE_CONFIG_DIR", "/elsewhere")])).is_none());
         assert!(turn_end(&hook, INPUT, env(&[("ANTHROPIC_API_KEY", "")])).is_some());
     }
 

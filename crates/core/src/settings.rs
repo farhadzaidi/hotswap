@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::model::{AccountKey, App};
-use crate::remote::setup::RemoteSettings;
 
 /// How long after a switch every running Claude Code session uses the new login. Sessions re-read the
 /// login at most every 30 seconds.
@@ -37,9 +36,6 @@ pub struct Settings {
     reserves: BTreeMap<App, BTreeSet<AccountKey>>,
     pub paths: Paths,
     pub debug: DebugSettings,
-    /// The orchestrator's folder, mode, and title, once remote is set up.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub remote: Option<RemoteSettings>,
 }
 
 impl Default for Settings {
@@ -50,7 +46,6 @@ impl Default for Settings {
             reserves: BTreeMap::new(),
             paths: Paths::default(),
             debug: DebugSettings::default(),
-            remote: None,
         }
     }
 }

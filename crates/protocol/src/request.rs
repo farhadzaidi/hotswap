@@ -4,7 +4,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::{App, ResetKind};
-use crate::remote::{HostSession, SessionSelector};
 use crate::session::{SessionRef, TurnEnded};
 use crate::settings::{AutoSwapSetting, EarlySwitch};
 
@@ -138,78 +137,6 @@ pub enum Request {
         #[serde(default)]
         environment: Option<Environment>,
     },
-    /// Remote as it stands: whether it runs, the orchestrator, and the remote and local sessions.
-    #[serde(rename = "remote.status")]
-    RemoteStatus,
-    /// Sets remote up on a saved account, or changes the orchestrator's folder, mode, or title. `null`
-    /// keeps a choice.
-    #[serde(rename = "remote.setup")]
-    RemoteSetup {
-        /// The saved `claude-code` account to sign the remote config in to, by name.
-        #[serde(default)]
-        account: Option<String>,
-        #[serde(default)]
-        folder: Option<String>,
-        #[serde(default)]
-        mode: Option<String>,
-        #[serde(default)]
-        title: Option<String>,
-        /// The folder the client runs in, which the orchestrator works in the first time.
-        #[serde(default)]
-        cwd: Option<String>,
-        /// The person confirmed an account that isn't a reserve account.
-        #[serde(default)]
-        confirm_unreserved: bool,
-        /// The client ran the sign-in step, whatever became of it.
-        #[serde(default)]
-        after_sign_in: bool,
-    },
-    /// Makes local sessions remote, and tells a host how to make its own remote.
-    #[serde(rename = "remote.on")]
-    RemoteOn {
-        /// `null` names none of the running sessions, only `host_sessions`.
-        #[serde(default)]
-        sessions: Option<SessionSelector>,
-        #[serde(default)]
-        host_sessions: Vec<HostSession>,
-    },
-    /// Makes remote sessions local, and tells a host how to make its own local; with `stop`, then stops the
-    /// orchestrator.
-    #[serde(rename = "remote.off")]
-    RemoteOff {
-        #[serde(default)]
-        sessions: Option<SessionSelector>,
-        #[serde(default)]
-        host_sessions: Vec<HostSession>,
-        #[serde(default)]
-        stop: bool,
-        /// The client's own process ID, to tell whether it runs inside the orchestrator.
-        #[serde(default)]
-        caller_pid: Option<u32>,
-    },
-    /// Starts a new remote session in a folder.
-    #[serde(rename = "remote.new")]
-    RemoteNew {
-        folder: String,
-        #[serde(default)]
-        title: Option<String>,
-    },
-    /// Undoes setup.
-    #[serde(rename = "remote.remove")]
-    RemoteRemove {
-        #[serde(default)]
-        caller_pid: Option<u32>,
-    },
-    /// The command that shows a background session in a terminal: one named, or the one queued for a
-    /// terminal.
-    #[serde(rename = "remote.attach")]
-    RemoteAttach {
-        #[serde(default)]
-        session: Option<String>,
-        /// A terminal key, from the shell hook.
-        #[serde(default)]
-        queued: Option<String>,
-    },
     /// Stops the daemon once it has answered.
     #[serde(rename = "daemon.shutdown")]
     DaemonShutdown,
@@ -217,7 +144,7 @@ pub enum Request {
 
 impl Request {
     /// Every request kind, in the order the API reference lists them.
-    pub const KINDS: [&'static str; 25] = [
+    pub const KINDS: [&'static str; 18] = [
         "accounts.list",
         "accounts.use",
         "accounts.next",
@@ -235,21 +162,12 @@ impl Request {
         "sign_in.finish",
         "sign_in.cancel",
         "events.subscribe",
-        "remote.status",
-        "remote.setup",
-        "remote.on",
-        "remote.off",
-        "remote.new",
-        "remote.remove",
-        "remote.attach",
         "daemon.shutdown",
     ];
 
     /// The optional request fields added after their request kind, as `<request kind>.<field>`.
-    pub const FIELDS: [&'static str; 2] = [Self::TURN_ENDED_REMOTE, Self::RESET_KIND];
+    pub const FIELDS: [&'static str; 1] = [Self::RESET_KIND];
 
-    /// A turn end's `remote`.
-    const TURN_ENDED_REMOTE: &'static str = "session.turn_ended.remote";
     /// A reset's `kind`.
     const RESET_KIND: &'static str = "accounts.reset.kind";
 
@@ -257,10 +175,8 @@ impl Request {
     /// that it sets. A daemon without a field's capability would ignore the field.
     pub fn needs(&self) -> Vec<&'static str> {
         let mut needs = vec![self.kind()];
-        match self {
-            Request::SessionTurnEnded(TurnEnded { remote: true, .. }) => needs.push(Self::TURN_ENDED_REMOTE),
-            Request::AccountsReset { kind: Some(_), .. } => needs.push(Self::RESET_KIND),
-            _ => {}
+        if let Request::AccountsReset { kind: Some(_), .. } = self {
+            needs.push(Self::RESET_KIND);
         }
         needs
     }
@@ -285,13 +201,6 @@ impl Request {
             Request::SignInFinish { .. } => "sign_in.finish",
             Request::SignInCancel { .. } => "sign_in.cancel",
             Request::EventsSubscribe { .. } => "events.subscribe",
-            Request::RemoteStatus => "remote.status",
-            Request::RemoteSetup { .. } => "remote.setup",
-            Request::RemoteOn { .. } => "remote.on",
-            Request::RemoteOff { .. } => "remote.off",
-            Request::RemoteNew { .. } => "remote.new",
-            Request::RemoteRemove { .. } => "remote.remove",
-            Request::RemoteAttach { .. } => "remote.attach",
             Request::DaemonShutdown => "daemon.shutdown",
         }
     }

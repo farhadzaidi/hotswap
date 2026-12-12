@@ -5,7 +5,6 @@ use hotswap_core::model::{App, Service};
 use hotswap_core::output::messages;
 use hotswap_core::session::hook::{HeadlessStop, SESSION_ID_VAR};
 use hotswap_core::usage::{Usage, Window};
-use hotswap_engine::ports::ProcessInfo;
 use hotswap_protocol::request::Request;
 use hotswap_protocol::settings::AutoSwapSetting;
 use hotswap_sandbox::{Scenario, Verdict, headless, name, stop, stop_failure};
@@ -26,15 +25,8 @@ async fn personal_out() -> Scenario {
 
 /// A headless Claude Code process, started by session `starter`.
 fn headless_process(s: &Scenario, pid: u32, starter: &str) {
-    s.world.add_process(
-        pid,
-        ProcessInfo {
-            command: "claude".into(),
-            tty: None,
-            parent: None,
-        },
-        [(SESSION_ID_VAR.to_owned(), starter.to_owned())],
-    );
+    s.world
+        .add_process(pid, [(SESSION_ID_VAR.to_owned(), starter.to_owned())]);
 }
 
 fn stopped(session: &str, at: jiff::Timestamp) -> HeadlessStop {

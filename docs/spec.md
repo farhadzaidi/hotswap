@@ -9,7 +9,8 @@ This file says what hotswap does. [architecture.md](architecture.md) says how it
 guides the build. When the build is done, docs that describe the code as it is replace it.
 
 Each requirement has an ID, such as `PICK-03`, for review and coverage tracking. IDs never appear in
-code or test names.
+code or test names. A retired ID is never used again, and neither are the retired prefixes `RC` and
+`REMOTE`.
 
 ## Contents
 
@@ -31,21 +32,19 @@ code or test names.
 16. [Headless Claude Code sessions](#headless-claude-code-sessions-headless)
 17. [Codex auto-swap](#codex-auto-swap-codex)
 18. [Claude desktop app](#claude-desktop-app-desk)
-19. [Remote Control](#remote-control-rc)
-20. [Remote](#remote-remote)
-21. [Commands](#commands-cli)
-22. [The list](#the-list-list)
-23. [Settings](#settings-set)
-24. [Daemon and hook client](#daemon-and-hook-client-dmn)
-25. [API](#api-api)
-26. [Install, uninstall, doctor](#install-uninstall-doctor-inst)
-27. [Secrets and privacy](#secrets-and-privacy-sec)
-28. [Log](#log-log)
-29. [Platforms](#platforms-plat)
-30. [Performance](#performance-perf)
-31. [Testing and the sandbox](#testing-and-the-sandbox-test)
-32. [Assumptions about other tools](#assumptions-about-other-tools)
-33. [Open questions](#open-questions)
+19. [Commands](#commands-cli)
+20. [The list](#the-list-list)
+21. [Settings](#settings-set)
+22. [Daemon and hook client](#daemon-and-hook-client-dmn)
+23. [API](#api-api)
+24. [Install, uninstall, doctor](#install-uninstall-doctor-inst)
+25. [Secrets and privacy](#secrets-and-privacy-sec)
+26. [Log](#log-log)
+27. [Platforms](#platforms-plat)
+28. [Performance](#performance-perf)
+29. [Testing and the sandbox](#testing-and-the-sandbox-test)
+30. [Assumptions about other tools](#assumptions-about-other-tools)
+31. [Open questions](#open-questions)
 
 ## Terms
 
@@ -74,13 +73,6 @@ code or test names.
 | Client | A program that talks to the daemon through the API: a command, the hook client, or a host. |
 | Host | Any other client, such as a GUI that shows accounts and usage, or an app that runs its own Claude Code or Codex sessions. |
 | Verdict | The daemon's answer when a session's turn ends: continue, with a message for the session, or done. |
-| Remote config | A second Claude Code config folder, signed in to one account that switches never touch (`REMOTE-01`). |
-| Remote account | The account the remote config is signed in to, usually a reserve account. |
-| Background session | A Claude Code session started with `claude --bg`, which Claude Code's own background process for its config runs without a terminal; `claude attach` shows it in one. |
-| Remote session | A background session on the remote config with Remote Control on, so it stays in the Claude app across switches. |
-| Local session | A session on Claude Code's own config, under whichever account is active. |
-| Orchestrator | The remote session hotswap keeps running, which you open from the Claude app to run commands on the machine (`REMOTE-24`). |
-| Shell hook | Lines a shell loads from its startup file that show a moved session again in its terminal at the next prompt (`REMOTE-32`). |
 
 ## Apps (`APP`)
 
@@ -198,7 +190,8 @@ code or test names.
 
   When hotswap saves a known account while `~/.claude.json` names a different account (a stale copy
   that a running session wrote back), it keeps the `oauthAccount` from the account's saved login.
-  Each login is always saved under its own account.
+  Each login is always saved under its own account, so switching to another account and back keeps
+  the account's device enrollment.
 - **LOGIN-10** A saved `claude-desktop` login holds the `oauth:` entries of the app's `config.json`
   and the app's whole `Cookies` database.
 - **LOGIN-11** A saved `codex` login holds the text of `auth.json`. hotswap accepts only ChatGPT
@@ -850,378 +843,6 @@ session until you answer it. So hotswap switches before the active account reach
   - When every unexpired token is rejected, the login is signed out.
   - When it has no unexpired token, its usage is unknown.
 
-## Remote Control (`RC`)
-
-Claude Code's Remote Control registers a session under the account Claude Code is signed in to. When
-that account changes, Claude Code shuts down each running session's Remote Control for good. The Claude
-mobile and desktop apps show one account at a time, so a switch takes your sessions off the phone. Remote
-(`REMOTE`) keeps sessions in the app across switches.
-
-- **RC-08** The Remote Control device enrollment is saved and restored with each account's login
-  (`LOGIN-09`). Switching to another account and back keeps the enrollment.
-
-`RC-01` to `RC-07` and `RC-09` to `RC-17` described turning Remote Control on and off by typing
-`/remote-control` into terminals. hotswap no longer types into terminals; they are retired.
-
-## Remote (`REMOTE`)
-
-Remote keeps Claude Code sessions in the Claude app while hotswap switches the shared login. A **remote**
-session runs on a second Claude Code config folder, signed in to one account that switches never touch,
-with Remote Control on, so the Claude app reaches it. A **local** session runs on Claude Code's own
-config, under whichever account is active. A remote session is a Claude Code **background session**
-(`claude --bg`), which Claude Code's own background process runs without a terminal; `claude attach`
-shows it in one. The **orchestrator** is a remote session hotswap keeps running, which you open from the
-Claude app to run commands on the machine.
-
-Moves never type into a terminal. A move stops the session and resumes its conversation as a background
-session on the other config. An opt-in shell prompt hook then shows it again in the terminal it ran in.
-
-| Command | What it does |
-| --- | --- |
-| `remote` | Whether remote runs, the remote and local sessions, their links, and how to attach to each (`REMOTE-10`). |
-| `remote <session>\|all` | Make sessions remote (`REMOTE-12`). |
-| `remote new <folder> [--title <title>]` | Start a new remote session in a folder (`REMOTE-29`). |
-| `remote off [<session>]` | Make sessions local; with no session, every one, and stop the orchestrator (`REMOTE-14`). |
-| `remote attach <session>` | Show a background session in this terminal (`REMOTE-31`). |
-| `remote setup [<name>] [--folder <dir>] [--mode <mode>] [--title <title>]` | Set remote up on a saved account, or change the orchestrator's folder, mode, or title (`REMOTE-02`). |
-| `remote remove` | Undo setup (`REMOTE-33`). |
-| `init zsh\|bash\|fish\|pwsh` | Print the shell hook (`REMOTE-32`). |
-
-### The remote config
-
-- **REMOTE-01** The remote config is the folder `claude-remote` in hotswap's state folder (`PLAT-01`).
-  Claude Code keeps a separate login per config folder, so hotswap's switches, which write Claude Code's
-  own login, never reach it. Remote Control registers its sessions under the remote account, which
-  therefore stays in the Claude app. hotswap reads the remote account from `oauthAccount` in the
-  folder's `.claude.json`. The remote account stays in the rotation: when it is a saved reserve account,
-  hotswap still switches Claude Code to it when every other account is out.
-- **REMOTE-03** Setup mirrors your Claude Code setup into the remote config. Without it, a session there
-  would miss its conversations, settings, and trusted folders:
-  - It links `projects` to `~/.claude/projects`, which holds conversations and memory. A session
-    resumes in either config only because both share it. Setup is refused while the remote config has
-    a `projects` folder of its own.
-  - It links `CLAUDE.md`, `skills`, `agents`, `commands`, and `plugins` when they exist. An entry the
-    remote config already has as its own stays, and setup names it.
-  - It writes `settings.json` from `~/.claude/settings.json`, without hotswap's hooks, plus the remote
-    hooks (`REMOTE-16`). When your default mode or the orchestrator's mode is `bypassPermissions`, it
-    sets `skipDangerousModePermissionPrompt`.
-  - It copies into the remote config's `.claude.json` the trusted folders
-    (`projects.<path>.hasTrustDialogAccepted`) and `mcpServers` from `~/.claude.json`, and sets
-    `hasCompletedOnboarding` and `remoteDialogSeen`, which accepts the Remote Control consent screen
-    ahead of time. Every other key, such as its sign-in, stays.
-  - A file it would write with the same contents stays untouched.
-  - On macOS and Linux a link is a symbolic link. On Windows, which needs a privilege for those, a
-    folder is linked with a directory junction and a file with a hard link.
-
-  The daemon mirrors again each time it starts while remote is set up, so installing a new build
-  refreshes the mirror (`INST-01`). `remote new` mirrors again before it checks its folder's trust.
-- **REMOTE-07** Every `claude` that hotswap runs for remote runs without the variables a Claude Code
-  session passes to the processes it starts: `CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`,
-  `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN`,
-  `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_EXECPATH`, `CLAUDE_PID`,
-  `CLAUDE_CODE_BRIDGE_SESSION_ID`, and `CLAUDE_EFFORT`. On the remote config it sets `CLAUDE_CONFIG_DIR`
-  to the remote config; on your own config it removes `CLAUDE_CONFIG_DIR`. A `claude` started with those
-  variables takes itself for a child session: it stops saving its transcript, and resume breaks.
-- **REMOTE-22** Claude Code runs every background session of a config under one background process of
-  that config, which starts with the first `claude` that needs it and keeps that `claude`'s environment.
-  Each background session takes its environment from that process, not from the command that started
-  it. hotswap starts the process itself, by running `claude` with the environment of `REMOTE-07`, so no
-  session inherits a session's variables.
-
-### Setting up
-
-- **REMOTE-02** `hotswap remote setup [<name>] [--folder <dir>] [--mode <mode>] [--title <title>]` sets
-  remote up on the saved `claude-code` account `<name>`, and keeps its choices in `settings.json` under
-  `remote` (`SET-07`):
-  - **folder:** where the orchestrator works. The command's folder the first time, else the one kept.
-  - **mode:** the orchestrator's permission mode, one of `acceptEdits`, `auto`, `bypassPermissions`,
-    `default`, `dontAsk`, and `plan`. Your own `permissions.defaultMode` in `~/.claude/settings.json` the
-    first time, else `default`.
-  - **title:** the orchestrator's name in the Claude app, `Remote orchestrator` unless given.
-
-  It refuses your home folder, where Claude Code never saves folder trust, and a folder that Claude Code
-  doesn't trust: neither it nor a folder above it has `hasTrustDialogAccepted` under `projects` in
-  `~/.claude.json`. Running it again is safe. `--folder`, `--mode`, and `--title` change only those
-  choices and never sign in.
-- **REMOTE-04** The remote account:
-  1. While the remote config isn't signed in, setup needs `<name>`, a saved `claude-code` account.
-     Without one, or with a name hotswap hasn't saved, it lists the saved accounts with each reserve
-     account marked, and an example command with a reserve account when there is one.
-  2. An account that isn't a reserve account needs a confirmation first. setup says what a reserve
-     account is and how to make one, and asks `Use <name> for remote anyway? [y/N]`. No, Enter, or no
-     terminal changes nothing.
-  3. setup says `Sign in as <email> (<name>) in the browser window that opens.`, then runs `claude auth
-     login --email <email>` in its terminal with the environment of `REMOTE-07`, which fills the email in
-     on the login page. Without a terminal it says to run setup in one. hotswap never sees that login
-     (`SEC-01`).
-  4. After the sign-in it compares the account that signed in with `<name>`. When they differ, it signs
-     the remote config out (`claude auth logout`, and the login Claude Code keeps for that folder in the
-     password store), starts nothing, and names the account it expected and the one it got.
-  5. A sign-in cancelled with Ctrl-C, or that `claude auth login` ends with an error, says it was
-     cancelled and how `claude auth login` ended. When `claude` can't run, it says the sign-in failed and
-     why. One that ends without a login says it didn't complete.
-  6. A first setup that doesn't end signed in to `<name>` keeps no remote settings and removes the remote
-     config folder.
-  7. Once the remote config is signed in, a name is optional. The signed-in account's name works like no
-     name. Another account is refused: setup changes nothing, shows the signed-in account and the one
-     asked for, and says to run `remote remove`, then `remote setup <name>`.
-- **REMOTE-05** Once the remote config is signed in, setup keeps the settings and starts the
-  orchestrator when it doesn't run, or restarts it when its folder, mode, or title changed
-  (`REMOTE-25`). It prints a checklist (`REMOTE-34`):
-  - `Account`: `<email> (<name> · reserve)`, with `, not a reserve account` and a warning mark for a
-    saved account that isn't one;
-  - `Remote config`, as a warning, when it keeps its own entries (`REMOTE-03`);
-  - `Orchestrator`: `"<title>" in <folder>, <mode> mode · <state>`, where the state is `starting`,
-    `restarted`, `connecting`, or `connected`, and `, new conversation` when it started one;
-  - after a first setup, `Next:` and `in the Claude app (<email>), open "<title>" in the Code tab`, then
-    how to change the folder, mode, or title, dimmed.
-
-### The orchestrator
-
-- **REMOTE-24** The orchestrator is a background session on the remote config. hotswap starts it once
-  per conversation: `claude --bg --remote-control <title> --name <title> --permission-mode <mode>
-  --append-system-prompt <job> <message>`, in its folder. Both names are the same text, since Claude
-  Code keeps only `--name` for its later starts. The first message asks it to reply only `ready`.
-  hotswap records the session's background job ID from `claude`'s output, `backgrounded · <job ID>`, and
-  finds the orchestrator by that job ID and its process, never by name.
-- **REMOTE-25** Its job is a short text: what the orchestrator is for; the hotswap commands it runs
-  (`hotswap remote`, `hotswap remote <session>`, `hotswap remote off <session>`, `hotswap remote new
-  <folder>`); to reply in one or two lines, with the link when there is one, relaying hotswap's own words
-  when it reports a problem; and what it must never do: stop itself, run `hotswap remote off` without a
-  session, or run `hotswap remote remove`. Claude Code keeps a background conversation's system prompt
-  from its first start, so the job is fixed per conversation. hotswap keeps a hash of the job with the
-  conversation. A new folder or a changed job starts a new conversation, and hotswap stops the old one
-  and removes its job record (`claude rm`); the conversation itself stays. A changed mode or title stops
-  it, removes its job record, and resumes the same conversation with the new flags.
-- **REMOTE-26** hotswap restarts the orchestrator with `claude --bg --resume <id> <message>` and no
-  other flags: Claude Code then wakes the same session with the flags it was started with, Remote Control
-  and its name included. With any flag, Claude Code would start a copy under a new ID. hotswap never
-  removes the job record of a conversation it keeps. It restarts the orchestrator when:
-  - its process is gone: after 10 seconds, doubling for each run in a row that ended within a minute of
-    its start, up to 5 minutes. The message asks it to finish an answer it was writing, or else to reply
-    only `ready`;
-  - it has had no Remote Control connection for 2 minutes, or 15 minutes while busy: it is stopped first,
-    with the same message;
-  - the machine slept, seen as a check more than a minute late: once it is idle, the same way;
-  - its usage limit reset (`REMOTE-17`): once it is idle, with the message `[hotswap] The usage limit on
-    this account has reset. If a message went unanswered because of the limit, answer it now. Otherwise
-    reply only: ready.`
-- **REMOTE-27** While the orchestrator should run, the daemon checks it once a minute (`DMN-07`). It
-  should run from setup or a move until `remote off` without a session stops it, or `remote remove`
-  forgets it. The daemon logs each start and restart with its reason, and its link,
-  `https://claude.ai/code/<bridgeSessionId>`, when it first connects.
-- **REMOTE-28** When Claude Code's background process for a config ends, every background session of
-  that config ends within about a minute, unless a `claude` command starts the process again in time.
-  So while the orchestrator should run, the daemon checks both configs every 15 seconds. When a config
-  has background sessions running and the process named in its `daemon.status.json` (`supervisorPid`)
-  doesn't run as `claude`, the daemon runs `claude agents --json` there (`REMOTE-07`), which starts the
-  process again. It logs that it did. The orchestrator's own check restarts the orchestrator if it ended
-  anyway.
-
-### Sessions
-
-- **REMOTE-11** The remote sessions are the remote config's session status files with `kind` `bg`
-  whose process runs as `claude`, apart from the orchestrator. The local sessions are those of your own
-  config with `kind` `interactive` or `bg` whose process runs as `claude`. A background session's file
-  has its job ID (`jobId`); its process is a generic `claude` with no session flags, so its start time
-  tells it from a later process (`REMOTE-21`).
-- **REMOTE-10** `hotswap remote` shows one of three states:
-  - **Running:** a `REMOTE` heading, `reachable from the Claude app · <email> (<name> · reserve)`, then
-    the orchestrator and each remote session, one row each: a dot, the name, `connected` or `connecting`,
-    and the short ID, or for the orchestrator its folder and mode. A connected session has its link on
-    the next line. Each remote session has its attach command on a line of its own. Without remote
-    sessions, a dim line says `hotswap remote <session>` or `hotswap remote new <folder>` adds one.
-  - **Set up, stopped:** the same, with the orchestrator `set up, stopped` and `hotswap remote <session>
-    starts it again`.
-  - **Not set up:** `! Remote isn't set up`, with `Next:  hotswap remote setup <name>` in the folder the
-    orchestrator should work in. A remote config that isn't signed in counts as not set up.
-
-  When local sessions run, a `LOCAL` heading, `not reachable from the Claude app · hotswap remote
-  <session> makes one remote`, lists them, one per line, with the attach command of each background one.
-  Without the shell hook in the command's shell (`REMOTE-32`), a dim last line says how to add it.
-- **REMOTE-12** `hotswap remote <session>|all` makes local sessions remote, named as `REMOTE-35` says.
-  It starts the orchestrator when it doesn't run. Each session, all at once:
-  1. A session that waits on a prompt is skipped: stopping it would lose the question.
-  2. A session with no conversation yet (no `<id>.jsonl` under `~/.claude/projects`) is skipped: Claude
-     Code can't resume it in the background, nor give a background session a chosen ID.
-  3. hotswap reads its permission flags: `--dangerously-skip-permissions`,
-     `--allow-dangerously-skip-permissions`, and `--permission-mode <mode>` (or `=<mode>`). An
-     interactive session's come from its command line; a background session's from the flags its job
-     record saved (`respawnFlags` in `<config>/jobs/<job ID>/state.json`).
-  4. It queues an attach for each terminal that shows the session (`REMOTE-30`), before anything stops.
-  5. It stops the session: an interactive one with SIGTERM, then SIGKILL after 10 seconds; a background
-     one by stopping its attach clients the same way, then with `claude stop <job ID>`, then by signal
-     when it still runs 10 seconds later. It confirms the process exited (`REMOTE-21`): Claude Code
-     starts a copy of a conversation that a running process still has open. A session that doesn't exit
-     is skipped with `it did not stop`. A stopped background session's job record is removed
-     (`claude rm`).
-  6. It removes any job record the remote config has left for the session, since with one, a resume
-     with flags starts a copy.
-  7. It resumes the session on the remote config: `claude --bg --resume <id> --remote-control <name>
-     --name <name> <flags> <message>`, in the session's folder (`REMOTE-07`). `<name>` is the session's
-     name, or its short ID.
-  8. It waits up to 60 seconds for the session's status file on the remote config, with a
-     `bridgeSessionId`.
-
-  The results are `now remote`, with the link; `skipped: <why>`; `now remote, but Remote Control did not
-  connect`; `stopped, but it did not start again; run claude --resume <id> to continue it`; and, when
-  `claude` itself can't run, `stopped, but hotswap couldn't run claude to move it; run claude --resume
-  <id> to continue it`. A session that is remote now also gets its attach command, unless its terminal
-  claimed the queued attach already (`REMOTE-30`). The daemon carries the move out, so a command that
-  runs inside a session can move that session: the command ends with it, and the log and the events
-  still get the result.
-- **REMOTE-13** The continue message is:
-
-  > [hotswap] hotswap stopped this session to move it to another account. Continue what you were
-  > doing. If you had background work running, check whether it finished, and restart it if needed.
-
-  Unsent text in the session's input box is not carried along.
-- **REMOTE-14** `hotswap remote off [<session>]` makes remote sessions local, each as `REMOTE-12` does
-  with these differences:
-  - it stops the session on the remote config and removes its job record there;
-  - Claude Code reconnects a resumed session to the Remote Control session its transcript or job record
-    names last. So, with the job record gone, hotswap appends the record that `/remote-control` →
-    "Disconnect this session" writes, `{"type":"bridge-session","sessionId":"<id>","bridgeSessionId":"",
-    "lastSequenceNum":0}`, to the session's transcript, and the session resumes with Remote Control off;
-  - it resumes it on your own config without `--remote-control`: `claude --bg --resume <id> --name
-    <name> <flags> <message>`, and waits for its status file there;
-  - the result is `now local`.
-
-  Without a session, it makes every remote session local, then stops the orchestrator and its checks.
-  The orchestrator's conversation, its job record, the remote config, and its sign-in stay; a move or
-  `remote setup` starts it again. Run inside the orchestrator (`REMOTE-36`), it leaves the orchestrator
-  running and says so. The orchestrator can't be named: hotswap keeps it running.
-- **REMOTE-29** `hotswap remote new <folder> [--title <title>]` starts a new remote session in
-  `<folder>`: `claude --bg --remote-control <title> --name <title> --permission-mode <mode> <message>` on
-  the remote config, with the orchestrator's mode. The title is the folder's name unless given. It
-  refuses a folder that isn't one, and a folder the remote config doesn't trust after the mirror
-  (`REMOTE-03`), since the trust prompt would wait where nobody sees it. It waits up to 60 seconds for
-  the session to connect, then prints `<title> (in <folder>): new remote session` with its link and its
-  attach command. It works inside the orchestrator.
-- **REMOTE-21** hotswap signals a process only while its pid still runs the process hotswap chose. When
-  it chooses a session, or a session's attach client, it reads the process on its pid: its command line
-  and when it started. Right before each signal, it reads them again:
-  - the same command line and start time: the pid still runs it, and gets the signal;
-  - no process, or another one: the process is gone, and a new one took its pid. It counts as stopped,
-    and hotswap forgets the pid and never signals it;
-  - when the process can't be read, it gets no signal, and counts as not stopped.
-
-  The start time is what tells a reused pid apart: a session started as plain `claude`, and every
-  background session, has the same command line as the next one.
-- **REMOTE-35** A command names a session by its Claude Code session name, or else by the start of its
-  ID, among the sessions it acts on: local ones for `remote <session>`, remote ones for `remote off`, and
-  background ones of either config for `remote attach`. A name that matches several is refused with each
-  one's `<name> (<short id>)`, or its short ID alone when it has no name, and "use more of the ID". A
-  name that matches none is refused with the running sessions.
-- **REMOTE-36** A command runs inside the orchestrator when the orchestrator's process is among the
-  command's parent processes. The client sends its own pid for that check.
-
-### Back in the terminal
-
-- **REMOTE-30** A move queues an attach for each terminal that shows the session: the terminal of an
-  interactive session's process, or of each `claude attach` process of a background session (`claude
-  attach <job ID>` or `claude attach <name>`). Its **terminal key** is the process's tty without `/dev/`,
-  each `/` as `_` (`ttys004`, `pts_3`). On Windows, which has no tty, it is `pid-<pid>` of the process's
-  parent, the shell that started it.
-  - The daemon queues the attach before it stops anything: the shell shows its prompt the moment the
-    process exits, and the hook looks only then.
-  - A queued attach is a file, `attach/<key>` in hotswap's state folder, which the shell hook checks
-    for, and the session it names, which only the daemon knows.
-  - It ends 2 minutes after it was queued, when a terminal claims it, or when the move doesn't start the
-    session. So a tty that a new terminal reuses later never fires it. The daemon removes every queued
-    attach when it starts.
-  - A claim waits until the move has started the session, then gets its attach command. A claim of an
-    attach whose move failed gets nothing, with the move's result.
-- **REMOTE-31** `hotswap remote attach <session>` shows a running background session of either config
-  in this terminal: `claude attach <job ID>`, with the environment of `REMOTE-07` for its config. Ctrl+Z
-  detaches and leaves the session running; so does closing the terminal. The shell hook runs `hotswap
-  remote attach --queued <key>`, which claims the attach queued for its terminal, waits for it, and does
-  nothing when none is queued.
-- **REMOTE-32** `hotswap init zsh|bash|fish|pwsh` prints the shell hook for that shell, to load from its
-  startup file, such as `eval "$(hotswap init zsh)"` in `~/.zshrc`. hotswap never edits a shell's startup
-  files; `remote`, a move's result, and `doctor` say how to add the line. The hook:
-  - works out its terminal key once, when it loads;
-  - before each prompt, checks only whether `attach/<key>` exists, so a prompt costs no process;
-  - when it does, runs `hotswap remote attach --queued <key>`;
-  - sets `HOTSWAP_SHELL_HOOK` to the shell's name, which `doctor` and `remote` look for.
-
-  The hook runs only at a prompt, so a session moved while its shell sat at a prompt shows again after
-  the next command; its attach command still works.
-
-### Removing remote
-
-- **REMOTE-33** `hotswap remote remove` undoes setup:
-  1. It makes every remote session local (`REMOTE-14`). While one stays remote, such as one that didn't
-     stop, it stops there, removes nothing else, and says why.
-  2. It stops the orchestrator, removes its job record, and forgets it.
-  3. It waits up to 15 seconds for the remote config's Claude Code background process to exit, so
-     nothing writes into the folder after it is gone. When it doesn't, it removes nothing else.
-  4. It signs the remote config out with `claude auth logout`, and removes the login Claude Code keeps
-     for that folder in the password store.
-  5. It deletes the remote config folder, the remote settings, and the remote state. Deleting the folder
-     removes its links, not what they point to, so your conversations stay. It never deletes a folder
-     that holds `~/.claude`.
-
-  It also cleans up a remote config that never signed in. It refuses to run inside the orchestrator,
-  which it would stop.
-
-### What remote commands print
-
-- **REMOTE-34** Every refused or failed remote command exits 1 and prints a checklist failure: a `✗`
-  headline, detail rows aligned in columns, commands dimmed and never in backticks, and a `Next:` line
-  with each step aligned under the first. `remote <session>`, `remote off`, `remote new`, and `remote
-  remove` print one `✓` or `✗` line per session, `<name> (<short id>): <result>`, or the short ID alone
-  for a session without a name, with its link and its attach command dimmed on lines under it, and exit 1
-  when any session failed. Colors appear only on a terminal, without `NO_COLOR`, from the list's palette
-  (`LIST-09`).
-
-### The remote account's limit
-
-- **REMOTE-16** The remote config's `settings.json` holds two hooks:
-  - `StopFailure`, with matcher `rate_limit`, running `hotswap hook claude-code remote-stop-failure`;
-  - `Stop`, running `hotswap hook claude-code remote-stop`.
-
-  Neither has `asyncRewake` or a timeout: the hook client sends `session.turn_ended` with `remote` on and
-  `waits` off (`API-49`), and exits at once. hotswap's switching hooks are not in the remote config, so
-  a limit there never switches the shared login, and `LIMIT-05` doesn't apply to these hooks.
-- **REMOTE-17** The daemon counts a remote turn end as the remote account's limit when it is a
-  `StopFailure`, or a `Stop` whose transcript ends on a usage-limit note hotswap has not handled
-  (`LIMIT-02`). Then:
-  1. The daemon reads the remote account's usage fresh. A reading with room means a short rate limit:
-     nothing moves, and the log says so.
-  2. When the turn was the orchestrator's, the daemon notes when the limit resets: when the reading's
-     first window is back, or 5 hours later when it can't tell. The orchestrator restarts then
-     (`REMOTE-26`).
-  3. When remote sessions run, it makes them local, as `remote off` does, including those waiting on a
-     prompt such as the usage-limit menu, at most once in 2 minutes. It counts a move-back toward that
-     only when it had sessions to move. The orchestrator stays.
-  4. It logs `claude-code: remote: the remote account reached its usage limit in session <id>; making
-     the remote sessions local`, then each session's result.
-
-### Hosts
-
-- **REMOTE-18** A host that runs its own Claude Code sessions, such as through the Agent SDK, names them
-  in a remote request's `host_sessions` (`API-69`, `API-70`). The daemon never stops or starts a host's
-  session. Each gets the result `host` with a `host_action`, which says what the host does itself:
-  - to make it remote: stop it, then start it again with the arguments, the variables to set and to
-    remove (`REMOTE-07`), and the continue message the daemon gives;
-  - to make it local: stop it first, then ask, so the daemon clears Remote Control in its transcript
-    (`REMOTE-14`); then start it again with the arguments and the variables to remove the daemon gives.
-
-  A host reports the turn ends of its remote sessions with `remote` on. When the remote account reaches
-  its limit (`REMOTE-17`), the verdict is `done` with the reason `remote_limit`, and the host makes its
-  session local itself.
-
-### Platforms
-
-- **REMOTE-19** Remote works on macOS, Linux, and Windows. On Windows the mirror links with junctions
-  and hard links (`REMOTE-03`), and a terminal's key is its shell's pid (`REMOTE-30`). Nothing of
-  remote needs a service of its own: the daemon starts and watches everything.
-
-`REMOTE-05` to `REMOTE-09`, `REMOTE-15`, and `REMOTE-20` described an always-on `claude remote-control`
-server, the hub, with its own background service and health record. The orchestrator replaces it;
-`REMOTE-05` is reused for setup's result, and the others are retired.
-
 ## Commands (`CLI`)
 
 - **CLI-01** The usage is `hotswap [app] <command>`. Without an app, a command acts on every app
@@ -1410,11 +1031,11 @@ server, the hub, with its own background service and health record. The orchestr
     `PLAT-02`). It is the same store hotswap uses on a machine with no password store.
 
   `hotswap debug` shows them, and `help` leaves them out.
-- **SET-07** The remote settings (`REMOTE-02`) live under `remote`: the orchestrator's folder, mode, and
-  title. A `name` kept by an earlier build reads as the title.
 - **SET-05** Reserve marks are stored by account key, so a rename keeps them.
 - **SET-06** The paths to the Claude desktop app, the Codex app, and the `codex` binary are settings,
   with defaults per OS (`PLAT`).
+
+`SET-07` is retired.
 
 ## Daemon and hook client (`DMN`)
 
@@ -1446,9 +1067,7 @@ server, the hub, with its own background service and health record. The orchestr
   hook client exits 0.
 - **DMN-07** While nothing happens, the daemon uses no CPU. Only a watched file changing, a request, or
   a timer it set wakes it. It sets timers for waits, and, only while a client subscribes to events, for
-  the next moment an app's entry changes by time alone (`API-46`), and, while the orchestrator should
-  run, for its check once a minute (`REMOTE-27`) and the check of Claude Code's background processes
-  every 15 seconds (`REMOTE-28`). A queued attach ends on a timer too (`REMOTE-30`). While Codex runs, its rollouts
+  the next moment an app's entry changes by time alone (`API-46`). While Codex runs, its rollouts
   change often, and the daemon reads them at most once a second (`CODEX-08`); while Codex is idle, they
   cost nothing.
 - **DMN-08** The daemon runs as a background service (`PLAT-01`), which starts it at login and restarts
@@ -1458,8 +1077,6 @@ server, the hub, with its own background service and health record. The orchestr
   The service records the `HOTSWAP_HOME` it was installed from, or none for the default home, and it
   counts as installed only for that home: hotswap starts the daemon through it, and `uninstall` removes
   it, only from there. Every other home starts its daemon directly.
-
-  Remote has no service of its own: the daemon starts and watches the orchestrator (`REMOTE-27`).
 
   On Windows the service is a Task Scheduler task that runs at your logon. Task Scheduler sets no
   variables, so the daemon gets your own environment variables (`PATH`, and `CODEX_HOME` if you set
@@ -1516,11 +1133,10 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   Anything else is breaking: removing or renaming a request, a field, or a value; changing a field's
   type or meaning; making an optional field required; and adding a result kind to an existing request.
 
-  The one exception is a **retired** request or field. It leaves the daemon's capabilities, a retired
-  request then answers `unknown_request`, and [api.md](api.md) lists it under "Retired" with what
-  replaced it. Since a client checks a capability before it relies on one (`API-11`), a client that
-  follows that rule sees the request gone, not changed. hotswap retires only what has had no client but
-  its own, as remote's first requests had.
+  The one exception is a **retired** request or field. It leaves the daemon's capabilities, and a
+  retired request then answers `unknown_request`. Since a client checks a capability before it relies
+  on one (`API-11`), a client that follows that rule sees the request gone, not changed. hotswap retires
+  only what has had no client but its own.
 - **API-11** The daemon's `hello` lists its capabilities: each request kind it handles, such as
   `accounts.use`; each event kind it sends, such as `event.switched`; and each optional request field
   added after its version began, as `<request kind>.<field>`. A client checks a capability before it
@@ -1630,11 +1246,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   `accounts.remove` do what their commands do (`SWITCH`, `ACCT`). Their results carry the account's
   entry, except that `accounts.remove` names the account by key and name. A switch's result also
   carries the account it switched from, and the warnings of `SWITCH-05`, each as a code and a message.
-  `accounts.use`'s `remote_control` field is retired (`API-10`): hotswap no longer types into terminals.
 - **API-34** `accounts.verify` lists the saved `claude-code` logins whose unexpired token belongs to
   another account, for `doctor` (`INST-05`).
-- **API-67** `terminals.check` is retired (`API-10`): hotswap no longer types into terminals, so they
-  need no setup step.
 - **API-66** `accounts.reset` spends one banked reset (`RESET-08`–`RESET-15`). It names the account,
   optionally the app, and what to spend: a `kind`, or a `reset_id`, not both. A request that names
   neither spends a full reset, as one with `kind` `full` does, so no request spends a Fable reset or
@@ -1692,19 +1305,6 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   | `sign_in_failed` | The sign-in left no login. | |
   | `no_such_sign_in` | The sign-in ID is unknown, or the sign-in ended. | |
   | `invalid_setting` | A value breaks a rule of `SET`. | |
-  | `remote_not_set_up` | `API-75`. | |
-  | `no_such_session` | `API-75`. | the sessions running |
-  | `ambiguous_session` | `API-75`. | the sessions it matches |
-  | `orchestrator_session` | `API-75`. | |
-  | `inside_orchestrator` | `API-75`. | |
-  | `folder_refused` | `REMOTE-02`, `REMOTE-29`: the home folder, a folder Claude Code doesn't trust, or not a folder. | the folder and why |
-  | `remote_projects_folder` | `REMOTE-03`. | |
-  | `remote_account_needed` | `REMOTE-04`: setup needs a saved account to sign in to. | the name given, if any, and the saved accounts |
-  | `remote_account_not_reserve` | `REMOTE-04`: the account isn't a reserve account, and the request didn't confirm it. | the account |
-  | `remote_other_account` | `REMOTE-04`: the remote config is signed in to another account. | both accounts |
-  | `wrong_remote_account` | `REMOTE-04`: the sign-in ended on another account, which hotswap signed out. | both accounts |
-  | `remote_sign_in_incomplete` | `REMOTE-04`: the sign-in ended without a login. | |
-  | `remote_did_not_stop` | `REMOTE-33`: a process of remote didn't stop, so nothing else was removed. | |
   | `shutting_down` | The daemon stops before it answers. | |
   | `internal` | `API-40`. | |
 
@@ -1732,9 +1332,6 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   | `session_waiting` | A session waits for the first account back (`WAIT-01`). |
   | `session_resumed` | hotswap woke a session or continued a Codex thread. |
   | `reset_spent` | A client spent a banked reset (`API-66`): the app, the account, and the reset. |
-  | `remote_moved` | Sessions were made remote (`API-76`). |
-  | `remote_moved_back` | Sessions were made local (`API-76`). |
-  | `orchestrator_changed` | The orchestrator's state or link changed (`API-76`). |
   | `daemon_stopping` | The daemon stops cleanly. |
 
 - **API-44** Each event carries `seq`, which counts the subscription's events from 1, and the time. A
@@ -1761,8 +1358,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   - the outcome: `completed`, or `usage_limit` when the turn failed at a usage limit;
   - whether the client waits for the verdict (`waits`, on unless set);
   - `environment` (`API-30`);
-  - from a hook client, the ID of the app's process that ran the hook (`CLAUDE_PID`);
-  - `remote`, when the session runs on the remote config (`API-77`).
+  - from a hook client, the ID of the app's process that ran the hook (`CLAUDE_PID`).
 - **API-50** The daemon applies the same rules to every client: `LIMIT`, `WAKE`, `WAIT`, `EARLY`,
   `HEADLESS`, and `CODEX`. A `completed` turn whose transcript ends on an unhandled usage-limit note
   (`LIMIT-02`) or Codex limit marker (`CODEX-01`) counts as a limit. An `environment` that bypasses the
@@ -1808,8 +1404,6 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   | `claude-code stop-failure`, interactive | `usage_limit` | on |
   | `claude-code stop-failure`, headless (`HEADLESS-01`) | `usage_limit` | off: its exit code can't wake the session (`HEADLESS-03`) |
   | `codex stop` | `completed` | off: the switch may quit the app that ran it (`CODEX-01`) |
-  | `claude-code remote-stop` | `completed`, with `remote` | off: making sessions local stops the session that ran it (`REMOTE-16`) |
-  | `claude-code remote-stop-failure` | `usage_limit`, with `remote` | off, as above |
 
   It turns `continue` into exit code 2 with the message, and anything else into exit code 0
   (`DMN-04`).
@@ -1872,60 +1466,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   (`SIGNIN-04`). It cancels the sign-in when the step fails, can't start, or is stopped with Ctrl-C,
   which ends the step's program but not the command.
 
-### Remote
-
-- **API-68** `remote.status` answers `remote_status`: the remote settings; the remote account (its
-  email, its key and name when saved, and whether it is a reserve account); the state (`not_set_up`,
-  `stopped`, or `running`); the orchestrator (`stopped`, `connecting`, or `connected`, its link, its job
-  ID, and the daemon's last restart of it, with when and why); the remote sessions; and the local
-  sessions (`REMOTE-10`, `REMOTE-11`). Each session has its ID, name, folder, job ID for a background
-  one, whether Remote Control is connected, its link, and its attach command (`REMOTE-31`) when it is a
-  background session. Before setup, it answers with no settings.
-- **API-69** `remote.on` makes the local sessions it names remote, or every one with `all`
-  (`REMOTE-12`), and gives a host the move for each of `host_sessions` (`REMOTE-18`). It answers
-  `remote_moved` with each session's result: its outcome code, the message the CLI prints, its link, its
-  attach command, whether its terminal claimed the queued attach, and for a host's session the
-  `host_action`.
-- **API-70** `remote.off` makes the remote sessions it names local, or every one with `all`
-  (`REMOTE-14`), and gives a host the move for each of `host_sessions`. With `stop` on, it then stops the
-  orchestrator, unless the request comes from inside it (`REMOTE-36`). It answers `remote_moved_back`
-  with each session's result, as `remote.on` does, and what became of the orchestrator.
-- **API-71** `remote.new` starts a new remote session in a folder, with an optional title
-  (`REMOTE-29`), and answers `remote_moved` with its result.
-- **API-72** `remote.setup` takes the account's name, the folder, the mode, the title, the client's
-  folder, `confirm_unreserved`, and `after_sign_in`, each optional (`REMOTE-02`, `REMOTE-04`). It answers
-  `remote_set_up`: the settings; the entries the mirror kept as the remote config's own; the remote
-  account; the orchestrator's state; and while the remote config isn't signed in, the sign-in step to
-  run (`run`, as `API-60`) and the account it must sign in to. The client runs the step, then sends
-  `remote.setup` again with `after_sign_in` on, whatever became of the step, so a first setup that didn't
-  sign in is undone.
-- **API-73** `remote.remove` undoes setup (`REMOTE-33`) and answers `remote_removed`: each session's
-  result, whether it stopped the orchestrator, signed the remote config out, and deleted the remote
-  config folder, or kept it because it holds `~/.claude`.
-- **API-74** `remote.attach` names a background session, or a terminal key with `queued` (`REMOTE-30`,
-  `REMOTE-31`). It answers `remote_attach` with the session and the `claude attach` command to run, or
-  for a terminal key, `nothing_queued`, with the move's result when its move failed. A queued attach is
-  answered once its move has started the session.
-- **API-75** A remote request before setup, or before the remote config is signed in, is refused with
-  `remote_not_set_up`, except `remote.status`, `remote.setup`, and `remote.remove`. A session name that
-  matches nothing is `no_such_session`, and one that matches several is `ambiguous_session`, with their
-  lines (`REMOTE-35`). Naming the orchestrator in `remote.off` is `orchestrator_session`. `remote.remove`
-  from inside the orchestrator is `inside_orchestrator`. Setup's and `remote.new`'s refusals of a folder
-  are `folder_refused`, and of a remote config with its own `projects` folder `remote_projects_folder`.
-  Setup's refusals about the account have codes of their own (`API-39`). A client sends `caller_pid`,
-  its own process ID, with `remote.off` and `remote.remove`, for the check of `REMOTE-36`.
-- **API-76** The events `remote_moved` (sessions made remote, with each session's result),
-  `remote_moved_back` (sessions made local: by `command`, or by `usage_limit` (`REMOTE-17`), with each
-  session's result), and `orchestrator_changed` (the orchestrator's state or link changed, with the
-  reason for a restart).
-- **API-77** `session.turn_ended` takes `remote`: the session runs on the remote config
-  (`REMOTE-16`). Such a turn end applies only `REMOTE-17`, never `LIMIT`, and an `environment` with
-  `CLAUDE_CONFIG_DIR` doesn't bypass it. Its verdict is `done`: `remote_limit` when hotswap made the
-  sessions local, `nothing_to_do` otherwise.
-- **API-78** Retired (`API-10`): `remote.move` (now `remote.on`), `remote.back` and `remote.stop` (now
-  `remote.off`), `remote.remote_control`, `remote.hub_command`, `terminals.check`, the event
-  `hub_changed` (now `orchestrator_changed`), and `accounts.use`'s `remote_control`. `remote.status` and
-  `remote.setup` keep their kinds with reworked results, which no client but hotswap's own has used.
+`API-67` to `API-78` are retired.
 
 ## Install, uninstall, doctor (`INST`)
 
@@ -1944,10 +1485,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
      - sign in to each account once (`SIGNIN`), naming `hotswap <app> login` for each app that isn't
        absent.
 - **INST-02** A hook's command is `<install path> hook <app> <event>`, with the path quoted for the shell
-  when it needs quoting. The events are `stop-failure`
-  and `stop` for Claude Code, `remote-stop-failure` and `remote-stop` in the remote config
-  (`REMOTE-16`), and `stop` for Codex. The install path never
-  changes between builds, so the command stays the same.
+  when it needs quoting. The events are `stop-failure` and `stop` for Claude Code, and `stop` for Codex.
+  The install path never changes between builds, so the command stays the same.
 
   On Windows, Claude Code runs a command in Git Bash when it is installed and in PowerShell otherwise,
   so its hooks give the install path as `command` and `hook <app> <event>` as `args`, which it runs
@@ -1958,9 +1497,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 - **INST-04** `hotswap uninstall`:
   - removes hotswap's hook entries. It keeps the other commands in a group, drops groups and events
     left empty, and drops the `hooks` key when nothing is left;
-  - stops and removes the background service, but only when this home installed it;
-  - removes hotswap's hooks from the remote config's `settings.json` (`REMOTE-16`). The remote config,
-    its sign-in, and its sessions stay; `remote remove` removes them (`REMOTE-33`).
+  - stops and removes the background service, but only when this home installed it.
 
   `--purge` also deletes the vault key, every saved login, and hotswap's files, in that order: without
   the key a saved login left behind can't be opened, and when the key can't be deleted, nothing is, so
@@ -2030,9 +1567,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   The commands that manage only hotswap's own records still run for an absent app: `reserve`, `rename`,
   `remove`, and `auto`, so a saved login can be removed after its app is uninstalled (`ACCT-07`). So do
   `list`, which shows the absence line itself (`LIST-08`), and `reset list`. The daemon, which judges the
-  desktop app's absence as a setup problem, lets them through too (`APP-02`, `API-31`). `remote` takes
-  only `claude-code` and works through the remote account, not Claude Code's login, so it isn't refused
-  here.
+  desktop app's absence as a setup problem, lets them through too (`APP-02`, `API-31`).
 
 ## Secrets and privacy (`SEC`)
 
@@ -2047,9 +1582,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   any API message (`API-21`). In code, a secret's type can't be printed and is wiped from memory when
   dropped.
 - **SEC-04** hotswap reads only the end of a transcript or a Codex rollout, and keeps only a note's or a
-  marker's ID. It never stores conversation text. The only line it ever writes to a transcript is the
-  record that turns Remote Control off (`REMOTE-14`). The orchestrator's job is hotswap's own text, of
-  which it keeps a hash (`REMOTE-25`).
+  marker's ID. It never stores conversation text, and never writes to a transcript.
 - **SEC-05** hotswap contacts only `api.anthropic.com`, `platform.claude.com`, `chatgpt.com`, and
   `auth.openai.com`. It sends no telemetry and checks for no updates.
 - **SEC-06** On macOS and Linux, hotswap's folders are `0700` and its files `0600`. On Windows they
@@ -2167,8 +1700,8 @@ These are targets. The latest measurements are in [architecture.md](architecture
   - real logins: the Keychain items and credential files;
   - `~/.claude.json` and `~/.claude/settings.json`;
   - `$CODEX_HOME`;
-  - the real apps, real terminals, real shells' startup files, or the real service manager;
-  - the real `claude`, and Claude Code's background processes;
+  - the real apps, real terminals, or the real service manager;
+  - the real `claude`;
   - the real Anthropic or OpenAI servers.
 
   The sandbox enforces this with:
@@ -2184,7 +1717,6 @@ These are targets. The latest measurements are in [architecture.md](architecture
 - **TEST-04** Every test runs on each OS: on macOS, in a Linux container, and in a Windows VM. The
   integrations that need a real login session (the Keychain, launchd, and quitting and reopening the
   macOS apps) are tested through their command lines, scripts, and files; a real install exercises them.
-  `claude` isn't installed in the Windows VM, so remote is covered there by unit and scenario tests only.
 - **TEST-05** A contract check, `tools/contract/check.sh`, runs the real `claude` and `codex` against
   fake servers, in a container with no network. It confirms that the assumptions below still hold after
   Claude Code or Codex updates. It is opt-in and not part of the normal checks.
@@ -2201,25 +1733,9 @@ These are targets. The latest measurements are in [architecture.md](architecture
   Windows VMs) starts and stops each, runs a command in it, copies files in and out, and saves its
   screen, with no person at the screen. On Windows, a script runs a command in the logged-on console
   session, where Credential Manager and the logon task work. None of them is the owner's machine.
-- **TEST-12** The `claude` stand-in plays what remote needs, only inside a sandbox, keeping its files
-  where Claude Code keeps them for the config `CLAUDE_CONFIG_DIR` names (or `~/.claude`): status files
-  in `sessions/`, job records in `jobs/<job ID>/state.json`, and its background process in
-  `daemon.status.json`:
-  - `claude auth login` and `claude auth logout` sign the config folder in and out;
-  - `claude --bg [--resume <id>] …` prints `backgrounded · <job ID> · <name>` and starts a background
-    session with `kind` `bg` and its job ID, connected when it got `--remote-control`, which runs until
-    `claude stop <job ID>`; with flags, it refuses a session whose job record is still there, as Claude
-    Code starts a copy;
-  - `claude stop`, `claude rm`, `claude agents --json`, and `claude attach <job ID>`, which prints the
-    session it shows and returns;
-  - `claude session <name>` is an interactive session in your own config, without a terminal, that runs
-    until it is stopped.
-
-  Scenario tests use fakes of the remote config, `claude`, Claude Code's files, and its background
-  process instead, including one that dies.
 
 `TEST-09` and `TEST-11`, the stand-in interactive session's screens and the terminal adapters' tests in
-real terminals, are retired with the typing they tested. `TEST-13` is retired.
+real terminals, are retired with the typing they tested. `TEST-12` and `TEST-13` are retired.
 
 ## Assumptions about other tools
 
@@ -2283,56 +1799,7 @@ hotswap reads the tag first, and the text only for an entry without a tag it kno
   `codex queue --thread` and the shared marker records (`CODEX-01`) rely on.
 - Codex hook approval records in `config.toml`, and Codex's `Stop` hook input (`session_id` and
   `transcript_path`). Codex runs a hook only once it is approved, with a hash of its command.
-- Claude Code's session status files' `bridgeSessionId`: the contract check's fake servers don't serve
-  Remote Control.
 - The Claude desktop app's `oauth:` entries, token cache key format, and safe-storage format.
-**Seen by hand with Claude Code 2.1.325 on macOS (2026-11-15), not yet run against hotswap:**
-- Claude Code keeps a separate login, trust, background process, job records, status files, and
-  transcripts per `CLAUDE_CONFIG_DIR`. `claude attach`, `stop`, and `logs` find a job only with the same
-  `CLAUDE_CONFIG_DIR`. That is why the remote config links `projects` (`REMOTE-03`).
-- `claude --bg … <message>` prints `backgrounded · <job ID> · <name>` and returns in under a second when
-  the config's background process runs, about 1.3 seconds when it starts it. The job ID is the first
-  8 characters of the session ID. `--session-id` is ignored with `--bg`, and `--bg --resume` of an ID
-  with no transcript crashes and restarts in a loop.
-- An interactive session's status file in `~/.claude/sessions/` has `kind` `interactive`, a
-  `sessionId`, and `status` `idle` while it waits for input.
-- A background session's status file has `kind` `bg` and `jobId`, a connected one `bridgeSessionId`
-  (`session_…`), and one without Remote Control no `bridgeSessionId` at all. Its process is a generic
-  `claude bg-spare` under Claude Code's background process, with a pty of its own.
-- `--remote-control <name>` works with `--bg`. A session connects about 0.3 seconds after it starts. The
-  job record keeps `--name` but not the title given to `--remote-control`, so both get the same text.
-- `--bg --resume <id> <message>` keeps the session ID and sends the message as the first prompt. Once a
-  job record exists for the ID, any flag starts a copy under a new ID; without flags it wakes the same
-  session with its saved flags. So does a running process that still has the conversation open.
-  `claude rm <job ID>` removes the job record, and the transcript stays.
-- A resume, in the background or not, reconnects to the Remote Control session its transcript records
-  last, and a wake to the one its job record names. With no job record, the empty `bridge-session`
-  record keeps Remote Control off.
-- `--append-system-prompt` works on a new background conversation and is ignored on a resume: the first
-  system prompt is kept (`--system-prompt-snapshot`).
-- `claude attach <job ID>` shows the session with its scrollback; Ctrl+Z detaches, and closing the
-  terminal leaves it running. Attaching to a stopped session starts it. Whether an attach client ends
-  when its session is stopped is not known.
-- Claude Code's background process takes the environment of the `claude` that started it, exits 5
-  seconds after its last session and client go, and keeps `supervisorPid` in `daemon.status.json`. When
-  it is killed, its sessions end about 75 seconds later unless a `claude` command starts it again; that
-  a new one adopts them was not seen.
-- A background session in a folder the config doesn't trust shows the trust prompt in the terminal that
-  started it. One in a config that isn't signed in starts, and waits with "Not logged in".
-- A shell's `precmd` (zsh) runs at the first prompt after the foreground process exits, so a file
-  written before the process exits is seen there. A file written while the shell sits at its prompt
-  waits for the next prompt.
-- `claude auth login --email <email>` fills the email in on the login page.
-
-**Not checked yet for remote:**
-- Whether `--bg` starts a session with no first message.
-- Whether `CLAUDE_PID` or a session's parent processes reach a command run from a background session's
-  tools, which `REMOTE-36` relies on.
-- Resuming a conversation on the remote config whose Remote Control session belongs to another account.
-- `remoteDialogSeen` and `hasCompletedOnboarding` in a config's `.claude.json` skipping the Remote
-  Control consent and onboarding screens.
-- Directory junctions and hard links for the mirror on Windows with Claude Code, and its background
-  sessions there.
 
 ## Open questions
 
@@ -2387,10 +1854,3 @@ These get answered during the build. Each answer lands in this spec.
     as Codex's daemon does (`CODEX-05`), and how long.
 14. **Windows pipe checks for hosts:** Node.js can't check a named pipe's owner. `API-23` narrows what a
     pipe made by another user could do, but a native check for hosts would close it.
-15. **Sessions made local after the remote account's limit** run as background sessions on your own
-    config, which the shell hook shows again in their terminals. A session whose terminal has no hook
-    keeps working unseen until someone attaches to it.
-16. **The orchestrator's restarts** each send a message, which costs a turn. Whether a plain restart
-    should use `claude respawn <job ID>`, which sends nothing, is open.
-17. **A conversation that `/clear` replaces** inside the orchestrator: whether its job record follows
-    the new session ID, which the restarts read.

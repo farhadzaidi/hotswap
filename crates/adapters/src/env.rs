@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use hotswap_core::paths::{
     CLAUDE_FOLDER, CLAUDE_JSON_FILE, CLAUDE_SETTINGS_FILE, CODEX_FOLDER, CODEX_HOME_VAR, HOTSWAP_HOME_VAR,
 };
-use hotswap_core::remote::setup::CONFIG_FOLDER;
 use hotswap_engine::ports::{PortError, SignInHomes};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -200,11 +199,6 @@ impl Folders {
     /// The daemon's log.
     pub fn log(&self) -> PathBuf {
         self.data.join("hotswap.log")
-    }
-
-    /// The remote config's folder, a Claude Code config folder that remote sessions run in.
-    pub fn remote_config(&self) -> PathBuf {
-        self.data.join(CONFIG_FOLDER)
     }
 
     /// For a moved home, a short hash of its path, which tells this home's daemon and vault key apart

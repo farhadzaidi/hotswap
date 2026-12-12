@@ -8,7 +8,6 @@ use hotswap_core::login::Identity;
 use hotswap_core::model::{Account, AccountKey, AccountName, App, LoginMeta, Service, SessionId, ThreadId};
 use hotswap_core::output::messages;
 use hotswap_core::paths::{SETTINGS_FILE, STATE_FILE};
-use hotswap_core::remote::orchestrator::OrchestratorRecord;
 use hotswap_core::session::hook::HeadlessStop;
 use hotswap_core::session::transcript::NoteId;
 use hotswap_core::settings::{Settings, SettingsError};
@@ -47,18 +46,6 @@ pub struct State {
     pub continued_threads: BTreeMap<ThreadId, Timestamp>,
     /// The limit marker each Codex thread last handled, by thread ID.
     pub(crate) handled_markers: BTreeMap<ThreadId, HandledMarker>,
-    /// The orchestrator's conversation, starts, and checks, and the last move back for the remote account's
-    /// limit.
-    pub remote: RemoteRecord,
-}
-
-/// What the daemon remembers of remote.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RemoteRecord {
-    pub orchestrator: OrchestratorRecord,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub moved_back_at: Option<Timestamp>,
 }
 
 /// An account and its saved logins.
@@ -476,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn session_thread_and_job_ids_load_and_save_in_the_same_shape() {
+    fn session_and_thread_ids_load_and_save_in_the_same_shape() {
         let json = serde_json::json!({
             "version": STATE_VERSION,
             "failures": {"s1": [{"account": "work/org", "at": "2026-11-07T11:00:00Z"}]},
@@ -487,12 +474,10 @@ mod tests {
             }},
             "continued_threads": {"t1": "2026-11-07T11:50:00Z"},
             "handled_markers": {"t1": {"id": "n1", "at": "2026-11-07T11:45:00Z"}},
-            "remote": {"orchestrator": {"wanted": true, "job": "j1", "session_id": "o1", "quick_runs": 0, "seen": false}},
         });
         let state = decode_state(json.to_string().as_bytes()).unwrap();
         assert_eq!(state.left_wakes["s2"].headless[0].session_id, "h1");
         assert!(state.continued_threads.contains_key("t1"));
-        assert_eq!(state.remote.orchestrator.job.as_ref().unwrap(), "j1");
 
         let saved: Value = serde_json::from_slice(&encode_state(&state).unwrap()).unwrap();
         for field in [
@@ -504,7 +489,6 @@ mod tests {
         ] {
             assert_eq!(saved[field], json[field], "{field}");
         }
-        assert_eq!(saved["remote"]["orchestrator"], json["remote"]["orchestrator"]);
     }
 
     #[test]

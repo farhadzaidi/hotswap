@@ -120,25 +120,6 @@ const CODEX: [HookSpec; 1] = [HookSpec {
     timeout_secs: None,
 }];
 
-/// The remote config's hooks. The daemon moves sessions back on its own, so the hook client answers at
-/// once, with neither a wake nor a long timeout.
-const REMOTE: [HookSpec; 2] = [
-    HookSpec {
-        event: STOP_FAILURE_EVENT,
-        kind: HookEvent::RemoteStopFailure,
-        matcher: Some(RATE_LIMIT_MATCHER),
-        async_rewake: false,
-        timeout_secs: None,
-    },
-    HookSpec {
-        event: STOP_EVENT,
-        kind: HookEvent::RemoteStop,
-        matcher: None,
-        async_rewake: false,
-        timeout_secs: None,
-    },
-];
-
 /// The hooks `install` writes for the app. The desktop app has none.
 fn specs(app: App) -> &'static [HookSpec] {
     match app {
@@ -260,33 +241,15 @@ impl HookCheck {
 ///
 /// Returns an error when the file's hooks don't have the expected shape.
 pub fn check(root: &Map<String, Value>, app: App, program: Program) -> Result<HookCheck, ShapeError> {
-    check_specs(root, app, specs(app), program)
-}
-
-/// Where the remote config's hooks stand in its `settings.json`, as [`check`] says for an app.
-///
-/// # Errors
-///
-/// Returns an error when the file's hooks don't have the expected shape.
-pub fn check_remote(root: &Map<String, Value>, program: Program) -> Result<HookCheck, ShapeError> {
-    check_specs(root, App::ClaudeCode, &REMOTE, program)
-}
-
-fn check_specs(
-    root: &Map<String, Value>,
-    app: App,
-    specs: &'static [HookSpec],
-    program: Program,
-) -> Result<HookCheck, ShapeError> {
     let empty = Map::new();
     let hooks = hooks(root)?.unwrap_or(&empty);
     let mut events = Vec::new();
-    for spec in specs {
+    for spec in specs(app) {
         events.push((spec.event, event_state(hooks, spec, &invocation(program, app, spec))?));
     }
     let mut stray = Vec::new();
     for (event, groups) in hooks {
-        if !specs.iter().any(|spec| spec.event == event) && !entries(groups, event)?.is_empty() {
+        if !specs(app).iter().any(|spec| spec.event == event) && !entries(groups, event)?.is_empty() {
             stray.push(event.clone());
         }
     }
@@ -300,25 +263,7 @@ fn check_specs(
 ///
 /// Returns an error, and changes nothing, when the file's hooks don't have the expected shape.
 pub fn install(root: &mut Map<String, Value>, app: App, program: Program) -> Result<bool, ShapeError> {
-    install_specs(root, app, specs(app), program)
-}
-
-/// Writes the remote config's hooks into its `settings.json`, as [`install`] does for an app.
-///
-/// # Errors
-///
-/// Returns an error, and changes nothing, when the file's hooks don't have the expected shape.
-pub fn install_remote(root: &mut Map<String, Value>, program: Program) -> Result<bool, ShapeError> {
-    install_specs(root, App::ClaudeCode, &REMOTE, program)
-}
-
-fn install_specs(
-    root: &mut Map<String, Value>,
-    app: App,
-    specs: &'static [HookSpec],
-    program: Program,
-) -> Result<bool, ShapeError> {
-    let check = check_specs(root, app, specs, program)?;
+    let check = check(root, app, program)?;
     if check.is_current() {
         return Ok(false);
     }
@@ -336,7 +281,7 @@ fn install_specs(
     strip(hooks, |event| {
         check.stray.iter().any(|stray| stray == event) || replaced.contains(&event)
     });
-    for spec in specs.iter().filter(|spec| replaced.contains(&spec.event)) {
+    for spec in specs(app).iter().filter(|spec| replaced.contains(&spec.event)) {
         let groups = hooks.entry(spec.event).or_insert_with(|| Value::Array(Vec::new()));
         if let Some(groups) = groups.as_array_mut() {
             groups.push(group(spec, invocation(program, app, spec)));

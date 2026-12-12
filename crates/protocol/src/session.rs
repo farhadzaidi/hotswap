@@ -25,10 +25,6 @@ pub struct TurnEnded {
     /// A session whose environment bypasses the saved login gets `done` at once.
     #[serde(default)]
     pub environment: Option<Environment>,
-    /// The session runs on the remote config. Only the remote account's limit applies to it, which moves the
-    /// sessions on remote back; its `CLAUDE_CONFIG_DIR` doesn't make it bypass anything.
-    #[serde(default)]
-    pub remote: bool,
 }
 
 const fn waits_by_default() -> bool {
@@ -87,8 +83,6 @@ pub enum DoneReason {
     SetupProblem,
     /// `waits` was off; the daemon follows up itself.
     HandedOff,
-    /// The remote account reached its usage limit: move the session back to the rotation.
-    RemoteLimit,
     /// A reason from a newer daemon that this build doesn't know.
     #[serde(other)]
     #[schemars(skip)]

@@ -86,7 +86,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 
 | Module | Holds |
 | --- | --- |
-| `model` | `App`, `Service`, `AccountKey`, `AccountName` (validated, `ACCT-04`), `Account`, `LoginMeta` (expiry, signed-out mark), and `SessionId`, `ThreadId`, and `JobId`, which the API carries as plain strings. Reserve marks live in `settings` (`SET-05`). |
+| `model` | `App`, `Service`, `AccountKey`, `AccountName` (validated, `ACCT-04`), `Account`, `LoginMeta` (expiry, signed-out mark), and `SessionId` and `ThreadId`, which the API carries as plain strings. Reserve marks live in `settings` (`SET-05`). |
 | `settings` | The settings model, defaults, and validation (`SET`). |
 | `login` | When a token counts as expired or nears expiry, when a saved copy is overwritten, and whom a login's tokens name. |
 | `service` | How the services' answers are judged: rejections, retries, and rate limits. |
@@ -110,13 +110,8 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | | `transcript` | Finding an unhandled usage-limit note in a transcript tail, by its `usageLimitNote` tag first and its text otherwise (`LIMIT-02`). |
 | | `rollout` | Codex's rollouts: the limit marker in a rollout's tail, of any limit type (`CODEX-01`); whether a marker is recent enough to act on, and the thread a rollout's file name names (`CODEX-08`). |
 | `setup` | | `Setup`: the facts that decide an app's setup problem, and the problem itself (`APP-02`). |
-| | `hook_files` | hotswap's entries in the apps' hook files, and in the remote config's `settings.json`. |
-| `remote` | `setup` | The remote settings and their checks, the mirror, and the remote account ([Remote](#remote)). |
-| | `command` | `ClaudeCommand`, the cleared environment of each config, and reading the job ID `claude --bg` prints. |
-| | `moves` | Naming sessions, permission flags, the move, stop, and resume commands, the Remote Control record, and each session's result. |
-| | `orchestrator` | The orchestrator's job and its hash, how it starts and restarts, and its minute check with the backoff. |
-| | `attach` | Terminal keys, and how long a queued attach lives. |
-| `output` | `messages` | The wake messages (`WAKE-04`, `HEADLESS-04`, `CODEX-05`), remote's continue message, the refusals, the log's lines, and the other fixed messages. |
+| | `hook_files` | hotswap's entries in the apps' hook files. |
+| `output` | `messages` | The wake messages (`WAKE-04`, `HEADLESS-04`, `CODEX-05`), the refusals, the log's lines, and the other fixed messages. |
 | | `style` | Color on or off (`LIST-09`), the fixed palette, and text that knows its width on screen. |
 | | `checklist` | The marked lines that `doctor` and `reset` share (`✓`, `!`, `✗`), columns lined up, and the report a refusal prints: a `✗` headline, rows, and `Next:` with dimmed commands (`RESET-16`). |
 | | `results` | The API's results as the lines a command prints, its warnings, and a failure to report after them. |
@@ -136,8 +131,8 @@ tests share are in `testing`, which only tests compile.
 
 ## engine
 
-The loop, the settings commands, the state, the ports, the API's boundary (`api`), and remote sit at the
-top. The handlers are in two groups: `accounts` (capturing a login, switching, the commands that change
+The loop, the settings commands, the state, the ports, and the API's boundary (`api`) sit at the top.
+The handlers are in two groups: `accounts` (capturing a login, switching, the commands that change
 accounts, reading usage, signing in, and what `accounts.list` and `accounts.verify` report) and
 `autoswap` (turn ends and limits, the early switch, waits and wakes, and continuing a Codex thread). A
 handler answers with an `Answer` (`answer`), in the engine's own types, which `api` turns into the API's
@@ -163,15 +158,9 @@ a timer, so a session's verdict can be sent hours later.
 The loop takes one event at a time. A handler can await I/O through a port, such as a usage read,
 but nothing else touches the state meanwhile. That serialization replaces a cross-process lock.
 
-Work that needs many steps over time, such as moving sessions onto the remote config, runs as a
-task that the loop polls beside events and timers. The task owns the parked reply, uses the shared
-ports, and hands its result back to the loop when it ends.
-
 Anything that waits never holds the loop. That includes the settle time before a wake, the wait until an
-account is back, the 10 seconds before a Codex thread continues, and a move's wait for a session to stop
-and start again. Each one is a timer, or a separate task that posts an event when it is done. The engine
-then checks the state again before it acts, because a switch may have landed meanwhile (`WAKE-02`,
-`RC-02`).
+account is back, and the 10 seconds before a Codex thread continues. Each one is a timer. The engine then
+checks the state again before it acts, because a switch may have landed meanwhile (`WAKE-02`).
 
 ### Ports
 
@@ -188,11 +177,7 @@ real, and the sandbox implements each one with a fake.
 | `SignInHomes` | Creates, reads, and removes the private folders `codex login` signs in to. | folders in `<data>/sign-in/` |
 | `Anthropic` | Profile, usage with the banked resets, spending a reset, and token renewal. | HTTPS |
 | `OpenAi` | Usage with the reset credits (two calls when the account holds any), spending a credit, and token renewal. | HTTPS |
-| `Processes` | A process's starting environment, whether it is alive, its command name, tty, and parent, how it was started (`Launch`: its command line and start time), finding processes by their command line, and signals that end it. | per-OS |
-| `ClaudeSessions` | Claude Code's session status files, background job records, and background process (`daemon.status.json`), in its own config or the remote config. | files under `~/.claude/` and `<state>/claude-remote/` |
-| `RemoteConfig` | The remote config's `settings.json`, `.claude.json`, and links; your Claude Code files it mirrors; a conversation's transcript, and appending a line to it; the remote config's own login, and the folder itself. | files under the home folder and the state folder, and the password store |
-| `ClaudeCli` | Runs `claude` with the given arguments, folder, and environment, waits for it, and returns what it printed. | a child process |
-| `AttachMarkers` | Creates and removes the files the shell hook looks for, one per queued attach. | files in `<state>/attach/` |
+| `Processes` | A process's starting environment. | per-OS |
 | `Watcher` | Reports changes to the watched files as events. All watches share one OS watcher, since Linux allows each user few inotify instances (128 by default) across all their programs; the thread that owns it routes each event to the watches it concerns and moves them as folders come and go. A login watch covers, on macOS, the login files themselves, on Linux their folders, and on Windows their folders and the folders above them, since a removed folder's watch ends there without an event; a missing folder is watched from its nearest existing parent until it appears. A second kind of watch covers a whole folder tree, Codex's rollouts, and reports the files written in it, gathered for a second. | file watching |
 | `Transcripts` | Reads the last bytes of a session's transcript, and names the folder Codex writes its rollouts in. | file reads |
 
@@ -251,7 +236,6 @@ section says how it is built.
 | `settings` | `SettingsView` and the values the settings requests take: `AutoSwapSetting`, `EarlySwitch`. |
 | `session` | `TurnEnded`, `Session`, `TurnOutcome`, and `DoneReason`, the reason codes of `done`; `SessionRef`, the session `session.hold` names. |
 | `sign_in` | `SignInStep` (`run` or `in_app`), `RunCommand`. |
-| `remote` | `RemoteStatus` with its `Orchestrator` and `RunningSession`s, `RemoteSettingsView`, `RemoteAccount`, the setup result's parts, `MovedSession` with its `MoveOutcome` and a host's `HostAction`, `Removed`, and `ClaudeCommand`, a `claude` command with its folder and variables. |
 | `event` | `EventEnvelope` (`seq`, `at`), `Event`, and `Event::KINDS`. |
 | `error` | `ApiError`, `ErrorCode`, and `ErrorDetails`, a union whose `type` is the code it goes with. |
 | `time` | `Time`, a timestamp written as RFC 3339 in UTC, with its JSON Schema. |
@@ -353,11 +337,6 @@ included, which closes its connection with no message. The connection tasks get 
 | `session.hold` | `hold` (`api::holds`): answers `session_held` and keeps the responder; `autoswap::codex` asks `is_held` before it continues a thread itself | `API-79`–`API-81` |
 | `sign_in.begin`, `sign_in.finish`, `sign_in.cancel` | `sign_in_begin`, `sign_in_finish` (with `confirm_sign_in` for the Claude apps), `sign_in_cancel` (`accounts::signin`) | `API-59`–`API-65` |
 | `events.subscribe` | `subscribe` (`api::events`) | `API-41`–`API-48` |
-| `remote.status` | `remote_status` (`engine::remote`) | `REMOTE-10`, `API-68` |
-| `remote.setup` | `remote_setup` (`remote::setup`) | `REMOTE-02`–`REMOTE-05`, `API-72` |
-| `remote.on`, `remote.off`, `remote.new` | `remote::moves`, as tasks | `REMOTE-12`–`REMOTE-14`, `REMOTE-29`, `API-69`–`API-71` |
-| `remote.remove` | `remote_remove` (`remote::remove`), as a task | `REMOTE-33`, `API-73` |
-| `remote.attach` | `attach_named`, or `claim_attach` for a queued one (`remote::attach`) | `REMOTE-30`, `REMOTE-31`, `API-74` |
 | `daemon.shutdown` | stops the loop, ahead of what is queued ([Stopping](#stopping)) | `API-37` |
 
 `engine::api` resolves an `AccountRef` to an account key before a handler runs: a key must be one of
@@ -413,7 +392,7 @@ The snapshot is the only model of accounts and usage outside the engine.
   (`switched`, `sign_in`), the Claude Code limit decision (`limit_hit`), the start of a wait
   (`session_waiting`), and a delivered wake or continued Codex thread (`session_resumed`). Nothing is
   put in the outbox while nobody subscribes.
-- **Derived events.** After each step (an event, a batch of timers, or a finished task) and after the
+- **Derived events.** After each step (an event or a batch of timers) and after the
   state is saved, `publish` takes each saved login's marks and compares them with those of the step
   before: a login new to its app is `account_saved`, a new signed-out mark is `signed_out`, and an
   account that was out by its last reading and isn't now is `account_back`. Out is judged by the last
@@ -459,7 +438,7 @@ simpler and safer than tracking each change where it is made: no handler can for
 - **Holds.** `session.hold` answers `session_held` and keeps its responder in `api::holds`, beside the
   subscriptions and in memory only, since a hold lasts as long as its connection. The loop learns at once that a
   hold ended: each hold keeps a watch on its connection (`Responder::closed`), which `Holds::closing`
-  polls beside events, tasks, and timers, and `end_closed_holds` then drops and logs every hold whose
+  polls beside events and timers, and `end_closed_holds` then drops and logs every hold whose
   client went away (`Responder::is_closed`). Shutdown logs the holds it ends. Before the
   engine continues a Codex thread itself (`plan_continuation`, and the `ContinueThread` timer when it
   fires), `continue_input` asks `is_held`, and `core::switching::codex::continues_itself` leaves a held
@@ -638,7 +617,7 @@ Hosts don't compute the address themselves; `api.md` lists the defaults only as 
 adapters/src/
   lib.rs               RealPorts: every port, built from an Env and the settings
   env.rs               Env and Folders: the home folder, CODEX_HOME, HOTSWAP_HOME, per-OS folders (PLAT-01),
-                       and every path built from them: the apps' files, the log, the remote config
+                       and every path built from them: the apps' files, the log
   files.rs, json.rs    atomic writes, private folders and files (SEC-06, SEC-07); the apps' JSON files
   command.rs           running an OS command
   storage/
@@ -649,8 +628,6 @@ adapters/src/
     clock.rs           the system clock and time zone
     processes.rs       Processes
     service/           the daemon's background service: launchd, systemd, the Windows logon task
-    attach.rs          the files the shell hook looks for (AttachMarkers, REMOTE-30)
-    file_id.rs         Windows: a file's identity and link count, which tell the mirror's hard links (REMOTE-03)
     pipe.rs            Windows: the daemon's named pipe, private to the user (DMN-02)
     detach.rs          Windows: a started daemon keeps no handle of its command's, nor a console of its own
     interrupt.rs       a command outlasting Ctrl-C while a program it started gets it (API-65)
@@ -663,8 +640,7 @@ adapters/src/
   apps/
     mod.rs             the LoginSlot and AppControl ports, each dispatching to the app's own files and control
     bundle.rs          an app by its configured bundle: running, quitting, opening
-    claude_code/       credential store and ~/.claude.json (LOGIN-09, PLAT-02); session files of both configs
-                       and background jobs (sessions.rs); the remote config (remote.rs); running claude (cli.rs)
+    claude_code/       credential store and ~/.claude.json (LOGIN-09, PLAT-02)
     claude_desktop/    config.json oauth: entries, Cookies (cookies.rs), safe storage (safe_storage.rs); its bundle
     codex/             auth.json, the config.toml check (CODEX-06); codex commands and the daemon (commands.rs);
                        sign-in folders (SignInHomes, API-60)
@@ -729,101 +705,6 @@ A command that only sends one request goes from `cli` through `client` to `outpu
 `commands/` ask the person, run an app's sign-in, read the machine, or set up the daemon itself, and still
 leave every decision to the daemon or to `core`.
 
-## Remote
-
-`hotswap remote` keeps sessions in the Claude app through a second Claude Code config folder (spec
-`REMOTE`). A remote session is a Claude Code background session (`claude --bg`) on that folder; the
-orchestrator is one hotswap keeps running. Each part knows only its share:
-
-| Part | Knows |
-| --- | --- |
-| `core::remote::setup` | The remote settings and their checks (the folder, the mode, the title), the mirror (which entries to link, the remote config's `settings.json` with the remote hooks, the keys copied into its `.claude.json`), the remote account from that file, folder trust, and whether removing the remote config would remove `~/.claude`. |
-| `core::remote::command` | `ClaudeCommand` and the cleared environment of each config (`REMOTE-07`), and reading `claude --bg`'s output for the job ID. |
-| `core::remote::moves` | Naming sessions, the permission flags of a command line or a job record, every `claude` command a move runs, the continue message, the transcript record that turns Remote Control off, each session's result, and the spacing of the limit's move-back. |
-| `core::remote::orchestrator` | The orchestrator: its job text and hash, how it starts and restarts, the minute check (gone, offline, slept, limit reset) with its backoff, and the record that outlives its starts. |
-| `core::remote::attach` | Terminal keys, how long a queued attach lives, and the shell hook for each shell. |
-| `core::output::remote` and `core::output::checklist` | The checklist lines every remote command prints: `✓`, `!`, `✗`, aligned rows, dim commands, and `Next:` (`REMOTE-34`), shared with `doctor`'s marks. |
-| `engine::remote` | The order of each step, the waits, the orchestrator's and Claude Code's background processes' timers, the attach queue, the remote turn ends, and the report. Moves, the orchestrator's restarts, and the revivals of Claude Code's background process run as tasks beside the loop. |
-| ports | `ClaudeSessions` (status files, job records, and the background process's `daemon.status.json`, of either config), `ClaudeCli` (runs `claude` with given arguments and environment, and returns what it printed), `RemoteConfig` (the two configs' files and links, transcripts, the remote config's own login and folder), `AttachMarkers` (the files the shell hook looks for), and `Processes` (now with a parent, and finding `claude attach` processes). |
-
-**Background sessions.** A move stops the session and resumes its conversation with `claude --bg
---resume` on the other config. Claude Code runs it under its own per-config background process, with a pty
-of its own, so it needs no terminal of the person's, and hotswap never types into one. The input box's
-unsent text is the one thing a move loses.
-
-**The orchestrator is a background session the daemon supervises.** The daemon starts it once, records
-its job ID from `claude`'s output, and finds it by that job ID and its process's start time. A restart is
-`claude --bg --resume <id> <message>` with no flags, which wakes the same session with its saved flags,
-so Remote Control and its name survive. The minute check is one engine timer, set only while it should
-run; the decision (gone after a backoff, offline for 2 or 15 minutes, slept, limit reset) is a pure
-function over its record and what the status file shows. A restart that stops the session first runs as
-a task, since stopping waits up to 20 seconds, and resumes only once the process is gone; the minute check
-stands aside while one runs. A changed mode or title stops it inside `remote.setup` instead, since setup
-answers with the result and `claude stop` ends a session within about a second.
-
-**Claude Code's background process is watched.** Every background session of a config dies about a minute
-after that config's background process does. A 15-second engine timer, set only while the orchestrator
-should run, reads each config's `daemon.status.json` and runs `claude agents --json` there when its
-`supervisorPid` is gone while background sessions run. Every `claude` hotswap runs has the cleared
-environment, so whichever command starts the background process, it starts clean.
-
-**The attach queue.** A move queues an attach for each terminal that shows the session before it stops
-anything, since the shell draws its prompt the moment the process exits. The engine keeps each entry in
-memory, with a timer that ends it, and an `AttachMarkers` file named by the terminal key, which is all the
-shell hook checks. A claim (`remote.attach` with `queued`) parks its responder on the entry; the move's
-task answers it when it ends, with the attach command or the move's failure. So the hook client waits on
-the daemon, never polls, and never attaches before the session runs. Entries aren't saved: a daemon that
-restarts removes every marker.
-
-**A pid gets a signal only while it runs the process found there (`REMOTE-21`).** A move reads each
-session's `Launch` (its command line and start time) through `Processes` when it chooses the session, and
-compares it right before each signal and on each poll. A background session's process is a generic
-`claude bg-spare`, so the start time is all that tells it from the next one. The same check covers the
-`claude attach` clients a move stops.
-
-**The daemon does the move.** A command that runs inside a session can move that session: the client dies
-with it, but the move is the daemon's, so it finishes, and the log and the `remote_moved` event carry the
-result. The remote config's limit hooks send `session.turn_ended` with `waits` off and exit, and the
-daemon makes the sessions local, including the one whose hook ran.
-
-**Hosts.** A host's sessions aren't Claude Code's terminal sessions, so the daemon can't stop or resume
-them. A request names them in `host_sessions`, and each gets `host_action`: the arguments, the variables
-to set and remove, and the message, built by the same `core::remote::moves` functions that build the
-daemon's own commands.
-
-**`doctor`** splits its remote facts the way it splits the apps': the command reads the remote config's
-`settings.json` for the hooks and its own environment for the shell hook, and the daemon, through
-`remote.status`, reports the sign-in and the orchestrator.
-
-### Remote's choices and alternatives
-
-| Choice | Chosen | Considered, and why not |
-| --- | --- | --- |
-| Where a moved session runs | A Claude Code background session on the target config, resumed by the daemon. | Typing a shell line (`cd`, `env -u`, quoting) into the session's own terminal tab through Terminal automation: it needs a terminal adapter per terminal, macOS's Automation permission, and a tab to type into; a background session needs none of them. |
-| Bringing a session back on screen | An opt-in shell prompt hook, printed by `hotswap init <shell>`, that runs `hotswap remote attach --queued` when the daemon queued an attach for its terminal. | Typing the command into the tab: hotswap never types into a terminal or edits a shell's startup files; the hook is the direnv and zoxide pattern. |
-| Who keeps the orchestrator | The daemon: a background session it starts, finds by job ID, and restarts with engine timers. | A launchd agent running a supervisor that holds an interactive session in a pty, checks it every 10 seconds, and types a message after a limit reset: a background session needs no pty, the daemon already runs at login, and engine timers cost nothing between checks. |
-| Identifying the orchestrator | Its job ID and its process's start time. | Its pid from a state file, and its name: a name can repeat, and a generic `claude bg-spare` command line says nothing. |
-| Its system prompt | Fixed per conversation, with a hash; a changed job starts a new conversation. | Passing it on every start: Claude Code ignores it on a resume, so a change would never reach a running conversation. |
-| Restarting it | `--bg --resume <id> <message>`, no flags, so Claude Code keeps its saved flags. | `--resume <id>` with every flag again: with a job record, that starts a copy. |
-| A changed mode or title | Stop, `claude rm` its job record, resume with the new flags: the same conversation. | A restart with the new flags, which starts a copy for the same reason. |
-| Claude Code's background process | Watched every 15 seconds while the orchestrator runs, and started again with a clean environment. | Holding the session in a pty instead, which needs the supervisor above. |
-| A hub | None. | `claude remote-control` under a second background service, with health checks: its server mode's own session can't be found reliably, and it needs a service file per OS. |
-| Polling | Engine timers sized to Claude Code's behavior: a minute for the orchestrator, 15 seconds for the background process, 500 ms while a move waits. | A 10-second loop in a separate process, which runs whether or not anything is due. |
-| Inside the orchestrator | The client sends its pid; the daemon walks its parents to the orchestrator's process. | Each command walking its own parents with `ps`: a rule outside the daemon, run in every command. |
-| Telling setup's outcomes apart | Error codes with details (`remote_account_needed`, `remote_account_not_reserve`, `wrong_remote_account`, …); the CLI asks `[y/N]` and retries with `confirm_unreserved`. | One process asking and acting in place: the daemon never reads a terminal, so the question is the client's. |
-| Undoing a first setup that didn't sign in | The client sends `remote.setup` again with `after_sign_in`, whatever the sign-in did, and the daemon removes the folder. | The command removing the folder itself: only the daemon writes hotswap's files. |
-| Moving the limit back | The 2-minute slot is claimed only when sessions move. | Claiming it on every limit: a limit with nothing to move would hold back the next one that has sessions. |
-| Windows | Supported: junctions and hard links for the mirror, the shell's pid as the terminal key (past the `hotswap` that runs `claude attach` for the hook), no service. A file an editor replaces instead of rewriting loses its hard link, and the remote config then keeps the old copy as its own; setup names it. | macOS only: the mirror and the terminal keys are the only parts that differ. |
-
-| Choice | Chosen | Considered, and why not |
-| --- | --- | --- |
-| The attach command shown to people | `hotswap remote attach <session>`. | The raw `CLAUDE_CONFIG_DIR=… claude attach <id>` with every variable to remove: correct, but nobody types it. The API still gives hosts the raw command. |
-| How the hook learns of an attach | A file per terminal key in `<state>/attach/`, checked with the shell's own `-e`. | Running `hotswap` at every prompt: a process per prompt. A daemon request per prompt: the same, plus the socket. |
-| Terminal key | The tty, as `ps` names it, with `/` as `_`; on Windows the shell's pid. | The shell's pid everywhere: a wrapper between the shell and `claude` would hide it. Windows has no tty. |
-| Waiting for the session before attaching | The claim's answer waits on the move's task. | A poll of `claude agents --json` in the shell: a process every 200 ms, and shell code per shell. |
-| A queued attach's life | 2 minutes, ended early by a claim or a failed move. | Longer: a tty a new terminal reuses could fire it. |
-| Attach clients of a moving session | Found by command line, their terminals queued, then stopped before the session. | Left running: attaching to a stopped session starts it again, which would race the move. |
-
 ## sandbox
 
 | Part | What it is |
@@ -833,7 +714,7 @@ daemon's own commands.
 | Scenario tests | `crates/sandbox/tests/scenarios/`: the real engine with the fakes, one scenario per rule (`TEST-01`). The fake clock drives the engine's loop one step at a time through its public steps. |
 | Fake servers | Small HTTP servers for the Anthropic and OpenAI endpoints, over accounts of their own (`services::FakeAccounts`): in memory for the binary's tests, or in a file the live sandbox's commands change. The scenario tests' fakes share a scripted world (`world.rs`) instead. |
 | Guards | `guards`: the settings that keep a throwaway home's hotswap off the real machine, which the live sandbox and the binary's end-to-end tests write. |
-| Stand-ins | The sandbox binary, run through links named `claude`, `codex`, and `hotswap`: `claude` signs in, plays headless sessions, and plays what remote needs (`TEST-12`); `codex` signs in and plays Codex's daemon; `hotswap` runs the real one, but never `uninstall` or an `install` that sets up the service. On macOS the desktop app is an empty bundle. |
+| Stand-ins | The sandbox binary, run through links named `claude`, `codex`, and `hotswap`: `claude` signs in and plays headless sessions; `codex` signs in and plays Codex's daemon; `hotswap` runs the real one, but never `uninstall` or an `install` that sets up the service. On macOS the desktop app is an empty bundle. |
 | `sandbox` tool | `up`, `down`, `shell`, `exec <program>`, `run <scenario>`, plus commands to add accounts, set usage, end turns, hit limits, and sign in and out (`TEST-02`). A script's `expect` lines on the log, the list, and the `codex` calls poll for up to 30 seconds. |
 | Live tests | `crates/sandbox/tests/live/`: every shipped scenario file and the Node client, each in a live sandbox of its own. |
 | Node client test | `crates/sandbox/tests/live/node_client.rs`: brings a live sandbox up, runs `node docs/examples/node/hotswap.mjs` in it with `sandbox exec`, which gives it the sandbox's `PATH` and `HOTSWAP_HOME`, and checks its output (`TEST-08`). It returns early, saying so, when `node` isn't on `PATH`. |
@@ -872,7 +753,7 @@ events, and the loop reads it even while a step runs.
 1. The stop arrives, between steps or during one. A client's `daemon.shutdown` is answered `shutting_down`
    at once, and the engine logs `stopping`.
 2. The step under way, then the events queued before the stop, get `STEP_GRACE` (2 seconds) between
-   them. Nothing new starts: no timers fire, no tasks are followed up.
+   them. Nothing new starts: no timers fire.
 3. A step still running then is dropped where it waits, and the log says which: `stopping without
    finishing accounts.list, …`. What it changed isn't saved, since it stopped part way; every earlier step
    was saved when it ended. Its client gets `shutting_down`. Work it handed to the blocking pool runs on
@@ -923,14 +804,13 @@ released, and replaces the socket the dead one left, so it starts as usual.
 | File | Holds |
 | --- | --- |
 | `settings.json` | Auto-swap, reserve marks, app paths, debug settings (`SET`). |
-| `state.json` | Accounts and their login metadata, usage readings, the last switch and last early check per app, the last active account per app, the identity cache, handled notes, continued threads, handled Codex markers, left wakes, each session's last wake, and remote's record (`RemoteRecord`): the orchestrator's conversation, starts, and checks, and the last move back. No tokens. |
+| `state.json` | Accounts and their login metadata, usage readings, the last switch and last early check per app, the last active account per app, the identity cache, handled notes, continued threads, handled Codex markers, left wakes, and each session's last wake. No tokens. |
 | `vault/<app>/<id>.<part>` | One encrypted file per part of a saved login. `<id>` is a hash of the account key, so file names reveal no identity. |
 | `password-store/` | The folder store: password-store items kept as `0600` files, where no OS password store is used (`SET-04`). |
 | `hotswap.log`, `hotswap.log.1` | The log (`LOG`). |
 | `hotswap.sock` | The daemon's socket, on macOS and Linux. Windows uses a named pipe instead (`PLAT-01`). Removed when the daemon stops, even when it runs out of time; one left by a daemon that was killed is replaced at the next start, by the daemon that holds the lock. |
 | `sign-in/<random>/` | A Codex sign-in's private `CODEX_HOME` while it is open: `config.toml`, then the new `auth.json`. Removed when the sign-in ends, including when the daemon stops, and at daemon start (`API-64`). |
 | `hotswap.lock` | A lock the running daemon holds, so only one daemon runs per home. The file stays when the daemon stops: what counts is the OS's lock on it, which ends with the process however it ends, so a file left by a killed daemon never blocks the next start. Removing the file would let a daemon that opened it just before lock a file no longer in the folder, beside one that locks a new file. |
-| `claude-remote/` | The remote config: a Claude Code config folder of its own, with its sign-in, its links to `~/.claude`, and its mirrored `settings.json` and `.claude.json` (`REMOTE-01`). Claude Code writes in it too. |
 
 **Vault format:**
 - **Cipher:** XChaCha20-Poly1305 with a random 24-byte nonce for each write.

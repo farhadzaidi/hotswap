@@ -34,19 +34,19 @@ pub enum Failed {
 }
 
 /// How text is drawn: in color or not, and in which time zone.
-pub struct Format {
-    pub style: Style,
-    pub tz: TimeZone,
+struct Format {
+    style: Style,
+    tz: TimeZone,
 }
 
 impl Format {
     /// For standard output: colors only on a terminal, and only when `NO_COLOR` is unset.
-    pub fn for_stdout() -> Self {
+    fn for_stdout() -> Self {
         Self::on(io::stdout().is_terminal())
     }
 
     /// For standard error, where a report goes.
-    pub fn for_stderr() -> Self {
+    fn for_stderr() -> Self {
         Self::on(io::stderr().is_terminal())
     }
 
@@ -65,7 +65,7 @@ impl Format {
 /// # Errors
 ///
 /// Returns an error when the result isn't the one the view shows, as from a newer daemon.
-pub fn text(reply: &Reply, view: &View, format: &Format, env: &Env) -> Result<Text, Failed> {
+fn text(reply: &Reply, view: &View, format: &Format, env: &Env) -> Result<Text, Failed> {
     let lines = |lines: Vec<String>| Text {
         lines,
         ..Text::default()

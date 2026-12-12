@@ -68,22 +68,13 @@ pub enum HookEvent {
     Stop,
     /// A turn ended at a usage limit.
     StopFailure,
-    /// A turn of the remote config's ended.
-    RemoteStop,
-    /// A turn of the remote config's ended at a usage limit.
-    RemoteStopFailure,
 }
 
 impl HookEvent {
-    const ALL: [HookEvent; 4] = [
-        HookEvent::Stop,
-        HookEvent::StopFailure,
-        HookEvent::RemoteStop,
-        HookEvent::RemoteStopFailure,
-    ];
+    const ALL: [HookEvent; 2] = [HookEvent::Stop, HookEvent::StopFailure];
 
     /// The event a hook command's argument names, when the app has that hook. Codex has only a stop hook,
-    /// the desktop app has none, and the remote config is Claude Code's.
+    /// and the desktop app has none.
     pub fn parse(app: App, arg: &str) -> Option<Self> {
         let event = Self::ALL.into_iter().find(|event| event.as_arg() == arg)?;
         match app {
@@ -98,27 +89,19 @@ impl HookEvent {
         match self {
             HookEvent::Stop => "stop",
             HookEvent::StopFailure => "stop-failure",
-            HookEvent::RemoteStop => "remote-stop",
-            HookEvent::RemoteStopFailure => "remote-stop-failure",
         }
     }
 
     /// Whether the turn ended at a usage limit.
     pub const fn hit_limit(self) -> bool {
-        matches!(self, HookEvent::StopFailure | HookEvent::RemoteStopFailure)
+        matches!(self, HookEvent::StopFailure)
     }
 
-    /// Whether the turn was the remote config's.
-    pub const fn is_remote(self) -> bool {
-        matches!(self, HookEvent::RemoteStop | HookEvent::RemoteStopFailure)
-    }
-
-    /// Whether the app's hook waits for its verdict. A headless session's exit code can't wake it, a switch
-    /// may quit the Codex app that ran the hook, and moving sessions back from remote stops the one that ran
-    /// it, so none of them waits: the daemon follows up itself.
+    /// Whether the app's hook waits for its verdict. A headless session's exit code can't wake it, and a
+    /// switch may quit the Codex app that ran the hook, so neither waits: the daemon follows up itself.
     pub const fn waits(self, app: App, headless: bool) -> bool {
         match (app, self) {
-            (_, HookEvent::RemoteStop | HookEvent::RemoteStopFailure) | (App::Codex, _) => false,
+            (App::Codex, _) => false,
             (_, HookEvent::StopFailure) => !headless,
             (_, HookEvent::Stop) => true,
         }
@@ -180,27 +163,21 @@ mod tests {
     fn codex_has_only_the_stop_hook_and_the_desktop_app_none() {
         assert_eq!(HookEvent::parse(App::Codex, "stop"), Some(HookEvent::Stop));
         assert_eq!(HookEvent::parse(App::Codex, "stop-failure"), None);
-        assert_eq!(HookEvent::parse(App::Codex, "remote-stop"), None);
         assert_eq!(HookEvent::parse(App::ClaudeDesktop, "stop"), None);
     }
 
     #[test]
-    fn only_a_local_claude_code_turn_waits_and_a_headless_limit_does_not() {
+    fn only_a_claude_code_turn_waits_and_a_headless_limit_does_not() {
         assert!(HookEvent::Stop.waits(App::ClaudeCode, true));
         assert!(HookEvent::StopFailure.waits(App::ClaudeCode, false));
         assert!(!HookEvent::StopFailure.waits(App::ClaudeCode, true));
         assert!(!HookEvent::Stop.waits(App::Codex, false));
-        assert!(!HookEvent::RemoteStop.waits(App::ClaudeCode, false));
-        assert!(!HookEvent::RemoteStopFailure.waits(App::ClaudeCode, false));
     }
 
     #[test]
-    fn the_failure_events_hit_a_limit_and_the_remote_events_are_remote() {
-        let facts = |event: HookEvent| (event.hit_limit(), event.is_remote());
-        assert_eq!(facts(HookEvent::Stop), (false, false));
-        assert_eq!(facts(HookEvent::StopFailure), (true, false));
-        assert_eq!(facts(HookEvent::RemoteStop), (false, true));
-        assert_eq!(facts(HookEvent::RemoteStopFailure), (true, true));
+    fn only_the_failure_event_hits_a_limit() {
+        assert!(!HookEvent::Stop.hit_limit());
+        assert!(HookEvent::StopFailure.hit_limit());
     }
 
     #[test]

@@ -24,7 +24,7 @@ const CLAUDE_CODE_SERVICE: &str = "Claude Code-credentials";
 const PASSWORD_STORE_FOLDER: &str = "password-store";
 /// Where Claude Code keeps its tokens in its credentials, and its account in `.claude.json`.
 const CLAUDE_OAUTH_KEY: &str = "claudeAiOauth";
-pub(crate) const CLAUDE_ACCOUNT_KEY: &str = "oauthAccount";
+const CLAUDE_ACCOUNT_KEY: &str = "oauthAccount";
 /// The desktop app's settings file, and the start of the names of its token entries in it.
 const DESKTOP_CONFIG_FILE: &str = "config.json";
 const DESKTOP_ENTRY_PREFIX: &str = "oauth:";

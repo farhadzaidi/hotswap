@@ -18,7 +18,6 @@ pub mod error;
 pub mod event;
 pub mod frame;
 pub mod hello;
-pub mod remote;
 pub mod reply;
 pub mod request;
 pub mod schema;

@@ -3,15 +3,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use hotswap_core::model::{AccountKey, AccountName, App, SessionId};
-use hotswap_core::remote::command::ClaudeCommand;
-use hotswap_core::remote::setup::RemoteAccount;
+use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::switching::Restore;
 use hotswap_core::switching::new_login::StayReason;
 use hotswap_core::usage::resets::Kind;
 use jiff::Timestamp;
-
-use crate::remote::{self, FolderRemoval, Moved, OrchestratorChange};
 
 pub(crate) enum Answer {
     /// A switch to the account, or none because the app was on it already.
@@ -61,48 +57,6 @@ pub(crate) enum Answer {
     },
     /// A session's verdict: nothing to do.
     Done(DoneReason),
-    // Boxed: remote's answers hold paths and lists, which would make every answer large.
-    Remote(Box<RemoteAnswer>),
-}
-
-/// What a remote request answers.
-pub(crate) enum RemoteAnswer {
-    Status(remote::Status),
-    SetUp(remote::SetUp),
-    /// Sessions made remote, or a new one started, and whether the orchestrator had to start.
-    Moved {
-        sessions: Vec<Moved>,
-        orchestrator_started: bool,
-    },
-    /// Sessions made local, and what became of the orchestrator when the request asked to stop it.
-    MovedBack {
-        sessions: Vec<Moved>,
-        orchestrator: Option<OrchestratorChange>,
-    },
-    Removed(Removed),
-    /// The command that shows a background session in a terminal.
-    Attach {
-        session_id: SessionId,
-        name: Option<String>,
-        command: ClaudeCommand,
-    },
-    /// No attach is queued for the terminal; the move's result, when its move failed.
-    NothingQueued(Option<String>),
-}
-
-/// What `remote remove` did.
-pub(crate) struct Removed {
-    pub(crate) sessions: Vec<Moved>,
-    pub(crate) orchestrator_stopped: bool,
-    pub(crate) signed_out: Option<RemoteAccount>,
-    /// `None` when a session stayed remote, and nothing else was removed.
-    pub(crate) folder: Option<FolderRemoval>,
-}
-
-impl From<RemoteAnswer> for Answer {
-    fn from(answer: RemoteAnswer) -> Self {
-        Answer::Remote(Box::new(answer))
-    }
 }
 
 /// Why a session has nothing to do.
@@ -126,8 +80,6 @@ pub(crate) enum DoneReason {
     SetupProblem,
     /// The client doesn't wait; the engine follows up itself.
     HandedOff,
-    /// The remote account reached its usage limit, so the sessions on remote move back.
-    RemoteLimit,
 }
 
 /// Where a session's held verdict stands, sent to its client before the verdict.

@@ -31,7 +31,6 @@ fn host_turn(app: App, outcome: TurnOutcome, session: &str) -> TurnEnded {
         waits: true,
         app_pid: None,
         environment: None,
-        remote: false,
     }
 }
 

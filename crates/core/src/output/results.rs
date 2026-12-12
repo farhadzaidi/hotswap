@@ -85,15 +85,7 @@ pub fn text(outcome: &Outcome) -> Text {
             text
         }
         Outcome::SignInUnconfirmed { app } => Text::line(messages::sign_in_unconfirmed(app_name(*app))),
-        // The remote commands print their results in their own view, which knows the command's shell.
-        Outcome::RemoteStatus { .. }
-        | Outcome::RemoteSetUp { .. }
-        | Outcome::RemoteMoved { .. }
-        | Outcome::RemoteMovedBack { .. }
-        | Outcome::RemoteRemoved { .. }
-        | Outcome::RemoteAttach { .. }
-        | Outcome::NothingQueued { .. }
-        | Outcome::Accounts { .. }
+        Outcome::Accounts { .. }
         | Outcome::Verified { .. }
         | Outcome::Settings { .. }
         | Outcome::Continue { .. }

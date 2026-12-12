@@ -3,10 +3,6 @@
 //! `~/.claude.json`. Every other key
 //! in either place belongs to the machine and is kept.
 
-pub(crate) mod cli;
-pub(crate) mod remote;
-pub(crate) mod sessions;
-
 use std::path::PathBuf;
 
 use hotswap_core::paths::CLAUDE_CREDENTIALS_FILE;
@@ -23,7 +19,7 @@ use crate::io_error;
 use crate::json::{self, Object};
 use crate::storage::password_store::{PasswordItem, PasswordStore};
 
-pub(super) const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
+const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 /// The Keychain account Claude Code uses when the login name has other characters.
 const FALLBACK_ACCOUNT: &str = "claude-code-user";
 const OAUTH: &str = "claudeAiOauth";
@@ -76,7 +72,7 @@ impl ClaudeCodeFiles {
 }
 
 /// Claude Code's Keychain account: the login name when it is plain enough.
-pub(super) fn keychain_account(user: Option<&str>) -> &str {
+fn keychain_account(user: Option<&str>) -> &str {
     user.filter(|user| {
         !user.is_empty()
             && user

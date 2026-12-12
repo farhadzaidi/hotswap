@@ -6,7 +6,6 @@
 mod errors;
 mod events;
 mod holds;
-mod remote;
 mod results;
 mod snapshot;
 
@@ -16,7 +15,6 @@ use std::path::PathBuf;
 use hotswap_core::installed::Reach;
 use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::refusal::Refusal;
-use hotswap_core::remote::attach::TerminalKey;
 use hotswap_core::session;
 use hotswap_core::settings::EarlySwitch;
 use hotswap_core::usage::resets::{Kind, Which};
@@ -32,12 +30,10 @@ pub(crate) use self::errors::Rejection;
 pub(crate) use self::events::Subscriptions;
 pub(crate) use self::holds::Holds;
 use crate::accounts::reset::reset_app;
-use crate::answer::RemoteAnswer;
 use crate::answer::{Answer, Progress, Used};
 use crate::autoswap::hook::{TurnEnd, TurnKind};
 use crate::engine::Engine;
 use crate::ports::Ports;
-use crate::remote::{AccountRequest, Waiter};
 
 /// How many messages can wait for one client. A unary request never comes near it: its answer is a single
 /// message, after a little progress. A subscription that falls this far behind is ended.
@@ -45,7 +41,7 @@ const RESPONDER_CAPACITY: usize = 256;
 
 /// Where a request's messages go, in order, and when it ends. The engine only offers a message and never
 /// waits for the client, so a slow client can't hold the loop. A handler that can't answer yet keeps the
-/// responder in a timer or a task, and a subscription keeps it among the subscribers; the loop carries on
+/// responder in a timer, and a subscription keeps it among the subscribers; the loop carries on
 /// with other events meanwhile.
 #[derive(Debug)]
 pub struct Responder(mpsc::Sender<DaemonMessage>);
@@ -118,11 +114,7 @@ impl Responder {
 }
 
 impl<P: Ports> Engine<P> {
-    /// Handles a request. A handler that answers later, from a timer or a task, takes the responder along.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per request kind, so every kind's dispatch reads in one place"
-    )]
+    /// Handles a request. A handler that answers later, from a timer, takes the responder along.
     pub(crate) async fn request(&mut self, request: Request, responder: Responder) {
         let result = match request {
             Request::AccountsList {
@@ -192,66 +184,6 @@ impl<P: Ports> Engine<P> {
                 Ok(apps) => return self.subscribe(apps, environment, responder).await,
                 Err(rejection) => Err(rejection),
             },
-            Request::RemoteStatus => self
-                .remote_status()
-                .await
-                .map(|status| RemoteAnswer::Status(status).into())
-                .map_err(Rejection::from),
-            Request::RemoteSetup {
-                account,
-                folder,
-                mode,
-                title,
-                cwd,
-                confirm_unreserved,
-                after_sign_in,
-            } => {
-                let ask = AccountRequest {
-                    name: account,
-                    confirm_unreserved,
-                    after_sign_in,
-                };
-                self.remote_setup(remote::setup_request(folder, mode, title, cwd), ask)
-                    .await
-                    .map(|set_up| RemoteAnswer::SetUp(set_up).into())
-                    .map_err(Rejection::from)
-            }
-            // Moves take up to a minute, so they answer on their own, from a task.
-            Request::RemoteOn {
-                sessions,
-                host_sessions,
-            } => {
-                let hosts = remote::host_sessions(host_sessions);
-                return self.remote_on(remote::selection(sessions), hosts, responder).await;
-            }
-            Request::RemoteOff {
-                sessions,
-                host_sessions,
-                stop,
-                caller_pid,
-            } => {
-                let hosts = remote::host_sessions(host_sessions);
-                let inside = stop && self.inside_orchestrator(caller_pid).await;
-                let waiter = Waiter::Off {
-                    responder,
-                    stop,
-                    inside,
-                };
-                return self.remote_off(remote::selection(sessions), hosts, waiter).await;
-            }
-            Request::RemoteNew { folder, title } => {
-                return self.remote_new(PathBuf::from(folder), title, responder).await;
-            }
-            Request::RemoteRemove { caller_pid } => return self.remote_remove(caller_pid, responder).await,
-            Request::RemoteAttach { queued: Some(key), .. } => match TerminalKey::parse(&key) {
-                // The answer waits for the move that queued the attach.
-                Some(key) => return self.claim_attach(&key, responder),
-                None => Err(Rejection::bad_request("queued", &"a terminal key")),
-            },
-            Request::RemoteAttach {
-                session: Some(session), ..
-            } => self.attach_named(session).await.map_err(Rejection::from),
-            Request::RemoteAttach { .. } => Err(Rejection::bad_request("session", &"a session or a terminal key")),
             Request::DaemonShutdown => {
                 self.stop();
                 Ok(Answer::ShuttingDown)
@@ -531,10 +463,7 @@ fn turn_end(turn: TurnEnded) -> Result<TurnEnd, Rejection> {
     let set = set_variables(turn.environment.as_ref());
     Ok(TurnEnd {
         app,
-        // The remote config's own sessions set `CLAUDE_CONFIG_DIR` on purpose.
-        bypasses_saved_login: !turn.remote
-            && session::hook::bypasses_saved_login(app, |name| set.iter().any(|set| set == name)),
-        remote: turn.remote,
+        bypasses_saved_login: session::hook::bypasses_saved_login(app, |name| set.iter().any(|set| set == name)),
         kind: match turn.outcome {
             TurnOutcome::Completed => TurnKind::Completed,
             TurnOutcome::UsageLimit => TurnKind::UsageLimit,

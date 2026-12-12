@@ -13,16 +13,10 @@ use hotswap_protocol::accounts::{
     LastSwitch, Misfiled, Period, Plan, Reset, ResetGroup, ResetKind, Resets, Service, SetupProblem, SetupProblemCode,
     SignedOut, SignedOutReason, SpentReset, Status, UnusableReason, Usage, UsageSource, Warning, WarningCode, Window,
 };
-use hotswap_protocol::error::{ApiError, ErrorCode, ErrorDetails, FolderProblem};
+use hotswap_protocol::error::{ApiError, ErrorCode, ErrorDetails};
 use hotswap_protocol::event::{Event, EventEnvelope, LimitDecision, SwitchTrigger};
 use hotswap_protocol::frame::{read_frame, write_frame};
 use hotswap_protocol::hello::{API_VERSION, ClientHello, ClientInfo, DaemonHello, DaemonInfo, capabilities};
-use hotswap_protocol::remote::{
-    AccountChoice, ClaudeCommand, FolderRemoval, HostAction, HostSession, LastRestart, Mirror, MoveOutcome,
-    MoveTrigger, MovedSession, Orchestrator, OrchestratorChange, OrchestratorRestart, OrchestratorSetUp,
-    OrchestratorState, RemoteAccount, RemoteSettingsView, RemoteSignIn, RemoteState, RemoteStatus, Removed,
-    RunningSession, SessionSelector,
-};
 use hotswap_protocol::reply::{DaemonMessage, Outcome, Progress};
 use hotswap_protocol::request::{AccountRef, Environment, Request};
 use hotswap_protocol::schema::api_schema;
@@ -312,7 +306,6 @@ fn requests() -> Vec<Request> {
             waits: false,
             app_pid: Some(4242),
             environment: Some(environment()),
-            remote: true,
         }),
         Request::SessionHold {
             app: App::Codex,
@@ -340,7 +333,6 @@ fn requests() -> Vec<Request> {
                 early_switch: Some(early_switch),
             }),
     );
-    requests.extend(remote_requests());
     requests
 }
 
@@ -427,78 +419,7 @@ fn outcomes() -> Vec<Outcome> {
         warnings: warnings(),
     }));
     outcomes.extend(spent_resets());
-    outcomes.extend(remote_outcomes());
     outcomes
-}
-
-fn remote_requests() -> Vec<Request> {
-    vec![
-        Request::RemoteStatus,
-        Request::RemoteSetup {
-            account: Some("phone".into()),
-            folder: Some("/src/hub".into()),
-            mode: Some("acceptEdits".into()),
-            title: None,
-            cwd: Some("/src/app".into()),
-            confirm_unreserved: true,
-            after_sign_in: false,
-        },
-        Request::RemoteOn {
-            sessions: Some(SessionSelector::Named {
-                name: "fix login".into(),
-            }),
-            host_sessions: vec![host_session()],
-        },
-        Request::RemoteOff {
-            sessions: Some(SessionSelector::All),
-            host_sessions: vec![],
-            stop: true,
-            caller_pid: Some(4242),
-        },
-        Request::RemoteNew {
-            folder: "/src/new".into(),
-            title: Some("new".into()),
-        },
-        Request::RemoteRemove { caller_pid: None },
-        Request::RemoteAttach {
-            session: Some("fix login".into()),
-            queued: None,
-        },
-        Request::RemoteAttach {
-            session: None,
-            queued: Some("ttys004".into()),
-        },
-    ]
-}
-
-fn host_session() -> HostSession {
-    HostSession {
-        session_id: "0f3c9a21".into(),
-        name: Some("fix login".into()),
-        cwd: Some("/src/app".into()),
-    }
-}
-
-fn claude_command(args: &[&str]) -> ClaudeCommand {
-    ClaudeCommand {
-        program: "claude".into(),
-        args: args.iter().map(|&arg| arg.to_owned()).collect(),
-        cwd: Some("/src/app".into()),
-        set_env: BTreeMap::from([("CLAUDE_CONFIG_DIR".into(), "/data/claude-remote".into())]),
-        unset_env: vec!["CLAUDECODE".into()],
-    }
-}
-
-fn host_actions() -> Vec<HostAction> {
-    vec![
-        HostAction::Remote {
-            command: claude_command(&["--resume", "0f3c9a21", "--remote-control", "fix login", "go on"]),
-            message: "go on".into(),
-        },
-        HostAction::Local {
-            command: claude_command(&["--resume", "0f3c9a21"]),
-        },
-    ]
 }
 
 /// A spend, with each thing the app's active account can do after it.
@@ -551,130 +472,6 @@ fn spent_resets() -> Vec<Outcome> {
             },
             waits_ended: 0,
             threads_continuing: 0,
-        },
-    ]
-}
-
-fn moved() -> Vec<MovedSession> {
-    host_actions()
-        .into_iter()
-        .map(Some)
-        .chain([None])
-        .map(|host_action| MovedSession {
-            session_id: "0f3c9a21".into(),
-            name: None,
-            outcome: if host_action.is_some() {
-                MoveOutcome::Host
-            } else {
-                MoveOutcome::Remote
-            },
-            message: "now remote".into(),
-            link: Some("https://claude.ai/code/session_02".into()),
-            attach: Some(claude_command(&["attach", "0f3c9a21"])),
-            attached: host_action.is_none(),
-            host_action,
-        })
-        .collect()
-}
-
-fn orchestrator() -> Orchestrator {
-    Orchestrator {
-        state: OrchestratorState::Connected,
-        link: Some("https://claude.ai/code/session_01".into()),
-        job_id: Some("aaaaaaaa".into()),
-        last_restart: Some(LastRestart {
-            at: at("2026-11-12T09:31:00Z"),
-            reason: OrchestratorRestart::Slept,
-        }),
-    }
-}
-
-fn remote_status() -> RemoteStatus {
-    let running = RunningSession {
-        session_id: "0f3c9a21".into(),
-        name: None,
-        cwd: Some("/src/app".into()),
-        job_id: Some("0f3c9a21".into()),
-        connected: true,
-        link: Some("https://claude.ai/code/session_02".into()),
-        attach: Some(claude_command(&["attach", "0f3c9a21"])),
-    };
-    RemoteStatus {
-        settings: Some(remote_settings()),
-        config: "/data/claude-remote".into(),
-        account: Some(RemoteAccount {
-            email: "phone@home.example".into(),
-            saved: Some(id("user-9/org-1", "phone")),
-            reserve: true,
-        }),
-        state: RemoteState::Running,
-        orchestrator: orchestrator(),
-        remote: vec![running.clone()],
-        local: vec![running],
-    }
-}
-
-fn remote_settings() -> RemoteSettingsView {
-    RemoteSettingsView {
-        folder: "/src/hub".into(),
-        mode: "default".into(),
-        title: "Remote orchestrator".into(),
-    }
-}
-
-fn choice() -> AccountChoice {
-    AccountChoice {
-        name: Some("phone".into()),
-        email: Some("phone@home.example".into()),
-        reserve: true,
-    }
-}
-
-fn remote_outcomes() -> Vec<Outcome> {
-    vec![
-        Outcome::RemoteStatus {
-            status: remote_status(),
-        },
-        Outcome::RemoteSetUp {
-            settings: remote_settings(),
-            mirror: Mirror {
-                changed: vec!["settings.json".into()],
-                kept: vec!["skills".into()],
-            },
-            account: None,
-            sign_in: Some(RemoteSignIn {
-                command: claude_command(&["auth", "login", "--email", "phone@home.example"]),
-                account: choice(),
-            }),
-            orchestrator: Some(OrchestratorSetUp {
-                change: OrchestratorChange::Started,
-                new_conversation: true,
-                orchestrator: orchestrator(),
-            }),
-        },
-        Outcome::RemoteMoved {
-            sessions: moved(),
-            orchestrator_started: true,
-        },
-        Outcome::RemoteMovedBack {
-            sessions: moved(),
-            orchestrator: Some(OrchestratorChange::KeptRunning),
-        },
-        Outcome::RemoteRemoved {
-            removed: Removed {
-                sessions: moved(),
-                orchestrator_stopped: true,
-                signed_out: Some(choice()),
-                folder: Some(FolderRemoval::Deleted),
-            },
-        },
-        Outcome::RemoteAttach {
-            session_id: "0f3c9a21".into(),
-            name: Some("fix login".into()),
-            command: claude_command(&["attach", "0f3c9a21"]),
-        },
-        Outcome::NothingQueued {
-            message: Some("fix login (0f3c9a21): skipped: it did not stop".into()),
         },
     ]
 }
@@ -766,15 +563,6 @@ fn events() -> Vec<Event> {
             account: id("user-1/org-1", "work"),
             reset: spent(),
         },
-        Event::RemoteMoved { sessions: moved() },
-        Event::RemoteMovedBack {
-            trigger: MoveTrigger::UsageLimit,
-            sessions: moved(),
-        },
-        Event::OrchestratorChanged {
-            orchestrator: orchestrator(),
-            restart: Some(OrchestratorRestart::Gone),
-        },
         Event::DaemonStopping,
     ]
 }
@@ -785,7 +573,7 @@ fn errors() -> Vec<ApiError> {
         message: "refused".into(),
         details,
     };
-    [
+    vec![
         error(ErrorCode::TooFewAccounts, None),
         error(
             ErrorCode::BadRequest,
@@ -853,69 +641,6 @@ fn errors() -> Vec<ApiError> {
         error(ErrorCode::NoResets, None),
         error(ErrorCode::NoSuchReset, None),
         error(ErrorCode::ResetFailed, None),
-        error(ErrorCode::RemoteNotSetUp, None),
-    ]
-    .into_iter()
-    .chain(remote_errors())
-    .collect()
-}
-
-fn remote_errors() -> Vec<ApiError> {
-    let error = |code, details| ApiError {
-        code,
-        message: "refused".into(),
-        details,
-    };
-    vec![
-        error(
-            ErrorCode::NoSuchSession,
-            Some(ErrorDetails::NoSuchSession {
-                running: vec!["fix login (0f3c9a21)".into()],
-            }),
-        ),
-        error(
-            ErrorCode::AmbiguousSession,
-            Some(ErrorDetails::AmbiguousSession {
-                matches: vec!["a (0f3c9a21)".into(), "b (0f3c9a22)".into()],
-            }),
-        ),
-        error(ErrorCode::OrchestratorSession, None),
-        error(ErrorCode::InsideOrchestrator, None),
-        error(
-            ErrorCode::RemoteAccountNeeded,
-            Some(ErrorDetails::RemoteAccountNeeded {
-                given: Some("nobody".into()),
-                accounts: vec![choice()],
-            }),
-        ),
-        error(
-            ErrorCode::RemoteAccountNotReserve,
-            Some(ErrorDetails::RemoteAccountNotReserve { account: choice() }),
-        ),
-        error(
-            ErrorCode::RemoteOtherAccount,
-            Some(ErrorDetails::RemoteOtherAccount {
-                signed_in: Box::new(choice()),
-                asked: Box::new(choice()),
-            }),
-        ),
-        error(
-            ErrorCode::WrongRemoteAccount,
-            Some(ErrorDetails::WrongRemoteAccount {
-                expected: Box::new(choice()),
-                got: Box::new(choice()),
-            }),
-        ),
-        error(ErrorCode::RemoteSignInIncomplete, None),
-        error(ErrorCode::RemoteDidNotStop, None),
-        error(
-            ErrorCode::FolderRefused,
-            Some(ErrorDetails::FolderRefused {
-                folder: "/Users/me".into(),
-                why: FolderProblem::Home,
-            }),
-        ),
-        error(ErrorCode::RemoteProjectsFolder, None),
     ]
 }
 
@@ -1016,14 +741,6 @@ fn the_samples_cover_every_variant_of_every_union() {
         ("EarlySwitch", early_switches().iter().map(json).collect()),
         ("SignInStep", sign_in_steps().iter().map(json).collect()),
         ("AfterSignedInOut", signed_in_outs().iter().map(json).collect()),
-        (
-            "SessionSelector",
-            [SessionSelector::All, SessionSelector::Named { name: "x".into() }]
-                .iter()
-                .map(json)
-                .collect(),
-        ),
-        ("HostAction", host_actions().iter().map(json).collect()),
     ]);
     let unions = common::tagged_unions(&api_schema());
     assert_eq!(
@@ -1047,7 +764,7 @@ fn with_added_fields(value: Value) -> Value {
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(key, value)| {
-                    let value = if key == "add_env" || key == "set_env" {
+                    let value = if key == "add_env" {
                         value
                     } else {
                         with_added_fields(value)

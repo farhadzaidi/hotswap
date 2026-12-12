@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use hotswap_core::model::{App, SessionId, ThreadId};
-use hotswap_core::remote::attach::TerminalKey;
 use hotswap_core::switching::wait::LimitHit;
 use jiff::Timestamp;
 
@@ -40,14 +39,6 @@ pub(crate) enum Timer {
     /// An entry changes by time alone now, such as a window that resets. Set only while a client
     /// subscribes; the events go out as after any step.
     EntriesChange,
-    /// Check the orchestrator, once a minute while it should run.
-    OrchestratorCheck,
-    /// Check Claude Code's background processes, every 15 seconds while the orchestrator should run.
-    ClaudeProcessesCheck,
-    /// Refresh the remote config's mirror, once the daemon has started while remote is set up.
-    RefreshMirror,
-    /// End the attach queued for a terminal at `at`, unless a newer one replaced it.
-    AttachEnds { key: TerminalKey, at: Timestamp },
 }
 
 /// Timers in the order they are due. Timers due at the same time run in the order they were set.
@@ -75,11 +66,6 @@ impl Timers {
 
     pub(crate) fn any(&self, matches: impl Fn(&Timer) -> bool) -> bool {
         self.queue.values().any(matches)
-    }
-
-    /// Whether a timer that matches is due by `at`.
-    pub(crate) fn any_by(&self, at: Timestamp, matches: impl Fn(&Timer) -> bool) -> bool {
-        self.queue.iter().any(|(&(due, _), timer)| due <= at && matches(timer))
     }
 
     /// Removes the timers that match, in due order.

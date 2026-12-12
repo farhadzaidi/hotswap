@@ -23,12 +23,11 @@ and a block marked `json daemon` is one the daemon sends.
 8. [Settings](#settings)
 9. [Sessions](#sessions)
 10. [Signing in](#signing-in)
-11. [Remote](#remote)
-12. [Events](#events)
-13. [Errors](#errors)
-14. [Versions and compatibility](#versions-and-compatibility)
-15. [Security](#security)
-16. [A Node.js client](#a-nodejs-client)
+11. [Events](#events)
+12. [Errors](#errors)
+13. [Versions and compatibility](#versions-and-compatibility)
+14. [Security](#security)
+15. [A Node.js client](#a-nodejs-client)
 
 ## Overview
 
@@ -142,14 +141,11 @@ The daemon's hello:
     "session.turn_ended", "session.hold",
     "sign_in.begin", "sign_in.finish", "sign_in.cancel",
     "events.subscribe",
-    "remote.status", "remote.setup", "remote.on", "remote.off", "remote.new", "remote.remove",
-    "remote.attach",
     "daemon.shutdown",
     "event.app_changed", "event.settings_changed", "event.switched", "event.account_saved",
     "event.signed_out", "event.account_back", "event.limit_hit", "event.session_waiting",
-    "event.session_resumed", "event.reset_spent", "event.remote_moved", "event.remote_moved_back",
-    "event.orchestrator_changed", "event.daemon_stopping",
-    "session.turn_ended.remote", "accounts.reset.kind"
+    "event.session_resumed", "event.reset_spent", "event.daemon_stopping",
+    "accounts.reset.kind"
   ]
 }
 ```
@@ -209,13 +205,6 @@ The client's hello:
 | `sign_in.finish` | Save the account just signed in to | `signed_in` or `sign_in_unconfirmed` |
 | `sign_in.cancel` | End a sign-in | `sign_in_cancelled` |
 | `events.subscribe` | Follow changes as they happen | `subscribed`, then events |
-| `remote.status` | Whether remote runs, the orchestrator, and the remote and local sessions | `remote_status` |
-| `remote.setup` | Set remote up on a saved account, or change the orchestrator's folder, mode, or title | `remote_set_up` |
-| `remote.on` | Make sessions remote | `remote_moved` |
-| `remote.off` | Make sessions local, and maybe stop the orchestrator | `remote_moved_back` |
-| `remote.new` | Start a new remote session in a folder | `remote_moved` |
-| `remote.attach` | The command that shows a background session in a terminal | `remote_attach` or `nothing_queued` |
-| `remote.remove` | Undo setup | `remote_removed` |
 | `daemon.shutdown` | Stop the daemon, ahead of requests in progress ([When the daemon stops](#when-the-daemon-stops)) | `shutting_down` |
 
 Every result arrives as `{"type": "result", "result": {...}}`, and every error as
@@ -681,8 +670,7 @@ done. While a session runs, the app holds it with `session.hold`, so the daemon 
   "outcome": "usage_limit",
   "waits": true,
   "app_pid": null,
-  "environment": {"set_variables": ["HOME", "PATH"]},
-  "remote": false
+  "environment": {"set_variables": ["HOME", "PATH"]}
 }
 ```
 
@@ -696,7 +684,6 @@ done. While a session runs, the app holds it with `session.hold`, so the daemon 
 | `waits` | boolean, default `true` | Hosts leave it on. Off is for the hook client ([below](#how-the-hook-client-uses-it)); for a session a connection holds, off gets `bad_request` ([Holding a session](#holding-a-session)). |
 | `app_pid` | number, or `null` | From the hook client only. |
 | `environment` | `environment`, or `null` | A session that bypasses the saved login gets `done` at once. |
-| `remote` | boolean, default `false` | The session runs on the remote config ([Remote](#remote)). Check the capability `session.turn_ended.remote` first. |
 
 While it decides, the daemon may send progress:
 
@@ -998,267 +985,6 @@ Errors: `no_such_sign_in`.
 No connection stays open while the step runs, and the daemon never needs your terminal: run the step
 however suits you, in a terminal or a pane, and take as long as the person needs, up to `expires_at`.
 
-## Remote
-
-Remote keeps Claude Code sessions in the Claude app while hotswap switches the shared login. A **remote**
-session is a Claude Code background session (`claude --bg`) on a second config folder, the remote config,
-which is signed in to one account that switches never touch, with Remote Control on. A **local** session
-runs on Claude Code's own config. The **orchestrator** is a remote session the daemon keeps running, which
-the person opens from the Claude app. Claude Code only, on macOS, Linux, and Windows.
-
-The daemon moves Claude Code's own sessions itself: it stops the session and resumes its conversation as
-a background session on the other config. It never types into a terminal. Before it stops a session, it
-queues an attach for each terminal that showed it, which hotswap's shell hook claims at the next prompt
-with `remote.attach`. It never stops or starts a host's session: name yours in `host_sessions`, and each
-comes back as `host` with a `host_action` that says what to run. Every `claude` command in a result has
-the same shape:
-
-| Field | |
-| --- | --- |
-| `program` | `claude`, to find on your own `PATH`. |
-| `args` | Its arguments. |
-| `cwd` | The folder to run it in, or `null`. |
-| `set_env` | Variables to set: `CLAUDE_CONFIG_DIR` for the remote config. |
-| `unset_env` | Variables to remove from your environment first: the ones a Claude Code session passes on, which make a new `claude` take itself for a child session, and `CLAUDE_CONFIG_DIR` for your own config. |
-
-### `remote.status`
-
-```json client
-{"type": "remote.status"}
-```
-
-```json daemon
-{
-  "type": "result",
-  "result": {
-    "type": "remote_status",
-    "status": {
-      "settings": {"folder": "/src/hub", "mode": "acceptEdits", "title": "Remote orchestrator"},
-      "config": "/Users/me/Library/Application Support/hotswap/claude-remote",
-      "account": {"email": "phone@home.example", "saved": {"key": "user-9c41/org-41f0", "name": "phone"}, "reserve": true},
-      "state": "running",
-      "orchestrator": {
-        "state": "connected", "link": "https://claude.ai/code/session_01Hx", "job_id": "7a2c91d0",
-        "last_restart": {"at": "2026-11-12T09:31:00Z", "reason": "slept"}
-      },
-      "remote": [
-        {
-          "session_id": "0f3c9a21-5b7e-4c1d-9f2a-6e8b7d0c1a23", "name": "fix login", "cwd": "/src/app", "job_id": "0f3c9a21",
-          "connected": true, "link": "https://claude.ai/code/session_01Kq",
-          "attach": {"program": "claude", "args": ["attach", "0f3c9a21"], "cwd": null, "set_env": {"CLAUDE_CONFIG_DIR": "/Users/me/Library/Application Support/hotswap/claude-remote"}, "unset_env": ["CLAUDECODE"]}
-        }
-      ],
-      "local": [
-        {"session_id": "5e6f7a8b-0d3f-4e8a-9b6c-1a2d3e4f5a6b", "name": "refactor", "cwd": "/src/lib", "job_id": null, "connected": false, "link": null, "attach": null}
-      ]
-    }
-  }
-}
-```
-
-- `state` is `not_set_up` (no settings, or the remote config isn't signed in), `stopped` (set up, with
-  the orchestrator stopped), or `running`. `settings` is `null` before setup, and `account` while the
-  remote config isn't signed in. `saved` is the account as hotswap saved it for `claude-code`, or `null`.
-- `orchestrator.state` is `stopped`, `connecting` (it should run, and isn't connected yet or lost its
-  connection), or `connected`, with its `link`. `last_restart` is the daemon's last restart of it, with
-  its `reason`: `gone`, `offline`, `slept`, or `limit_reset`.
-- `remote` lists the background sessions on the remote config, apart from the orchestrator; `local` the
-  interactive and background sessions on Claude Code's own config. A background session has its `job_id`
-  and its `attach` command, which shows it in a terminal; Ctrl+Z there detaches and leaves it running.
-
-### `remote.setup`
-
-```json client
-{"type": "remote.setup", "account": "phone", "folder": null, "mode": null, "title": null, "cwd": "/src/hub", "confirm_unreserved": false, "after_sign_in": false}
-```
-
-`account` is the name of a saved `claude-code` account, which a first setup needs. Each of `folder`, `mode`,
-and `title` keeps the current choice when `null`; the first setup takes `cwd`, the folder you run in, as
-the orchestrator's folder. The folder must be one Claude Code trusts, and not the home folder. Setup
-mirrors your Claude Code setup into the remote config. While the remote config isn't signed in:
-
-```json daemon
-{
-  "type": "result",
-  "result": {
-    "type": "remote_set_up",
-    "settings": {"folder": "/src/hub", "mode": "acceptEdits", "title": "Remote orchestrator"},
-    "mirror": {"changed": ["projects", "settings.json", ".claude.json"], "kept": []},
-    "account": null,
-    "sign_in": {
-      "command": {
-        "program": "claude",
-        "args": ["auth", "login", "--email", "phone@home.example"],
-        "cwd": null,
-        "set_env": {"CLAUDE_CONFIG_DIR": "/Users/me/Library/Application Support/hotswap/claude-remote"},
-        "unset_env": ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID"]
-      },
-      "account": {"name": "phone", "email": "phone@home.example", "reserve": true}
-    },
-    "orchestrator": null
-  }
-}
-```
-
-- Run `sign_in.command` where the person can follow it, then send `remote.setup` again with
-  `after_sign_in` on, whatever became of the command: a first setup that didn't sign in is undone then
-  (`remote_sign_in_incomplete`), and one that signed in to another account is signed out
-  (`wrong_remote_account`). hotswap never sees that login.
-- An account that isn't a reserve account is refused with `remote_account_not_reserve` until a request
-  carries `confirm_unreserved`. Ask the person first.
-- Once the remote config is signed in, `account` is set, `sign_in` is `null`, and `orchestrator` says
-  what setup did with it: `change` is `started`, `restarted`, or `running`, `new_conversation` says
-  whether it started one, and `orchestrator` is its state.
-
-Errors: `remote_account_needed` (with the saved accounts), `remote_account_not_reserve`,
-`remote_other_account`, `wrong_remote_account`, `remote_sign_in_incomplete`, `folder_refused`,
-`remote_projects_folder`, `invalid_setting` (an unknown `mode`).
-
-### `remote.on`
-
-```json client
-{"type": "remote.on", "sessions": {"type": "named", "name": "fix login"}, "host_sessions": []}
-```
-
-`sessions` is `{"type": "all"}`, `{"type": "named", "name": ...}` (a session name, or the start of a
-session ID), or `null` for none of the local sessions. The daemon starts the orchestrator when it doesn't
-run, stops each named session, resumes it as a background session on the remote config with Remote
-Control on and a message to continue, and waits up to a minute for it to connect. The answer can take
-that long:
-
-```json daemon
-{
-  "type": "result",
-  "result": {
-    "type": "remote_moved",
-    "sessions": [
-      {
-        "session_id": "0f3c9a21-5b7e-4c1d-9f2a-6e8b7d0c1a23", "name": "fix login", "outcome": "remote", "message": "now remote",
-        "link": "https://claude.ai/code/session_01Kq",
-        "attach": {"program": "claude", "args": ["attach", "0f3c9a21"], "cwd": null, "set_env": {"CLAUDE_CONFIG_DIR": "/Users/me/Library/Application Support/hotswap/claude-remote"}, "unset_env": ["CLAUDECODE"]},
-        "attached": false,
-        "host_action": null
-      }
-    ],
-    "orchestrator_started": false
-  }
-}
-```
-
-`outcome` is `remote`, `local`, `skipped`, `not_connected`, `not_started`, or `host`; `message` says what
-happened and what to run. `attached` says a terminal's shell hook claimed the session's queued attach, so
-it shows there already. A host's session:
-
-```json daemon
-{
-  "type": "result",
-  "result": {
-    "type": "remote_moved",
-    "sessions": [
-      {
-        "session_id": "4b1e7c2a-0d3f-4e8a-9b6c-1a2d3e4f5a6b", "name": null, "outcome": "host",
-        "message": "your app moves it", "link": null, "attach": null, "attached": false,
-        "host_action": {
-          "type": "remote",
-          "command": {
-            "program": "claude",
-            "args": ["--resume", "4b1e7c2a-0d3f-4e8a-9b6c-1a2d3e4f5a6b", "--remote-control", "4b1e7c2a", "--name", "4b1e7c2a", "[hotswap] hotswap stopped this session to move it to another account."],
-            "cwd": "/src/app",
-            "set_env": {"CLAUDE_CONFIG_DIR": "/Users/me/Library/Application Support/hotswap/claude-remote"},
-            "unset_env": ["CLAUDECODE"]
-          },
-          "message": "[hotswap] hotswap stopped this session to move it to another account."
-        }
-      }
-    ],
-    "orchestrator_started": false
-  }
-}
-```
-
-Stop your session, then run `command`, which resumes it on the remote config and sends `message` as its
-next turn. Report its turn ends with `remote` on ([`session.turn_ended`](#sessionturn_ended)).
-
-Errors: `remote_not_set_up`, `no_such_session`, `ambiguous_session`.
-
-### `remote.off`
-
-```json client
-{"type": "remote.off", "sessions": {"type": "all"}, "host_sessions": [], "stop": true, "caller_pid": 4242}
-```
-
-Stops each named remote session, clears Remote Control in its transcript, and resumes it as a background
-session on Claude Code's own config, under the active account. With `stop`, the daemon then stops the
-orchestrator, unless `caller_pid` runs inside it. The result is `remote_moved_back`, with `sessions` as
-`remote.on` gives them, and `orchestrator`: `stopped`, `kept_running`, `not_running`, or `null` without
-`stop`. A host stops its session first, then asks; its `host_action` is `{"type": "local", "command": ...}`.
-The orchestrator can't be named (`orchestrator_session`).
-
-### `remote.new`
-
-```json client
-{"type": "remote.new", "folder": "/src/new", "title": null}
-```
-
-Starts a new remote session in `folder`, named `title` or the folder's name, in the orchestrator's mode,
-and waits up to a minute for it to connect. The result is `remote_moved`, with the new session.
-
-Errors: `remote_not_set_up`, `folder_refused` (`not_a_folder`, or `untrusted`: Claude Code's trust prompt
-would wait where nobody sees it).
-
-### `remote.attach`
-
-```json client
-{"type": "remote.attach", "session": "fix login", "queued": null}
-```
-
-```json daemon
-{
-  "type": "result",
-  "result": {
-    "type": "remote_attach",
-    "session_id": "0f3c9a21-5b7e-4c1d-9f2a-6e8b7d0c1a23", "name": "fix login",
-    "command": {"program": "claude", "args": ["attach", "0f3c9a21"], "cwd": null, "set_env": {"CLAUDE_CONFIG_DIR": "/Users/me/Library/Application Support/hotswap/claude-remote"}, "unset_env": ["CLAUDECODE"]}
-  }
-}
-```
-
-Names a background session of either config, as `remote.on` names one, and answers with the command that
-shows it. With `queued`, a terminal key instead, the shell hook claims the attach queued for its terminal:
-the answer waits until the move has started the session. When nothing is queued, the result is
-`nothing_queued`, with the move's result as `message` when its move failed:
-
-```json daemon
-{"type": "result", "result": {"type": "nothing_queued", "message": null}}
-```
-
-### `remote.remove`
-
-```json client
-{"type": "remote.remove", "caller_pid": 4242}
-```
-
-Undoes setup: makes every remote session local, stops and forgets the orchestrator, signs the remote config
-out, waits for Claude Code's background process of the remote config to exit, and deletes the remote config
-folder and remote's settings and state. The result is `remote_removed`: `removed.sessions`,
-`orchestrator_stopped`, `signed_out` (the account), and `folder`: `deleted`, `kept` when it holds
-`~/.claude`, or `null` when a session stayed remote and nothing else was removed.
-
-Errors: `remote_not_set_up`, `inside_orchestrator`, `remote_did_not_stop`.
-
-### Retired
-
-These went with hotswap's earlier remote, which typed into terminals and ran a hub (`API-10`):
-
-| Retired | Use instead |
-| --- | --- |
-| `remote.move` | `remote.on` |
-| `remote.back`, `remote.stop` | `remote.off` |
-| `remote.remote_control`, `terminals.check`, `accounts.use`'s `remote_control` | none: hotswap no longer types into terminals |
-| `remote.hub_command`, the event `hub_changed` | none, and `orchestrator_changed` |
-
-`remote.status` and `remote.setup` keep their kinds with reworked results.
-
 ## Events
 
 ### `events.subscribe`
@@ -1316,9 +1042,6 @@ Events follow on the same connection, each in an envelope:
 | `session_waiting` | `app`, `session_id`, `until`, `back_at` | A session waits for the first account back. |
 | `session_resumed` | `app`, `session_id`, `account` | hotswap woke a session or continued a Codex thread. |
 | `reset_spent` | `app`, `account`, `reset` | A client spent one of the account's banked resets: `reset` is its `{id, kind}`. |
-| `remote_moved` | `sessions` | Sessions were made remote, or a new one started, each as `remote.on` gives it ([Remote](#remote)). |
-| `remote_moved_back` | `trigger`, `sessions` | Sessions were made local: `trigger` is `command`, or `usage_limit` when the remote account reached its limit. Each session as `remote.off` gives it. |
-| `orchestrator_changed` | `orchestrator`, `restart` | The orchestrator's state or link changed. `restart` is why the daemon restarted it, when it did, else `null`. |
 | `daemon_stopping` | | The daemon is stopping; the connection closes next. |
 
 `account`, `from`, and `to` are `{key, name}`; `limit_hit`'s `account` is `null` when hotswap doesn't
@@ -1384,20 +1107,7 @@ is no `switched`: the app's entry shows its new `active` account.
 | `api_key_login` | Codex signed in with an API key; hotswap manages ChatGPT logins only. | |
 | `sign_in_failed` | The sign-in's command left no login. | |
 | `no_such_sign_in` | The sign-in ID is unknown, or the sign-in ended. | |
-| `invalid_setting` | A setting's value is out of range, or `remote.setup` got a mode Claude Code doesn't know. | |
-| `remote_not_set_up` | Remote isn't set up, or the remote config isn't signed in yet. | |
-| `no_such_session` | No running session has that name. | `{running}` |
-| `ambiguous_session` | The name matches several running sessions. | `{matches}` |
-| `orchestrator_session` | `remote.off` named the orchestrator, which hotswap keeps running. | |
-| `inside_orchestrator` | `remote.remove` came from inside the orchestrator, which it would stop. | |
-| `folder_refused` | The folder can't hold the orchestrator or a new remote session. | `{folder, why}`: `home`, `untrusted`, `not_given`, or `not_a_folder` |
-| `remote_projects_folder` | The remote config has a `projects` folder of its own. | |
-| `remote_account_needed` | Setup needs a saved `claude-code` account to sign in to. | `{given, accounts}`: each `{name, email, reserve}` |
-| `remote_account_not_reserve` | The account isn't a reserve account, and the request didn't confirm it. | `{account}` |
-| `remote_other_account` | The remote config is signed in to another account. | `{signed_in, asked}` |
-| `wrong_remote_account` | The sign-in ended on another account, which hotswap signed out. | `{expected, got}` |
-| `remote_sign_in_incomplete` | The sign-in ended without a login. | |
-| `remote_did_not_stop` | A process of remote didn't stop, so `remote.remove` removed nothing else. | |
+| `invalid_setting` | A setting's value is out of range. | |
 | `shutting_down` | The daemon stopped before it answered: the request was waiting, or it didn't finish within the stop's 2 seconds. | |
 | `internal` | Something failed inside hotswap; `hotswap.log` says what. | |
 

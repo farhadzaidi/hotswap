@@ -71,9 +71,9 @@ type Reports = BTreeMap<App, AppReport>;
 fn ask_daemon(client: &Client, environment: Environment) -> (Daemon, Reports) {
     match report(client, environment) {
         Ok(Some(report)) => report,
-        Ok(None) => (Daemon::NotRunning, BTreeMap::new()),
-        Err(ClientError::OtherVersion | ClientError::Lacks(_)) => (Daemon::OtherVersion, BTreeMap::new()),
-        Err(error) => (Daemon::Unreachable(error.to_string()), BTreeMap::new()),
+        Ok(None) => (Daemon::NotRunning, Reports::new()),
+        Err(ClientError::OtherVersion | ClientError::Lacks(_)) => (Daemon::OtherVersion, Reports::new()),
+        Err(error) => (Daemon::Unreachable(error.to_string()), Reports::new()),
     }
 }
 
@@ -99,7 +99,7 @@ fn report(client: &Client, environment: Environment) -> Result<Option<(Daemon, R
     let Outcome::Accounts { accounts } = listed.outcome else {
         return Ok(Some((
             Daemon::Unreachable(String::from("it answered something unexpected")),
-            BTreeMap::new(),
+            Reports::new(),
         )));
     };
     let apps = accounts

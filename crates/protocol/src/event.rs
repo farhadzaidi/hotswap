@@ -5,7 +5,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::{AccountId, App, AppEntry, SignedOutReason, SpentReset};
-use crate::remote::{MoveTrigger, MovedSession, Orchestrator, OrchestratorRestart};
 use crate::settings::SettingsView;
 use crate::time::Time;
 
@@ -83,20 +82,6 @@ pub enum Event {
         account: AccountId,
         reset: SpentReset,
     },
-    /// Sessions were made remote; a client asked.
-    RemoteMoved {
-        sessions: Vec<MovedSession>,
-    },
-    /// Sessions were made local.
-    RemoteMovedBack {
-        trigger: MoveTrigger,
-        sessions: Vec<MovedSession>,
-    },
-    /// The orchestrator's state or link changed. `restart` says why the daemon restarted it, when it did.
-    OrchestratorChanged {
-        orchestrator: Orchestrator,
-        restart: Option<OrchestratorRestart>,
-    },
     /// The daemon is stopping; the connection closes next.
     DaemonStopping,
     /// An event from a newer daemon that this build doesn't know.
@@ -107,7 +92,7 @@ pub enum Event {
 
 impl Event {
     /// Every event kind, in the order the API reference lists them.
-    pub const KINDS: [&'static str; 14] = [
+    pub const KINDS: [&'static str; 11] = [
         "app_changed",
         "settings_changed",
         "switched",
@@ -118,9 +103,6 @@ impl Event {
         "session_waiting",
         "session_resumed",
         "reset_spent",
-        "remote_moved",
-        "remote_moved_back",
-        "orchestrator_changed",
         "daemon_stopping",
     ];
 }

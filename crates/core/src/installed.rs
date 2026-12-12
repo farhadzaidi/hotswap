@@ -13,7 +13,7 @@ pub enum Reach {
     /// login can still be renamed or removed once the app is uninstalled, and the list says an absent app's
     /// line itself.
     Records,
-    /// No one app: hotswap's own setup, remote, and the hidden commands. Those that report on each app say
+    /// No one app: hotswap's own setup, and the hidden commands. Those that report on each app say
     /// an absent app's line themselves.
     NoApp,
 }

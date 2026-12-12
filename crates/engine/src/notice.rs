@@ -2,12 +2,9 @@
 //! notices in the outbox while they work, and `api` sends each one as the API's event after the step.
 
 use hotswap_core::model::{AccountKey, App, SessionId};
-use hotswap_core::remote::orchestrator::RestartReason;
 use hotswap_core::switching::limit::LimitDecision;
 use hotswap_core::usage::resets::Kind;
 use jiff::Timestamp;
-
-use crate::remote::{Moved, OrchestratorState};
 
 #[derive(Debug)]
 pub(crate) enum Notice {
@@ -45,22 +42,6 @@ pub(crate) enum Notice {
         id: String,
         kind: Kind,
     },
-    /// Sessions were made remote, or a new one started.
-    RemoteMoved { sessions: Vec<Moved> },
-    /// Sessions were made local.
-    RemoteMovedBack { trigger: MoveTrigger, sessions: Vec<Moved> },
-    /// The orchestrator's state or link changed, and why the daemon restarted it, when it did.
-    OrchestratorChanged {
-        state: OrchestratorState,
-        restart: Option<RestartReason>,
-    },
-}
-
-/// What made sessions move back from the remote config.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MoveTrigger {
-    Command,
-    UsageLimit,
 }
 
 /// Why an app switched.

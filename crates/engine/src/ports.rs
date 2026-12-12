@@ -13,10 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hotswap_core::login::Identity;
-use hotswap_core::model::{AccountKey, App, JobId, SessionId, ThreadId};
-use hotswap_core::remote::attach::TerminalKey;
-use hotswap_core::remote::command::{ClaudeCommand, Config};
-use hotswap_core::remote::setup::LinkFacts;
+use hotswap_core::model::{AccountKey, App, ThreadId};
 use hotswap_core::secret::Secret;
 use hotswap_core::service::CallError;
 use hotswap_core::setup::Setup;
@@ -31,10 +28,9 @@ use crate::engine::EventSender;
 /// Every port the engine uses, as one bundle.
 ///
 /// The engine is generic over this trait instead of holding trait objects: `async fn` in a trait isn't
-/// object-safe, static dispatch costs nothing at run time, and one type parameter stands in for sixteen.
-/// Per-app ports are one type with one instance per app. The ports live as long as the engine, and the
-/// tasks that run beside its loop share them.
-pub trait Ports: 'static {
+/// object-safe, static dispatch costs nothing at run time, and one type parameter stands in for eleven.
+/// Per-app ports are one type with one instance per app. The ports live as long as the engine.
+pub trait Ports {
     type Clock: Clock;
     type Store: Store;
     type Vault: Vault;
@@ -43,13 +39,9 @@ pub trait Ports: 'static {
     type Anthropic: Anthropic;
     type OpenAi: OpenAi;
     type Processes: Processes;
-    type ClaudeSessions: ClaudeSessions;
     type Transcripts: Transcripts;
     type Watcher: Watcher;
     type SignInHomes: SignInHomes;
-    type RemoteConfig: RemoteConfig;
-    type ClaudeCli: ClaudeCli;
-    type AttachMarkers: AttachMarkers;
 
     fn clock(&self) -> &Self::Clock;
     fn store(&self) -> &Self::Store;
@@ -61,13 +53,9 @@ pub trait Ports: 'static {
     fn anthropic(&self) -> &Self::Anthropic;
     fn openai(&self) -> &Self::OpenAi;
     fn processes(&self) -> &Self::Processes;
-    fn claude_sessions(&self) -> &Self::ClaudeSessions;
     fn transcripts(&self) -> &Self::Transcripts;
     fn watcher(&self) -> &Self::Watcher;
     fn sign_in_homes(&self) -> &Self::SignInHomes;
-    fn remote_config(&self) -> &Self::RemoteConfig;
-    fn claude_cli(&self) -> &Self::ClaudeCli;
-    fn attach_markers(&self) -> &Self::AttachMarkers;
 }
 
 /// A port that failed. Its message is for the log, so it never holds a secret.
@@ -379,260 +367,14 @@ pub trait OpenAi {
     fn claims(&self, token: &Secret<String>) -> Option<serde_json::Value>;
 }
 
-/// What the OS says about one process.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessInfo {
-    /// The command name, such as `claude`, without the `.exe` Windows adds.
-    pub command: String,
-    /// The terminal it runs in, if any: its tty device. Windows has none.
-    pub tty: Option<String>,
-    /// The process that started it, when it still runs.
-    pub parent: Option<u32>,
-}
-
-/// How a process was started: what tells it from a later process that the OS gives the same pid.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Launch {
-    /// Its command line, its program first.
-    pub command_line: Vec<String>,
-    /// When it started, to the second. A process that takes a pid after another ended starts later.
-    pub started_at: Timestamp,
-}
-
 /// Other processes.
 pub trait Processes {
-    /// The process, or `None` when it no longer exists.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the process can't be inspected.
-    async fn info(&self, pid: u32) -> Result<Option<ProcessInfo>, PortError>;
-
     /// One variable of the environment the process started with.
     ///
     /// # Errors
     ///
     /// Returns an error when the process's environment can't be read.
     async fn starting_env_var(&self, pid: u32, name: &str) -> Result<Option<String>, PortError>;
-
-    /// How the process on `pid` was started, or `None` when no process has that pid.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the process can't be inspected.
-    async fn launch(&self, pid: u32) -> Result<Option<Launch>, PortError>;
-
-    /// The running processes whose command name is `program` and whose arguments, after the program,
-    /// start with `args`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the processes can't be listed.
-    async fn find(&self, program: &str, args: &[String]) -> Result<Vec<u32>, PortError>;
-
-    /// Sends the process a signal. A process that is gone already is no error.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the signal can't be sent.
-    async fn signal(&self, pid: u32, signal: Signal) -> Result<(), PortError>;
-}
-
-/// A signal that ends a process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Signal {
-    /// Asks it to end, so it can save its state.
-    Terminate,
-    /// Ends it at once.
-    Kill,
-}
-
-/// One of Claude Code's session status files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionFile {
-    pub pid: u32,
-    pub session_id: SessionId,
-    pub name: Option<String>,
-    pub kind: String,
-    pub status: String,
-    /// The session's Remote Control connection, if it has one.
-    pub bridge_session_id: Option<String>,
-    /// The session's working folder, when its file says.
-    pub cwd: Option<PathBuf>,
-    /// A background session's job ID.
-    pub job_id: Option<JobId>,
-}
-
-/// A background session's job record, `<config>/jobs/<job ID>/state.json`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobRecord {
-    pub session_id: SessionId,
-    /// The flags Claude Code starts it with again.
-    pub respawn_flags: Vec<String>,
-}
-
-/// Claude Code's own files about its sessions, in either config.
-pub trait ClaudeSessions {
-    /// The status files in the config's `sessions` folder.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the status files can't be read.
-    async fn list(&self, config: Config) -> Result<Vec<SessionFile>, PortError>;
-
-    /// A background session's job record, or `None` when the config has none for that job.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the record exists but can't be read.
-    async fn job(&self, config: Config, job: &JobId) -> Result<Option<JobRecord>, PortError>;
-
-    /// The pid of the config's background process, as its `daemon.status.json` names it, or `None` when
-    /// the file names none.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file exists but can't be read.
-    async fn background_process(&self, config: Config) -> Result<Option<u32>, PortError>;
-}
-
-/// Your Claude Code files, as setup reads them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct YourFiles {
-    /// `~/.claude/settings.json`, or `null` when it is missing.
-    pub settings: serde_json::Value,
-    /// `~/.claude.json`, or `null` when it is missing. It holds no tokens.
-    pub config: serde_json::Value,
-}
-
-/// The remote config folder, and your own Claude Code files where the remote config takes them from.
-pub trait RemoteConfig {
-    /// The remote config's folder.
-    fn folder(&self) -> PathBuf;
-
-    /// Your home folder.
-    fn home(&self) -> PathBuf;
-
-    /// Your Claude Code folder, `~/.claude`.
-    fn yours(&self) -> PathBuf;
-
-    /// Whether `path` is a folder, for a new remote session to start in.
-    async fn is_folder(&self, path: &Path) -> bool;
-
-    /// The path the hooks run hotswap by.
-    fn program(&self) -> PathBuf;
-
-    /// # Errors
-    ///
-    /// Returns an error when a file exists but can't be read or parsed.
-    async fn your_files(&self) -> Result<YourFiles, PortError>;
-
-    /// The remote config's `settings.json`, or `null` when it is missing.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file exists but can't be read or parsed.
-    async fn settings(&self) -> Result<serde_json::Value, PortError>;
-
-    /// The remote config's `.claude.json`, or `null` when it is missing.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file exists but can't be read or parsed.
-    async fn config(&self) -> Result<serde_json::Value, PortError>;
-
-    /// Replaces the remote config's `settings.json`, making the folder first.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file can't be written.
-    async fn write_settings(&self, settings: &serde_json::Value) -> Result<(), PortError>;
-
-    /// Replaces the remote config's `.claude.json`, making the folder first.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file can't be written.
-    async fn write_config(&self, config: &serde_json::Value) -> Result<(), PortError>;
-
-    /// What each entry of the mirror is: whether yours exists, and what the remote config has there.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when an entry can't be inspected.
-    async fn links(&self) -> Result<Vec<LinkFacts>, PortError>;
-
-    /// Points the remote config's entry at yours, replacing what is there; makes your folder first when
-    /// `create_yours` says so.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the link can't be made.
-    async fn link(&self, name: &str, create_yours: bool) -> Result<(), PortError>;
-
-    /// A conversation's transcript in your config, `projects/<folder>/<id>.jsonl`, or `None`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the projects folder can't be read.
-    async fn transcript(&self, session_id: &SessionId) -> Result<Option<PathBuf>, PortError>;
-
-    /// Appends one line to a transcript.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the transcript can't be written.
-    async fn append_to_transcript(&self, path: &Path, line: &str) -> Result<(), PortError>;
-
-    /// Removes the login Claude Code keeps for the remote config in the password store, which `claude auth
-    /// logout` may leave. A login that isn't there is no error.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the login is there but can't be removed.
-    async fn forget_login(&self) -> Result<(), PortError>;
-
-    /// Deletes the remote config folder: its links, not what they point to.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the folder can't be deleted.
-    async fn remove(&self) -> Result<(), PortError>;
-}
-
-/// The `claude` command line.
-pub trait ClaudeCli {
-    /// Runs `claude` with the command's arguments, folder, and environment, waits for it to exit, and
-    /// returns what it printed.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when `claude` can't be started or exits with an error.
-    async fn run(&self, command: &ClaudeCommand) -> Result<String, PortError>;
-}
-
-/// The files the shell hook looks for: one per terminal an attach is queued for.
-pub trait AttachMarkers {
-    /// Marks an attach as queued for the terminal.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file can't be written.
-    fn mark(&self, key: &TerminalKey) -> Result<(), PortError>;
-
-    /// Removes the terminal's mark. A mark that isn't there is no error.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file can't be removed.
-    fn unmark(&self, key: &TerminalKey) -> Result<(), PortError>;
-
-    /// Removes every mark.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a file can't be removed.
-    fn clear(&self) -> Result<(), PortError>;
 }
 
 /// The apps' session transcripts.

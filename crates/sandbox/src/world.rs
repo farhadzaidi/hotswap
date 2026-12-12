@@ -7,20 +7,15 @@ use std::path::{Path, PathBuf};
 
 use hotswap_core::login::Identity;
 use hotswap_core::model::{AccountKey, App, Service};
-use hotswap_core::remote::command::{ClaudeCommand, Config};
-use hotswap_core::remote::moves::short_id;
-use hotswap_core::remote::setup::LinkState;
 use hotswap_core::service::CallError;
 use hotswap_core::setup::Setup;
 use hotswap_core::usage::resets::{Resets, SpendAnswer};
 use hotswap_core::usage::{FableAllowance, Usage, Window};
 use hotswap_engine::login::part;
-use hotswap_engine::ports::{Launch, LoginParts, ProcessInfo, SessionFile, Signal, StoreFile};
+use hotswap_engine::ports::{LoginParts, StoreFile};
 use hotswap_engine::{Event, EventSender};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
-
-use crate::logins::CLAUDE_ACCOUNT_KEY;
 
 /// How long the fake services' access tokens last.
 pub(crate) const TOKEN_LIFETIME: SignedDuration = SignedDuration::from_hours(8);
@@ -40,20 +35,9 @@ pub(crate) const CODEX_ROLLOUTS: &str = "/fake/codex/sessions";
 /// Where the fake desktop app is installed.
 const DESKTOP_APP: &str = "/fake/Applications/Claude.app";
 
-/// The variable that points Claude Code at a config folder.
-pub(crate) const CLAUDE_CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
-/// Claude Code's process name, and the argument its background sessions' processes run with.
-const CLAUDE_COMMAND: &str = "claude";
-const BACKGROUND_SESSION_ARG: &str = "bg-spare";
-/// The kind a background session's status file gives.
-pub(crate) const BACKGROUND_KIND: &str = "bg";
 /// The limit Codex names in a rollout when a turn reaches its usage limit.
 pub(crate) const RATE_LIMIT_REACHED: &str = "rate_limit_reached";
 
-/// The first pid the fake remote processes get, well away from the pids tests pick by hand.
-const FIRST_REMOTE_PID: u32 = 9000;
-/// How many fake terminals the fake remote sessions take turns in.
-const FAKE_TERMINALS: u32 = 100;
 /// The usage a new person starts with, and when its windows reset.
 const NEW_PERSON_FIVE_HOUR_PERCENT: f64 = 10.0;
 const NEW_PERSON_WEEKLY_PERCENT: f64 = 20.0;
@@ -76,20 +60,6 @@ pub enum Action {
     },
     WroteLogin(App),
     ClearedLogin(App),
-    /// A process got a signal.
-    Signaled {
-        pid: u32,
-        signal: Signal,
-    },
-    /// `claude` ran with these arguments, in this folder, setting and removing these variables.
-    RanClaude(ClaudeCommand),
-    /// The remote config's entry was linked to yours.
-    Linked(String),
-    WroteRemoteSettings,
-    WroteRemoteConfig,
-    /// The remote config's own login was removed from the password store.
-    ForgotRemoteLogin,
-    RemovedRemoteConfig,
 }
 
 /// The shared fake world.
@@ -104,8 +74,8 @@ pub struct World {
     pub(crate) actions: RefCell<Vec<Action>>,
     pub(crate) watchers: RefCell<Vec<(App, EventSender)>>,
     pub(crate) rollout_watchers: RefCell<Vec<EventSender>>,
-    pub(crate) processes: RefCell<BTreeMap<u32, FakeProcess>>,
-    pub(crate) sessions: RefCell<Vec<SessionFile>>,
+    /// The processes the fake OS reports, by pid, each with the environment it started with.
+    pub(crate) processes: RefCell<BTreeMap<u32, BTreeMap<String, String>>>,
     pub(crate) transcripts: RefCell<BTreeMap<PathBuf, Vec<u8>>>,
     /// Whether the desktop app's cookies hold a claude.ai session; `None` until a test says.
     pub(crate) chat_session: Cell<Option<bool>>,
@@ -123,65 +93,6 @@ pub struct World {
     issued: Cell<u32>,
     /// Every token and cookie the world issued, so tests can check none leaks.
     secrets: RefCell<Vec<String>>,
-    /// The remote config, your Claude Code files, Claude Code's background sessions, and `claude` itself.
-    pub(crate) remote: RefCell<RemoteWorld>,
-}
-
-/// What remote reaches: the files of both configs, the remote config's sessions, Claude Code's job records
-/// and background processes, the attach markers, and how the fake `claude` behaves.
-#[derive(Debug, Default)]
-pub struct RemoteWorld {
-    /// `~/.claude/settings.json` and `~/.claude.json`.
-    pub your_settings: Value,
-    pub your_config: Value,
-    /// The remote config's `settings.json` and `.claude.json`.
-    pub settings: Value,
-    pub config: Value,
-    /// The entries of your Claude Code folder that exist.
-    pub yours: BTreeSet<String>,
-    /// What the remote config has at each entry the mirror links.
-    pub links: BTreeMap<String, LinkState>,
-    /// The conversations that have a transcript, by session ID, with the lines hotswap appended.
-    pub transcripts: BTreeMap<String, Vec<String>>,
-    /// The remote config's session status files.
-    pub sessions: Vec<SessionFile>,
-    /// Background sessions' job records, by config and job ID.
-    pub jobs: BTreeMap<(Config, String), FakeJob>,
-    /// Each config's background process, while it runs.
-    pub background: BTreeMap<Config, u32>,
-    /// The folders that exist, for `remote new`.
-    pub folders: BTreeSet<PathBuf>,
-    /// The attach markers, by terminal key.
-    pub markers: BTreeSet<String>,
-    /// Every `claude` run fails.
-    pub claude_fails: bool,
-    /// What a session started with `claude --bg` does.
-    pub resumed: Resumed,
-    /// The pid the next process the fake `claude` starts gets.
-    pub next_pid: u32,
-    /// Background sessions Claude Code started as copies, by the ID they copied.
-    pub copies: Vec<String>,
-}
-
-/// A background session's job record.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FakeJob {
-    pub session_id: String,
-    pub name: Option<String>,
-    /// The flags it is started with again.
-    pub flags: Vec<String>,
-}
-
-/// What a session resumed in the background does.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Resumed {
-    /// It starts and connects at once.
-    #[default]
-    Connects,
-    /// It starts, and never connects.
-    NeverConnects,
-    /// It never starts.
-    NeverStarts,
 }
 
 /// A fake Anthropic or OpenAI: its accounts and the tokens it issued.
@@ -226,16 +137,6 @@ pub(crate) struct AppProcess {
     pub(crate) restore_fails: bool,
 }
 
-pub(crate) struct FakeProcess {
-    pub(crate) info: ProcessInfo,
-    pub(crate) env: BTreeMap<String, String>,
-    pub(crate) launch: Launch,
-    /// The signals it outlives.
-    pub(crate) outlives: BTreeSet<Signal>,
-    /// When it exits, a process just like it, started later, takes its pid at once.
-    pub(crate) pid_reused: bool,
-}
-
 impl Default for World {
     fn default() -> Self {
         Self::new()
@@ -258,7 +159,6 @@ impl World {
             watchers: RefCell::default(),
             rollout_watchers: RefCell::default(),
             processes: RefCell::default(),
-            sessions: RefCell::default(),
             transcripts: RefCell::default(),
             chat_session: Cell::new(None),
             continue_fails: Cell::new(false),
@@ -269,10 +169,6 @@ impl World {
             sign_in_homes_made: Cell::new(0),
             issued: Cell::new(0),
             secrets: RefCell::default(),
-            remote: RefCell::new(RemoteWorld {
-                next_pid: FIRST_REMOTE_PID,
-                ..RemoteWorld::default()
-            }),
         }
     }
 
@@ -686,310 +582,9 @@ impl World {
         self.files.borrow_mut().insert(file, contents.to_vec());
     }
 
-    /// Adds a process the fake OS reports, started now.
-    pub fn add_process(&self, pid: u32, info: ProcessInfo, env: impl IntoIterator<Item = (String, String)>) {
-        self.processes.borrow_mut().insert(
-            pid,
-            FakeProcess {
-                info,
-                env: env.into_iter().collect(),
-                launch: Launch {
-                    command_line: Vec::new(),
-                    started_at: self.now(),
-                },
-                outlives: BTreeSet::new(),
-                pid_reused: false,
-            },
-        );
-    }
-
-    /// The process exits. When its pid is to be reused, a process just like it starts on it now.
-    pub fn end_process(&self, pid: u32) {
-        let mut processes = self.processes.borrow_mut();
-        let Some(ended) = processes.remove(&pid) else {
-            return;
-        };
-        if ended.pid_reused {
-            let mut successor = ended;
-            successor.launch.started_at = self.now();
-            successor.pid_reused = false;
-            processes.insert(pid, successor);
-        }
-    }
-
-    /// Gives a process its command line.
-    pub fn set_command_line(&self, pid: u32, command_line: &[&str]) {
-        if let Some(process) = self.processes.borrow_mut().get_mut(&pid) {
-            process.launch.command_line = command_line.iter().map(|arg| (*arg).to_owned()).collect();
-        }
-    }
-
-    /// When the process exits, the OS gives its pid to a new process with the same command line and
-    /// environment, as a busy machine can.
-    pub fn reuse_pid(&self, pid: u32) {
-        if let Some(process) = self.processes.borrow_mut().get_mut(&pid) {
-            process.pid_reused = true;
-        }
-    }
-
-    /// When the process on `pid` started, or `None` when there is none.
-    pub fn process_started_at(&self, pid: u32) -> Option<Timestamp> {
-        self.processes
-            .borrow()
-            .get(&pid)
-            .map(|process| process.launch.started_at)
-    }
-
-    /// Makes a process outlive a signal.
-    pub fn outlives(&self, pid: u32, signal: Signal) {
-        if let Some(process) = self.processes.borrow_mut().get_mut(&pid) {
-            process.outlives.insert(signal);
-        }
-    }
-
-    /// A signal reaches a process: unless it outlives that signal, it exits, and its status file goes, in
-    /// either config.
-    pub(crate) fn signal(&self, pid: u32, signal: Signal) {
-        self.record(Action::Signaled { pid, signal });
-        let ends = self
-            .processes
-            .borrow()
-            .get(&pid)
-            .is_some_and(|process| !process.outlives.contains(&signal));
-        if ends {
-            self.end_session_process(pid);
-        }
-    }
-
-    /// The session process exits, and Claude Code removes its status file.
-    fn end_session_process(&self, pid: u32) {
-        self.end_process(pid);
-        self.sessions.borrow_mut().retain(|session| session.pid != pid);
-        self.remote.borrow_mut().sessions.retain(|session| session.pid != pid);
-    }
-
-    /// Changes what remote reaches.
-    pub fn remote(&self, change: impl FnOnce(&mut RemoteWorld)) {
-        change(&mut self.remote.borrow_mut());
-    }
-
-    /// Reads what remote reaches.
-    pub fn read_remote<T>(&self, read: impl FnOnce(&RemoteWorld) -> T) -> T {
-        read(&self.remote.borrow())
-    }
-
-    /// A session running on the remote config, with its `claude` process.
-    pub fn add_remote_session(&self, session: SessionFile) {
-        self.add_process(
-            session.pid,
-            ProcessInfo {
-                command: String::from(CLAUDE_COMMAND),
-                tty: None,
-                parent: None,
-            },
-            [],
-        );
-        self.set_command_line(session.pid, &[CLAUDE_COMMAND, BACKGROUND_SESSION_ARG]);
-        self.remote.borrow_mut().sessions.push(session);
-    }
-
-    /// A `claude attach` process in a terminal on `tty`, showing the background session `job`.
-    pub fn attach_client(&self, pid: u32, job: &str, tty: &str) {
-        self.add_process(
-            pid,
-            ProcessInfo {
-                command: String::from(CLAUDE_COMMAND),
-                tty: Some(tty.to_owned()),
-                parent: Some(1),
-            },
-            [],
-        );
-        self.set_command_line(pid, &[CLAUDE_COMMAND, "attach", job]);
-    }
-
-    /// Claude Code's background process for a config dies, as a crash would. Its sessions keep running.
-    pub fn kill_background_process(&self, config: Config) {
-        let pid = self.remote.borrow_mut().background.remove(&config);
-        if let Some(pid) = pid {
-            self.end_process(pid);
-        }
-    }
-
-    /// The config's status files.
-    fn sessions_of(&self, config: Config) -> Vec<SessionFile> {
-        match config {
-            Config::Yours => self.sessions.borrow().clone(),
-            Config::Remote => self.remote.borrow().sessions.clone(),
-        }
-    }
-
-    /// Starts the config's background process when it doesn't run, as any `claude` command does.
-    fn background_process(&self, config: Config) -> u32 {
-        if let Some(pid) = self.remote.borrow().background.get(&config) {
-            return *pid;
-        }
-        let pid = self.next_pid();
-        self.add_process(
-            pid,
-            ProcessInfo {
-                command: String::from(CLAUDE_COMMAND),
-                tty: None,
-                parent: Some(1),
-            },
-            [],
-        );
-        self.set_command_line(pid, &[CLAUDE_COMMAND, "daemon", "run"]);
-        self.remote.borrow_mut().background.insert(config, pid);
-        pid
-    }
-
-    fn next_pid(&self) -> u32 {
-        let mut remote = self.remote.borrow_mut();
-        remote.next_pid += 1;
-        remote.next_pid
-    }
-
-    /// What the fake `claude` does with a command, as Claude Code does on the config `CLAUDE_CONFIG_DIR`
-    /// names: starts, wakes, stops, and removes background sessions, lists them, and signs out. Returns what
-    /// it printed.
-    pub(crate) fn run_claude(&self, command: &ClaudeCommand) -> Result<String, String> {
-        self.record(Action::RanClaude(command.clone()));
-        if self.read_remote(|remote| remote.claude_fails) {
-            return Err(String::from("claude: command not found"));
-        }
-        let config = if command.set.iter().any(|(name, _)| name == CLAUDE_CONFIG_DIR_VAR) {
-            Config::Remote
-        } else {
-            Config::Yours
-        };
-        let args: Vec<&str> = command.args.iter().map(String::as_str).collect();
-        match args[..] {
-            ["--bg", ref rest @ ..] => {
-                self.background_process(config);
-                Ok(self.start_background(config, rest, command.folder.clone()))
-            }
-            ["stop", job] => {
-                self.background_process(config);
-                let pid = self
-                    .sessions_of(config)
-                    .iter()
-                    .find(|session| session.job_id.as_ref().is_some_and(|id| id == job))
-                    .map(|session| session.pid);
-                match pid {
-                    Some(pid) => {
-                        self.end_session_process(pid);
-                        // Claude Code's background process exits once its last session is gone.
-                        if self
-                            .sessions_of(config)
-                            .iter()
-                            .all(|session| session.kind != BACKGROUND_KIND)
-                        {
-                            self.kill_background_process(config);
-                        }
-                        Ok(format!("stopped {job}\n"))
-                    }
-                    None => Err(format!("No job matching '{job}'")),
-                }
-            }
-            ["rm", job] => match self.remote.borrow_mut().jobs.remove(&(config, job.to_owned())) {
-                Some(_) => Ok(format!("removed {job}\n")),
-                None => Err(format!("No job matching '{job}'")),
-            },
-            ["agents", "--json"] => {
-                self.background_process(config);
-                Ok(String::from("[]\n"))
-            }
-            ["auth", "logout"] => {
-                self.remote(|remote| {
-                    if let Some(config) = remote.config.as_object_mut() {
-                        config.remove(CLAUDE_ACCOUNT_KEY);
-                    }
-                });
-                Ok(String::new())
-            }
-            _ => Ok(String::new()),
-        }
-    }
-
-    /// `claude --bg [--resume <id>] <flags> <message>`: a new background session, the same one woken with
-    /// its saved flags, or, as Claude Code does, a copy under a new ID when flags meet a job record or a
-    /// process that still has the conversation open.
-    fn start_background(&self, config: Config, rest: &[&str], folder: Option<PathBuf>) -> String {
-        let (resume, flags) = match rest {
-            ["--resume", id, flags @ .., _message] => (Some(*id), flags),
-            [flags @ .., _message] => (None, flags),
-            [] => (None, &[][..]),
-        };
-        let resumed = self.read_remote(|remote| remote.resumed);
-        let open_elsewhere = |id: &str| {
-            [Config::Yours, Config::Remote]
-                .into_iter()
-                .flat_map(|config| self.sessions_of(config))
-                .any(|session| session.session_id == id)
-        };
-        let mut id = resume.map_or_else(
-            || format!("{:08x}-0000-4000-8000-000000000000", self.next_pid()),
-            str::to_owned,
-        );
-        let saved = self.read_remote(|remote| remote.jobs.get(&(config, short_id(&id).to_owned())).cloned());
-        if resume.is_some() && ((!flags.is_empty() && saved.is_some()) || open_elsewhere(&id)) {
-            self.remote(|remote| remote.copies.push(id.clone()));
-            id = format!("c0{:06x}-0000-4000-8000-000000000000", self.next_pid());
-        }
-        let flags: Vec<String> = if flags.is_empty() {
-            saved.as_ref().map(|job| job.flags.clone()).unwrap_or_default()
-        } else {
-            flags.iter().map(|flag| (*flag).to_owned()).collect()
-        };
-        let name = flags
-            .windows(2)
-            .find(|pair| pair[0] == "--name")
-            .map(|pair| pair[1].clone())
-            .or_else(|| saved.as_ref().and_then(|job| job.name.clone()));
-        let job = short_id(&id).to_owned();
-        self.remote(|remote| {
-            remote.jobs.insert(
-                (config, job.clone()),
-                FakeJob {
-                    session_id: id.clone(),
-                    name: name.clone(),
-                    flags: flags.clone(),
-                },
-            );
-        });
-        if resumed != Resumed::NeverStarts {
-            let pid = self.next_pid();
-            let parent = self.background_process(config);
-            self.add_process(
-                pid,
-                ProcessInfo {
-                    command: String::from(CLAUDE_COMMAND),
-                    tty: Some(format!("/dev/ttys9{:02}", pid % FAKE_TERMINALS)),
-                    parent: Some(parent),
-                },
-                [],
-            );
-            self.set_command_line(pid, &[CLAUDE_COMMAND, BACKGROUND_SESSION_ARG]);
-            let connects = flags.iter().any(|flag| flag == "--remote-control") && resumed == Resumed::Connects;
-            let file = SessionFile {
-                pid,
-                session_id: id.as_str().into(),
-                name: name.clone(),
-                kind: String::from(BACKGROUND_KIND),
-                status: String::from("idle"),
-                bridge_session_id: connects.then(|| format!("session_{job}")),
-                cwd: folder,
-                job_id: Some(job.as_str().into()),
-            };
-            match config {
-                Config::Yours => self.sessions.borrow_mut().push(file),
-                Config::Remote => self.remote.borrow_mut().sessions.push(file),
-            }
-        }
-        match name {
-            Some(name) => format!("backgrounded · {job} · {name}\n"),
-            None => format!("backgrounded · {job}\n"),
-        }
+    /// Adds a process the fake OS reports, with the environment it started with.
+    pub fn add_process(&self, pid: u32, env: impl IntoIterator<Item = (String, String)>) {
+        self.processes.borrow_mut().insert(pid, env.into_iter().collect());
     }
 
     /// Where a session's transcript is.
@@ -1028,18 +623,6 @@ impl World {
     /// A turn of the Codex thread reaches a usage limit, which Codex records in the thread's rollout.
     pub fn hit_codex_limit(&self, thread: &str) {
         self.append_rollout(thread, &codex_limit_line(self.now(), RATE_LIMIT_REACHED));
-    }
-
-    /// Adds a Claude Code session status file.
-    pub fn add_session(&self, session: SessionFile) {
-        self.sessions.borrow_mut().push(session);
-    }
-
-    /// Changes the session status file of the process `pid`.
-    pub fn update_session(&self, pid: u32, change: impl FnOnce(&mut SessionFile)) {
-        if let Some(session) = self.sessions.borrow_mut().iter_mut().find(|session| session.pid == pid) {
-            change(session);
-        }
     }
 
     pub(crate) fn record(&self, action: Action) {
