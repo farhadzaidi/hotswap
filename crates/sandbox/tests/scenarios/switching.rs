@@ -157,7 +157,7 @@ async fn next_with_every_other_account_out_says_when_the_first_is_back() {
     );
     assert_eq!(
         refusal(reply),
-        "Every other claude-code account is at its usage limit. The first one is back at 1 PM."
+        "No other claude-code account can take over: work: out until 1 PM · spare: out until Tue 12 PM."
     );
     assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("personal"));
 }
@@ -173,7 +173,7 @@ async fn next_skips_signed_out_accounts_and_says_so_when_none_is_left() {
     s.world.set_used(Service::Anthropic, "personal", 100.0, 0.0);
     assert_eq!(
         refusal(s.next(App::ClaudeCode).await),
-        "Every other claude-code account is signed out or at its usage limit. The first one is back at 1:01 PM."
+        "No other claude-code account can take over: work: signed out · personal: out until 1:01 PM."
     );
 }
 

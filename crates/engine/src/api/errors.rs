@@ -7,6 +7,7 @@ use hotswap_core::model::App;
 use hotswap_core::output::messages;
 use hotswap_core::refusal::Refusal;
 use hotswap_core::settings::SettingsError;
+use hotswap_core::switching::pick::Skip;
 use hotswap_core::usage::resets::Which;
 use hotswap_protocol::error::{ApiError, ErrorCode, ErrorDetails};
 
@@ -102,14 +103,12 @@ fn code(refusal: &Refusal) -> (ErrorCode, Option<ErrorDetails>) {
         Refusal::ActiveLogin { .. } => (ErrorCode::ActiveLogin, None),
         Refusal::TooFewAccounts => (ErrorCode::TooFewAccounts, None),
         Refusal::NoAccountWithRoom {
-            any_signed_out,
-            first_back,
-            ..
+            skipped, first_back, ..
         } => (
             ErrorCode::NoAccountWithRoom,
             Some(ErrorDetails::NoAccountWithRoom {
                 first_back_at: first_back.map(Into::into),
-                any_signed_out: *any_signed_out,
+                any_signed_out: skipped.iter().any(|(_, skip)| matches!(skip, Skip::SignedOut(_))),
             }),
         ),
         Refusal::AppDidNotQuit { .. } => (ErrorCode::AppDidNotQuit, None),
@@ -266,7 +265,13 @@ mod tests {
         let back: Timestamp = "2026-11-12T16:00:00Z".parse().unwrap();
         let no_room = Refusal::NoAccountWithRoom {
             app: App::Codex,
-            any_signed_out: true,
+            skipped: vec![
+                (AccountName::new("a").unwrap(), Skip::Out { back_at: Some(back) }),
+                (
+                    AccountName::new("b").unwrap(),
+                    Skip::SignedOut(SignedOutReason::Expired),
+                ),
+            ],
             first_back: Some(back),
         };
         assert_eq!(

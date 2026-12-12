@@ -7,7 +7,7 @@ use hotswap_core::login::SaveReason;
 use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::output::messages;
 use hotswap_core::refusal::Refusal;
-use hotswap_core::switching::pick::{self, Candidate};
+use hotswap_core::switching::pick::{self, Candidate, Skip};
 use hotswap_core::usage::cache::Read;
 
 use crate::accounts::switch::{Switched, Target};
@@ -58,12 +58,13 @@ impl<P: Ports> Engine<P> {
             .map(|candidate| candidate.key.clone());
         let Some(key) = chosen else {
             let others: Vec<Candidate> = candidates
-                .into_iter()
+                .iter()
                 .filter(|candidate| Some(&candidate.key) != current.as_ref())
+                .cloned()
                 .collect();
             return Err(Refusal::NoAccountWithRoom {
                 app,
-                any_signed_out: others.iter().any(|candidate| candidate.signed_out),
+                skipped: self.named_skips(app, &candidates, current.as_ref()),
                 first_back: pick::first_back(&others, now).map(|(_, at)| at),
             }
             .into());
@@ -124,6 +125,19 @@ impl<P: Ports> Engine<P> {
         Ok(Answer::Removed { app, key, name })
     }
 
+    /// Why account choice passes over each saved login but `current`, by the account's name, in saved order.
+    pub(crate) fn named_skips(
+        &self,
+        app: App,
+        candidates: &[Candidate],
+        current: Option<&AccountKey>,
+    ) -> Vec<(AccountName, Skip)> {
+        pick::skipped(candidates, current, self.now())
+            .into_iter()
+            .filter_map(|(key, skip)| Some((self.name(app, key)?, skip)))
+            .collect()
+    }
+
     /// The app's saved logins as account choice sees them, in saved order. The other Claude app's account is
     /// the one it was last seen using, so a hook never reads that app's login.
     pub(crate) fn candidates(&self, app: App, reads: &Reads) -> Vec<Candidate> {
@@ -135,7 +149,7 @@ impl<P: Ports> Engine<P> {
             .map(|(saved, login)| {
                 let key = saved.account.key.clone();
                 Candidate {
-                    signed_out: login.meta.signed_out.is_some(),
+                    signed_out: login.meta.signed_out.as_ref().map(|mark| mark.reason),
                     usage: reads.get(&(app, key.clone())).and_then(Read::usage),
                     other_app: other_app.as_ref() == Some(&key),
                     key,

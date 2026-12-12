@@ -14,6 +14,7 @@ use crate::session::hook::HeadlessStop;
 use crate::settings::{DebugSettings, EarlySwitch};
 use crate::switching::Restore;
 use crate::switching::new_login::StayReason;
+use crate::switching::pick::Skip;
 use crate::time::format_time;
 use crate::usage::resets::{Banked, Blocker, Kind, Which};
 
@@ -95,11 +96,12 @@ pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
             format!("{app}: {name} is the active login. Switch to another account first.")
         }
         Refusal::TooFewAccounts => String::from("Need at least 2 saved accounts. Log in to another account first."),
-        Refusal::NoAccountWithRoom {
-            app,
-            any_signed_out,
-            first_back,
-        } => every_other_out(*app, *any_signed_out, *first_back, now, tz),
+        Refusal::NoAccountWithRoom { app, skipped, .. } => {
+            format!(
+                "No other {app} account can take over: {}.",
+                skip_reasons(skipped, now, tz)
+            )
+        }
         Refusal::AppDidNotQuit { app } => {
             format!("The {} did not quit. Quit it yourself and try again.", app_title(*app))
         }
@@ -273,23 +275,27 @@ fn app_title(app: App) -> &'static str {
     }
 }
 
-/// Why `next` switched nothing, with when the first account is back when that is known.
-fn every_other_out(
-    app: App,
-    any_signed_out: bool,
-    first_back: Option<Timestamp>,
-    now: Timestamp,
-    tz: &TimeZone,
-) -> String {
-    let state = if any_signed_out {
-        "signed out or at its usage limit"
-    } else {
-        "at its usage limit"
-    };
-    let back = first_back
-        .map(|back| format!(" The first one is back at {}.", format_time(back, now, tz)))
-        .unwrap_or_default();
-    format!("Every other {app} account is {state}.{back}")
+/// Why hotswap can't switch to each account, the accounts with the same reason together, in the order they
+/// first come: `a: signed out (login expired) · b, c: out until Tue 10 AM`.
+pub fn skip_reasons(skipped: &[(AccountName, Skip)], now: Timestamp, tz: &TimeZone) -> String {
+    let mut reasons: Vec<(String, Vec<&str>)> = Vec::new();
+    for (name, skip) in skipped {
+        let reason = match skip {
+            Skip::SignedOut(SignedOutReason::Rejected) => String::from("signed out"),
+            Skip::SignedOut(reason) => format!("signed out ({})", signed_out_reason(*reason)),
+            Skip::Out { back_at: Some(back) } => format!("out until {}", format_time(*back, now, tz)),
+            Skip::Out { back_at: None } => String::from("out"),
+        };
+        match reasons.iter_mut().find(|(said, _)| *said == reason) {
+            Some((_, names)) => names.push(name.as_str()),
+            None => reasons.push((reason, vec![name.as_str()])),
+        }
+    }
+    reasons
+        .iter()
+        .map(|(reason, names)| format!("{}: {reason}", names.join(", ")))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 pub fn renamed(old: impl Display, new: impl Display) -> String {
@@ -825,23 +831,23 @@ mod tests {
     }
 
     #[test]
-    fn next_with_every_other_account_out_says_when_the_first_is_back() {
+    fn next_with_no_other_account_with_room_says_why_for_each_with_shared_reasons_together() {
         let back = now() + SignedDuration::from_mins(90);
+        let skipped = vec![
+            (name("a"), Skip::SignedOut(SignedOutReason::Expired)),
+            (name("b"), Skip::Out { back_at: Some(back) }),
+            (name("c"), Skip::Out { back_at: Some(back) }),
+            (name("d"), Skip::SignedOut(SignedOutReason::Rejected)),
+            (name("e"), Skip::Out { back_at: None }),
+        ];
         assert_eq!(
             refused(&Refusal::NoAccountWithRoom {
                 app: App::ClaudeCode,
-                any_signed_out: false,
+                skipped,
                 first_back: Some(back)
             }),
-            "Every other claude-code account is at its usage limit. The first one is back at 1:30 PM."
-        );
-        assert_eq!(
-            refused(&Refusal::NoAccountWithRoom {
-                app: App::Codex,
-                any_signed_out: true,
-                first_back: None
-            }),
-            "Every other codex account is signed out or at its usage limit."
+            "No other claude-code account can take over: a: signed out (login expired) · b, c: out until 1:30 PM · \
+             d: signed out · e: out."
         );
     }
 

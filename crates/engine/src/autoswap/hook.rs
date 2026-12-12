@@ -6,11 +6,12 @@ use std::fmt;
 use std::path::PathBuf;
 
 use hotswap_core::model::{AccountKey, App, SessionId};
+use hotswap_core::output::messages;
 use hotswap_core::session;
 use hotswap_core::session::hook::HeadlessStop;
 use hotswap_core::session::transcript::{self, NoteId, Notes};
 use hotswap_core::switching::limit::{self, Failure, LimitInput, Outcome, Reason};
-use hotswap_core::switching::pick::UsageSign;
+use hotswap_core::switching::pick::{Candidate, UsageSign};
 use hotswap_core::switching::wait::{self, LimitHit};
 use hotswap_core::time::format_time;
 use jiff::Timestamp;
@@ -303,9 +304,10 @@ impl<P: Ports> Engine<P> {
             decision: decision.clone(),
         });
         let reason = decision.reason;
+        let why = self.limit_reason(app, &reason, &candidates, key.as_ref());
         match decision.outcome {
             Outcome::Stay { wake } => {
-                self.log(&format!("{app}: limit hit on {label}, staying: {reason}"));
+                self.log(&format!("{app}: limit hit on {label}, staying: {why}"));
                 if wake {
                     AfterLimit::Wake(FailedOn(key))
                 } else {
@@ -332,7 +334,7 @@ impl<P: Ports> Engine<P> {
                 let now = self.now();
                 let tz = self.ports.clock().time_zone();
                 self.log(&format!(
-                    "{app}: limit hit on {label}, waiting until {}: {reason}",
+                    "{app}: limit hit on {label}, waiting until {}: {why}",
                     format_time(until, now, &tz)
                 ));
                 let back_at = key
@@ -345,6 +347,19 @@ impl<P: Ports> Engine<P> {
                     hit: LimitHit { account: key, back_at },
                 }
             }
+        }
+    }
+
+    /// The reason a limit's log line gives. A decision that found no other account with room says why for
+    /// each.
+    fn limit_reason(&self, app: App, reason: &Reason, candidates: &[Candidate], active: Option<&AccountKey>) -> String {
+        match reason {
+            Reason::EveryAccountOut | Reason::EveryAccountOutTooLong | Reason::FailedTwiceNoOtherRoom => {
+                let skipped = self.named_skips(app, candidates, active);
+                let tz = self.ports.clock().time_zone();
+                format!("{reason}; {}", messages::skip_reasons(&skipped, self.now(), &tz))
+            }
+            _ => reason.to_string(),
         }
     }
 

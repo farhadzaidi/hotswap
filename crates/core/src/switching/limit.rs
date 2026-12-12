@@ -125,7 +125,7 @@ pub fn decide(input: &LimitInput<'_>) -> LimitDecision {
     else {
         return switch_or_wait(input, Reason::ActiveUnknown);
     };
-    if active.signed_out {
+    if active.signed_out.is_some() {
         return switch_or_wait(input, Reason::ActiveSignedOut);
     }
     if let Some(usage) = active.usage.filter(|usage| usage.is_out(now)) {

@@ -86,7 +86,7 @@ pub fn end(input: &WaitEndInput<'_>) -> WaitEnd {
     let active = input
         .active
         .and_then(|key| input.logins.iter().find(|login| &login.key == key));
-    if let Some(active) = active.filter(|active| !active.signed_out) {
+    if let Some(active) = active.filter(|active| active.signed_out.is_none()) {
         match active.usage {
             Some(usage) if !usage.is_out(now) => return WaitEnd::Wake,
             None if input.hit.account.as_ref() == Some(&active.key)

@@ -5,7 +5,7 @@ use std::fmt;
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::model::AccountKey;
+use crate::model::{AccountKey, SignedOutReason};
 use crate::time::shift;
 use crate::usage::Usage;
 
@@ -28,7 +28,8 @@ const WEEKLY_RESET_STEP: SignedDuration = SignedDuration::from_hours(12);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub key: AccountKey,
-    pub signed_out: bool,
+    /// Why the login is marked signed out; `None` while it works.
+    pub signed_out: Option<SignedOutReason>,
     /// `None` when the usage is unknown.
     pub usage: Option<Usage>,
     /// The other Claude app was last seen using this account, so a choice spares it.
@@ -38,8 +39,39 @@ pub struct Candidate {
 impl Candidate {
     /// Not out, and the login works. Unknown usage counts as room.
     pub(super) fn has_room(&self, now: Timestamp) -> bool {
-        !self.signed_out && !self.usage.is_some_and(|usage| usage.is_out(now))
+        self.signed_out.is_none() && !self.usage.is_some_and(|usage| usage.is_out(now))
     }
+}
+
+/// Why account choice passes over an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    SignedOut(SignedOutReason),
+    /// Out, and back when its full windows reset, when that is known.
+    Out {
+        back_at: Option<Timestamp>,
+    },
+}
+
+/// Why each login other than `current` can't be chosen, in saved order. A login with room is left out.
+pub fn skipped<'a>(
+    logins: &'a [Candidate],
+    current: Option<&AccountKey>,
+    now: Timestamp,
+) -> Vec<(&'a AccountKey, Skip)> {
+    logins
+        .iter()
+        .filter(|login| current != Some(&login.key) && !login.has_room(now))
+        .map(|login| {
+            let skip = match login.signed_out {
+                Some(reason) => Skip::SignedOut(reason),
+                None => Skip::Out {
+                    back_at: login.usage.and_then(|usage| usage.back_at(now)),
+                },
+            };
+            (&login.key, skip)
+        })
+        .collect()
 }
 
 /// Choosing needs another account to choose.
@@ -189,7 +221,7 @@ pub fn early<'a>(
 pub fn first_back(logins: &[Candidate], now: Timestamp) -> Option<(&Candidate, Timestamp)> {
     logins
         .iter()
-        .filter(|login| !login.signed_out)
+        .filter(|login| login.signed_out.is_none())
         .filter_map(|login| Some((login, login.usage?.back_at(now)?)))
         .min_by_key(|&(_, back)| back)
 }
@@ -355,6 +387,35 @@ mod tests {
     fn choosing_needs_two_saved_logins() {
         let logins = [login("a", 0.0, 0.0)];
         assert_eq!(next(&logins, Some(&key("a")), None, now()), Err(TooFewAccounts));
+    }
+
+    #[test]
+    fn each_other_account_without_room_says_why_in_saved_order() {
+        let mut expired = login("c", 0.0, 0.0);
+        expired.signed_out = Some(SignedOutReason::Expired);
+        let logins = [
+            login("a", 100.0, 0.0),
+            login("b", 100.0, 0.0),
+            expired,
+            login("d", 10.0, 0.0),
+            unknown("e"),
+        ];
+        let skipped: Vec<(String, Skip)> = skipped(&logins, Some(&key("a")), now())
+            .into_iter()
+            .map(|(key, skip)| (key.as_str().replace("/org", ""), skip))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                (
+                    String::from("b"),
+                    Skip::Out {
+                        back_at: Some(in_minutes(60))
+                    }
+                ),
+                (String::from("c"), Skip::SignedOut(SignedOutReason::Expired)),
+            ]
+        );
     }
 
     #[test]
@@ -737,7 +798,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, (signed_out, usage))| Candidate {
                     key: key(&format!("acct{i}")),
-                    signed_out,
+                    signed_out: signed_out.then_some(SignedOutReason::Rejected),
                     usage: usage.map(|(five_hour, weekly)| Usage { five_hour, weekly }),
                     other_app: other_app == Some(i),
                 })
@@ -879,7 +940,7 @@ mod tests {
         #[test]
         fn the_first_account_back_is_out_and_signed_in(logins in arb_logins()) {
             if let Some((first, back)) = first_back(&logins, now()) {
-                prop_assert!(!first.signed_out);
+                prop_assert!(first.signed_out.is_none());
                 prop_assert!(!first.has_room(now()));
                 prop_assert!(back > now());
             }

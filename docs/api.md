@@ -1073,7 +1073,7 @@ is no `switched`: the app's entry shows its new `active` account.
   "type": "error",
   "error": {
     "code": "no_account_with_room",
-    "message": "Every other claude-code account is at its usage limit. The first one is back at 4 PM.",
+    "message": "No other claude-code account can take over: home: out until 4 PM · spare: out until Tue 9 AM.",
     "details": {"type": "no_account_with_room", "first_back_at": "2026-11-12T16:00:00Z", "any_signed_out": false}
   }
 }
@@ -1102,7 +1102,7 @@ is no `switched`: the app's entry shows its new `active` account.
 | `signed_out` | The account's login no longer works; sign in to it again. | `{reason, email}` |
 | `active_login` | Removing the login the app uses now. | |
 | `too_few_accounts` | Choosing needs at least two saved logins. | |
-| `no_account_with_room` | Every other account is out or signed out. | `{first_back_at, any_signed_out}` |
+| `no_account_with_room` | Every other account is out or signed out; the message says why for each. | `{first_back_at, any_signed_out}` |
 | `app_did_not_quit` | The app didn't quit within 20 seconds; ask the person to quit it. | |
 | `cannot_save_login` | The current login can't be saved, so nothing changed. | |
 | `account_unconfirmed` | A Codex sign-in's account couldn't be confirmed; nothing was installed. | |

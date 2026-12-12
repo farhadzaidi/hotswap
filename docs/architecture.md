@@ -142,6 +142,7 @@ and a spent reset all rank the same way.
 | The other Claude app's account | The account in that app's `last_active`, as a flag on the candidate. | Reading the other app's login at each choice: a hook would read the desktop app's files, which lag behind its memory while it runs (`LOGIN-03`). |
 | The early-switch split | A tier in the ranking, from the percentage the caller passes. | Leaving it to the early check: a limit could choose an account the next early check leaves, and the spared account's 20 points make that likely. |
 | The weekly-reset tie-break | A second pass over the ranked candidates, within the best account's tier. | A score that mixes room and reset time: a weight has no meaning to explain, and the 10-point and 75% bounds say plainly when room stops deciding. |
+| Why an account is passed over | `pick::skipped` gives each candidate's `Skip` (signed out with its reason, or out with when it is back), the engine names the accounts, and `messages::skip_reasons` words them for `next`'s refusal and the limit log. | Each caller wording its own reasons from state: the refusal and the log would drift, and the rule of what counts as room would be repeated. |
 | The 75% bound | A constant beside the rule. | Derived from the early-switch setting: the debug setting, meant for testing the early switch, would move the tie-break too. |
 
 ## engine

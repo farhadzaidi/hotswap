@@ -25,7 +25,9 @@ async fn when_every_account_is_out_the_hook_waits_a_minute_past_the_first_reset_
     assert_eq!(verdict, wake("personal"));
     assert_eq!(s.world.now(), failed_at + mins(61));
     assert_eq!(s.world.active_handle(CODE).as_deref(), Some("personal"));
-    assert!(s.logged_line("claude-code: limit hit on personal, waiting until 1:01 PM: every account is out"));
+    assert!(s.logged_line(
+        "claude-code: limit hit on personal, waiting until 1:01 PM: every account is out; work: out until 1:30 PM"
+    ));
 }
 
 #[tokio::test]
@@ -103,7 +105,7 @@ async fn a_reset_after_the_hook_would_time_out_waits_as_long_as_the_hook_may_run
     assert_eq!(s.world.now(), failed_at + mins(6 * 60 - 5));
     assert!(s.logged_line(
         "claude-code: limit hit on personal, waiting until 5:55 PM: every account is out, and none is back before \
-         the hook times out"
+         the hook times out; work: out until Tue 12 PM"
     ));
     assert!(s.logged_line("claude-code: session s1 stops waiting: no account is back"));
 }

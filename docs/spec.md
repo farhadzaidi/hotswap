@@ -556,9 +556,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
   that says what to run, such as `codex app-server daemon restart`.
 - **SWITCH-06** hotswap makes one switch at a time, across every command and hook.
 - **SWITCH-07** `hotswap <app> next` switches to the account that `PICK-01` chooses. When no other
-  account has room, it switches nothing and says why, account by account (`SWITCH-08`): "No other <app>
+  account has room, it switches nothing and says why, account by account (`SWITCH-09`): "No other <app>
   account can take over: <reasons>."
-- **SWITCH-08** Why hotswap can't switch to an account reads, for each other saved account without room:
+- **SWITCH-09** Why hotswap can't switch to an account reads, for each other saved account without room:
   `signed out`, with the reason when it isn't a plain rejection (`signed out (login expired)`,
   `signed out (logged out)`), else `out until <time>` when its full windows' reset is known (`PICK-04`),
   else `out`. Accounts with the same reason share it, in saved order:
@@ -697,7 +697,7 @@ hotswap shows them in the list and spends one on request. It never spends one on
   - `claude-code: limit hit, the active account is out (5h 3%, 7d 20%): work -> personal`.
 
   A decision that finds no other account with room (a wait, or a stay without a wake) adds why for each
-  account (`SWITCH-08`): `claude-code: limit hit on work, waiting until 2 PM: every account is out; home:
+  account (`SWITCH-09`): `claude-code: limit hit on work, waiting until 2 PM: every account is out; home:
   out until 1:30 PM · spare: signed out (login expired)`.
 
 ## Waking sessions (`WAKE`)
