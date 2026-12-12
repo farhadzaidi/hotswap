@@ -115,7 +115,8 @@ impl Scenario {
     }
 
     /// Sends a request and returns its result or error. While it waits on a task or a timer, the task
-    /// runs to its end, or time passes to the timer.
+    /// runs to its end, or time passes to the timer. Once it is answered, the timers already due run, as
+    /// the daemon's loop runs them. `start_request` leaves them for the test to run.
     ///
     /// # Panics
     ///
@@ -126,7 +127,9 @@ impl Scenario {
     /// Returns the API's error when the engine refuses or fails the request.
     pub async fn request(&mut self, request: Request) -> Reply {
         let mut pending = self.start_request(request).await;
-        self.run_to_answer(&mut pending).await
+        let reply = self.run_to_answer(&mut pending).await;
+        self.advance(SignedDuration::ZERO).await;
+        reply
     }
 
     /// Reports a turn end as a host does and runs it to its verdict, keeping the progress that came before

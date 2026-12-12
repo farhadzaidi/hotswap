@@ -10,12 +10,13 @@ use jiff::SignedDuration;
 
 use crate::accounts::capture::{Active, Saved};
 use crate::accounts::listing::Seen;
-use crate::accounts::usage::{RenewFailure, renew_if_expired};
+use crate::accounts::usage::{RenewFailure, renew, renew_if_expired};
 use crate::engine::{Engine, EngineError};
 use crate::login::Login;
 use crate::notice::{Notice, Trigger};
 use crate::ports::{AppControl, LoginSlot, Ports};
 use crate::state::Switch;
+use crate::timers::Timer;
 
 /// How long an app gets to quit before the switch fails.
 const QUIT_WAIT: SignedDuration = SignedDuration::from_secs(20);
@@ -57,6 +58,13 @@ impl<P: Ports> Engine<P> {
         let result = self.switch_steps(app, login, key, was_open, why).await;
         let warnings = self.restore(app, was_open).await;
         let (from, key, saved) = result?;
+        // A step of its own, so the renewal never holds up the switch's answer or fails it.
+        if app == App::ClaudeCode
+            && let Some(outgoing) = from.as_ref().filter(|&outgoing| *outgoing != key)
+        {
+            self.timers
+                .add(self.now(), Timer::RenewOutgoing { key: outgoing.clone() });
+        }
         self.login_changed_for_waits(app, true);
         self.notify(Notice::Switched {
             app,
@@ -133,6 +141,48 @@ impl<P: Ports> Engine<P> {
                 self.log(&format!("{app}: {reason}; switching to it anyway"));
                 Ok(login)
             }
+        }
+    }
+
+    /// Renews the saved login a `claude-code` switch left. A running session keeps its access token in
+    /// memory and reads the login again only after a 401, so ending that token moves every session still
+    /// on it to the new account. The login the app uses again by now is never renewed, since the app
+    /// renews it itself.
+    pub(crate) async fn renew_outgoing(&mut self, key: AccountKey) {
+        let app = App::ClaudeCode;
+        let name = self.label(app, &key);
+        let saved = match self.load_saved(app, &key).await {
+            Ok(Some(saved)) => saved,
+            // A login removed since has nothing to renew.
+            Ok(None) => return,
+            Err(error) => return self.log(&format!("{app}: {}", self.describe(&error))),
+        };
+        // Without a refresh token the login can't be renewed, and its access token still works.
+        if saved.refresh_token().is_none() || self.in_use(app, &key, &saved).await {
+            return;
+        }
+        match renew(&*self.ports, &key, &saved).await {
+            Ok(_) => self.log(&format!(
+                "{app}: renewed {name}'s login, so sessions still on it move to the active account"
+            )),
+            Err(RenewFailure::Expired) => self.mark_signed_out(app, &key, SignedOutReason::Expired),
+            Err(RenewFailure::Failed(reason)) => self.log(&format!(
+                "{app}: {name}'s login wasn't renewed after the switch ({reason}), so sessions still on it stay \
+                 there until they restart"
+            )),
+        }
+    }
+
+    /// Whether the app uses the account's login: it is the account last seen active, or the app's login has
+    /// the saved login's refresh token. A login that can't be read counts as in use.
+    async fn in_use(&self, app: App, key: &AccountKey, saved: &Login) -> bool {
+        if self.state.app(app).last_active.as_ref() == Some(key) {
+            return true;
+        }
+        match self.ports.login_slot(app).read_active().await {
+            Ok(Some(parts)) => Login::parse(app, parts).is_ok_and(|active| active.shares_refresh_token(saved)),
+            Ok(None) => false,
+            Err(_) => true,
         }
     }
 

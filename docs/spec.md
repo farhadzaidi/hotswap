@@ -542,8 +542,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
   - It is skipped when the outgoing login wasn't a saved account's, or is the target.
   - It is skipped when the login is the app's login again by the time the step runs (`LOGIN-07`).
   - A renewal the token endpoint rejects marks the login expired (`OUT-01`). Any other failure is only
-    logged: `claude-code: couldn't renew <name>'s login after the switch (<reason>), so sessions still on
-    it stay there until they restart`.
+    logged: `claude-code: <name>'s login wasn't renewed after the switch (<reason>), so sessions still on
+    it stay there until they restart`. A renewal that goes through is logged too: `claude-code: renewed
+    <name>'s login, so sessions still on it move to the active account`.
 
 ## Signing in (`SIGNIN`)
 

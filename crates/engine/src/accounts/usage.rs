@@ -246,18 +246,23 @@ fn access_expiry<P: Ports>(ports: &P, login: &Login) -> Option<Timestamp> {
     }
 }
 
-/// The saved login renewed, when its access token has expired; `None` when it needn't be. The old
-/// refresh token stops working once the new tokens arrive, so the renewed login is saved before anything
-/// else happens.
+/// The saved login renewed, when its access token has expired; `None` when it needn't be.
 pub(super) async fn renew_if_expired<P: Ports>(
     ports: &P,
     key: &AccountKey,
     login: &Login,
 ) -> Result<Option<Login>, RenewFailure> {
-    let now = ports.clock().now();
-    if !access_expired(login.app(), access_expiry(ports, login), now) {
+    if !access_expired(login.app(), access_expiry(ports, login), ports.clock().now()) {
         return Ok(None);
     }
+    renew(ports, key, login).await
+}
+
+/// The saved login renewed; `None` for the desktop app, whose logins hotswap doesn't renew. The old
+/// refresh token stops working once the new tokens arrive, so the renewed login is saved before anything
+/// else happens.
+pub(super) async fn renew<P: Ports>(ports: &P, key: &AccountKey, login: &Login) -> Result<Option<Login>, RenewFailure> {
+    let now = ports.clock().now();
     let Some(refresh_token) = login.refresh_token() else {
         return Err(RenewFailure::Expired);
     };

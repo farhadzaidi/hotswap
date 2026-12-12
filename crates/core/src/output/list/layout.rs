@@ -140,12 +140,13 @@ impl Context<'_> {
                 lines.push(quiet("no saved accounts"));
             }
             // Running Claude Code sessions pick up a switch only within the settle time.
-            if entry.settling_until.is_some()
+            if let Some(until) = entry.settling_until
                 && let Some(switch) = &entry.last_switch
             {
                 let seconds = self.now.duration_since(switch.at.into()).as_secs().max(0);
+                let settle = Timestamp::from(until).duration_since(switch.at.into()).as_secs().max(0);
                 lines.push(quiet(&format!(
-                    "switched to {} {seconds}s ago · sessions catch up within 30s",
+                    "switched to {} {seconds}s ago · sessions catch up within {settle}s",
                     switch.to.name
                 )));
             }

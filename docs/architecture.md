@@ -836,6 +836,7 @@ and only the client at the other end differs (`API-50`).
    asks `core::switching::limit` for a decision.
 3. On a switch, the engine saves the outgoing login (`LoginSlot`, then `Vault`), approves the session
    moves between saved accounts (`ClaudeConfig`), writes the target login, and records the switch time.
+   A timer due at once then renews the outgoing login, so sessions still on it move over (`SWITCH-08`).
 4. For a wake, the engine sends `settling` progress and sets a timer for the end of the settle time.
    When it fires, the engine checks the state again and sends the `continue` verdict to the waiting
    client. The hook client prints its message and exits 2; a host sends it to the session.
@@ -930,7 +931,8 @@ doesn't know, falls back to the text, which keeps older Claude Code versions wor
 ## Claude Code's session-account check
 
 Claude Code stops a session whose account differs from the signed-in one unless the move between the two is
-approved in `~/.claude.json` (`LOGIN-13`). How hotswap keeps the approvals:
+approved in `~/.claude.json` (`LOGIN-13`), and a running session leaves its old access token only after a
+`401` (`SWITCH-08`). How hotswap handles both:
 
 - **The rule is core's, the write the adapter's.** `core::setup::account_moves` turns a config and the saved
   accounts into the config with every move approved, and counts what a config lacks for `doctor`. The engine
@@ -943,6 +945,10 @@ approved in `~/.claude.json` (`LOGIN-13`). How hotswap keeps the approvals:
   the file only while its stamp (inode, length, and modification time) is the one read.
 - **Removals wait in the state.** `remove` records the account in `pending_removals`, and every sync drops
   the moves of the accounts recorded there, then forgets them once it went through.
+- **The renewal is a timer due at once**, `Timer::RenewOutgoing`, set by a `claude-code` switch with a saved
+  outgoing account. It runs after the switch's step answered, and checks `LOGIN-07` again when it fires, since
+  another switch may have come back to the account meanwhile. It uses the same renewal as a usage read
+  (`accounts::usage::renew`), which saves the renewed login before anything else.
 
 | Choice | Chosen | Considered, and why not |
 | --- | --- | --- |
@@ -953,6 +959,9 @@ approved in `~/.claude.json` (`LOGIN-13`). How hotswap keeps the approvals:
 | A missing `~/.claude.json` | The approvals leave it missing; `oauthAccount` creates it, as before. | Creating it for the approvals: Claude Code writes the file at its first start, and a file of approvals alone would only stand in for it. |
 | Uninstall and the dialog setting | Removed while it holds `1`, the value `install` writes. | Recording whether `install` added it: `install` runs in the command, and hotswap's own `settings.json` is the daemon's to write. A `1` set by hand turns the dialog off as hotswap's does, and `install` sets it again. |
 | Where the dialog is turned off | In Claude Code's `settings.json` only, which every session reads. | Also in the environment of each session hotswap starts: it starts none. |
+| The renewal | A step of its own after the switch: a timer due at once. | Inside the switch: the answer would wait on a token call, and a failed renewal would look like a failed switch. |
+| A renewal the service rejects | Marks the login expired (`OUT-01`), as every renewal does. | Only a log line: the saved login can't be used either way, and the mark tells the person now rather than at the next switch to it. |
+| The settle time | 65 seconds on every OS. | A shorter one off macOS: a second rule for a gain nobody measured, and a running session there also leaves its old token only after a `401`. |
 
 ## Errors and logging
 

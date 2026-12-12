@@ -23,7 +23,7 @@ const ANTHROPIC: Service = Service::Anthropic;
 const OPENAI: Service = Service::OpenAi;
 
 /// How long running Claude Code sessions take to pick up a switch.
-const SETTLE: SignedDuration = SignedDuration::from_secs(35);
+const SETTLE: SignedDuration = SignedDuration::from_secs(65);
 
 /// How an event names an account of the service.
 fn id(service: Service, handle: &str) -> AccountId {

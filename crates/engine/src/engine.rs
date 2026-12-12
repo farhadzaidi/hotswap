@@ -325,6 +325,7 @@ impl<P: Ports> Engine<P> {
                 } => self.end_wait(session, waiter, hit, until).await,
                 Timer::ContinueThread { thread } => self.continue_thread(thread).await,
                 Timer::ApproveSessionMoves => self.approve_session_moves().await,
+                Timer::RenewOutgoing { key } => self.renew_outgoing(key).await,
                 // Publishing at the end of the step sends what changed.
                 Timer::EntriesChange => {}
             }
