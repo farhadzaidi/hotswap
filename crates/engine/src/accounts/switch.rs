@@ -5,7 +5,7 @@ use hotswap_core::login::SaveReason;
 use hotswap_core::model::{AccountKey, App, SignedOutReason};
 use hotswap_core::output::messages;
 use hotswap_core::refusal::Refusal;
-use hotswap_core::switching::Restore;
+use hotswap_core::switching::{Reopen, Restore};
 use jiff::SignedDuration;
 
 use crate::accounts::capture::{Active, Saved};
@@ -54,9 +54,9 @@ impl<P: Ports> Engine<P> {
             Target::Saved(key) => (self.prepare(app, &key).await?, Some(key)),
             Target::New(login) => (login, None),
         };
-        let was_open = self.is_open(app).await;
-        let result = self.switch_steps(app, login, key, was_open, why).await;
-        let warnings = self.restore(app, was_open).await;
+        let reopen = self.reopen_as(app).await;
+        let result = self.switch_steps(app, login, key, reopen.is_some(), why).await;
+        let warnings = self.restore(app, reopen).await;
         let (from, key, saved) = result?;
         // A step of its own, so the renewal never holds up the switch's answer or fails it.
         if app == App::ClaudeCode
@@ -222,9 +222,28 @@ impl<P: Ports> Engine<P> {
         }
     }
 
+    /// Whether the app runs, and if it does, how a switch brings it back once it has quit it. The windows are
+    /// counted only for an app whose reopening depends on them.
+    async fn reopen_as(&self, app: App) -> Option<Reopen> {
+        if !self.is_open(app).await {
+            return None;
+        }
+        let control = self.ports.app_control(app)?;
+        let shows_window = if Reopen::depends_on_window(app) {
+            control
+                .shows_window()
+                .await
+                .inspect_err(|error| self.log(&format!("{app}: couldn't count the app's windows: {error}")))
+                .ok()
+        } else {
+            None
+        };
+        Some(Reopen::after(app, shows_window))
+    }
+
     /// Brings back what a switch stopped: restarts Codex's background daemon, which reads the login only
-    /// when it starts, and reopens an app that was open.
-    pub(super) async fn restore(&self, app: App, was_open: bool) -> Vec<Restore> {
+    /// when it starts, and reopens an app that was open, as `reopen` says.
+    pub(super) async fn restore(&self, app: App, reopen: Option<Reopen>) -> Vec<Restore> {
         let Some(control) = self.ports.app_control(app) else {
             return Vec::new();
         };
@@ -234,7 +253,9 @@ impl<P: Ports> Engine<P> {
         {
             failed.push((Restore::RestartDaemon, error));
         }
-        if was_open && let Err(error) = control.open().await {
+        if let Some(how) = reopen
+            && let Err(error) = control.open(how).await
+        {
             failed.push((Restore::Reopen, error));
         }
         failed

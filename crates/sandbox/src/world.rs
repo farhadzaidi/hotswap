@@ -52,6 +52,8 @@ pub type UsageAnswer = Result<Usage, CallError>;
 pub enum Action {
     Quit(App),
     Open(App),
+    /// The app was opened in the background, without a window.
+    OpenHidden(App),
     RestartDaemon,
     /// Codex's daemon was asked to continue a thread with a message.
     ContinuedThread {
@@ -136,9 +138,19 @@ pub(crate) struct Person {
 /// One app's process.
 #[derive(Default)]
 pub(crate) struct AppProcess {
-    pub(crate) running: bool,
+    pub(crate) running: Running,
     pub(crate) refuses_to_quit: bool,
     pub(crate) restore_fails: bool,
+}
+
+/// Whether an app runs, and how.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Running {
+    #[default]
+    No,
+    WithWindow,
+    /// With no window on screen, such as the Codex app in the menu bar.
+    Windowless,
 }
 
 impl Default for World {
@@ -496,13 +508,29 @@ impl World {
         }
     }
 
-    /// The app is running.
+    /// The app is running, with a window on screen.
     pub fn open_app(&self, app: App) {
-        self.apps.borrow_mut().entry(app).or_default().running = true;
+        self.apps.borrow_mut().entry(app).or_default().running = Running::WithWindow;
+    }
+
+    /// The app keeps running after its window closed, as the Codex app does in the menu bar.
+    pub fn close_window(&self, app: App) {
+        self.apps.borrow_mut().entry(app).or_default().running = Running::Windowless;
+    }
+
+    pub(crate) fn shows_window(&self, app: App) -> bool {
+        self.running(app) == Running::WithWindow
     }
 
     pub fn app_running(&self, app: App) -> bool {
-        self.apps.borrow().get(&app).is_some_and(|process| process.running)
+        self.running(app) != Running::No
+    }
+
+    fn running(&self, app: App) -> Running {
+        self.apps
+            .borrow()
+            .get(&app)
+            .map_or(Running::No, |process| process.running)
     }
 
     /// The app ignores requests to quit.

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use hotswap_core::model::ThreadId;
 use hotswap_core::setup::Setup;
+use hotswap_core::switching::Reopen;
 use hotswap_engine::ports::{AppControl, LoginParts, LoginSlot, PortError, SlotFacts};
 use jiff::SignedDuration;
 
@@ -148,8 +149,12 @@ impl AppControl for AppProcess {
         }
     }
 
-    async fn open(&self) -> Result<(), PortError> {
-        self.run(|app| app.bundle().open()).await
+    async fn shows_window(&self) -> Result<bool, PortError> {
+        self.run(|app| app.bundle().shows_window()).await
+    }
+
+    async fn open(&self, how: Reopen) -> Result<(), PortError> {
+        self.run(move |app| app.bundle().open(how)).await
     }
 
     async fn restart_daemon(&self) -> Result<(), PortError> {
@@ -193,8 +198,11 @@ mod tests {
         ] {
             assert!(!app.is_running().await.unwrap());
             assert!(app.quit(SignedDuration::ZERO).await.unwrap());
-            let error = app.open().await.unwrap_err().to_string();
-            assert!(error.ends_with("isn't installed"), "{error}");
+            assert!(!app.shows_window().await.unwrap());
+            for how in [Reopen::Shown, Reopen::Hidden] {
+                let error = app.open(how).await.unwrap_err().to_string();
+                assert!(error.ends_with("isn't installed"), "{error}");
+            }
         }
     }
 
@@ -214,8 +222,11 @@ mod tests {
             .spawn()
             .unwrap();
         let running = app.is_running().await;
+        // A process with no window, as an app running in the menu bar, counts none on screen.
+        let shows_window = app.shows_window().await;
         process.kill().unwrap();
         process.wait().unwrap();
         assert!(running.unwrap());
+        assert!(!shows_window.unwrap());
     }
 }

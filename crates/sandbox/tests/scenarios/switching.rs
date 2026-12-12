@@ -198,6 +198,32 @@ async fn a_codex_switch_quits_the_app_replaces_the_login_restarts_the_daemon_and
 }
 
 #[tokio::test]
+async fn a_codex_app_running_without_a_window_comes_back_hidden_after_a_switch() {
+    let mut s = Scenario::two(App::Codex).await;
+    s.world.open_app(App::Codex);
+    s.world.close_window(App::Codex);
+    s.use_account(App::Codex, "work").await.unwrap();
+    assert_eq!(
+        s.world.actions(),
+        [
+            Action::Quit(App::Codex),
+            Action::WroteLogin(App::Codex),
+            Action::RestartDaemon,
+            Action::OpenHidden(App::Codex),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_desktop_app_always_comes_back_with_its_window() {
+    let mut s = Scenario::two(App::ClaudeDesktop).await;
+    s.world.open_app(App::ClaudeDesktop);
+    s.world.close_window(App::ClaudeDesktop);
+    s.use_account(App::ClaudeDesktop, "work").await.unwrap();
+    assert_eq!(s.world.actions().last(), Some(&Action::Open(App::ClaudeDesktop)));
+}
+
+#[tokio::test]
 async fn a_codex_switch_with_the_app_closed_still_restarts_the_daemon() {
     let mut s = Scenario::two(App::Codex).await;
     s.use_account(App::Codex, "work").await.unwrap();

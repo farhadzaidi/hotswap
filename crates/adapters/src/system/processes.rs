@@ -28,9 +28,19 @@ impl Processes for OsProcesses {
 
 /// Whether any process matches.
 pub(crate) fn any(kind: ProcessRefreshKind, matches: impl Fn(&Process) -> bool) -> Result<bool, PortError> {
+    Ok(!matching(kind, matches)?.is_empty())
+}
+
+/// The IDs of the processes that match.
+pub(crate) fn matching(kind: ProcessRefreshKind, matches: impl Fn(&Process) -> bool) -> Result<Vec<u32>, PortError> {
     let mut system = system()?;
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-    Ok(system.processes().values().any(matches))
+    Ok(system
+        .processes()
+        .iter()
+        .filter(|(_, process)| matches(process))
+        .map(|(pid, _)| pid.as_u32())
+        .collect())
 }
 
 fn system() -> Result<System, PortError> {

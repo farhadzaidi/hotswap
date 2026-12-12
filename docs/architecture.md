@@ -191,7 +191,7 @@ real, and the sandbox implements each one with a fake.
 | `Store` | Loads and saves `settings.json` and `state.json`, and appends to the log. | files in the data folder |
 | `Vault` | Gets, puts, and deletes saved logins by app and account key. | encrypted files, with the key in the password store |
 | `LoginSlot` (one per app) | Reads the app's active login as named parts, writes a login, lists the files to watch, and reports what the app's files say about its setup. Naming the account from a token's claims or cache key is a rule in `core`. | `claude_code`, `claude_desktop`, `codex` |
-| `AppControl` (one per app) | Reports whether the app runs, quits it, opens it, restarts Codex's daemon, continues a Codex thread, and finds the program a person signs in with (`CODEX-06`). | per-OS app control, and `codex` commands |
+| `AppControl` (one per app) | Reports whether the app runs and whether it shows a window on screen, quits it, opens it with its window or hidden (`switching::Reopen` decides which), restarts Codex's daemon, continues a Codex thread, and finds the program a person signs in with (`CODEX-06`). | per-OS app control, and `codex` commands |
 | `SignInHomes` | Creates, reads, and removes the private folders `codex login` signs in to. | folders in `<data>/sign-in/` |
 | `Anthropic` | Profile, usage with the banked resets, spending a reset, and token renewal. | HTTPS |
 | `OpenAi` | Usage with the reset credits (two calls when the account holds any), spending a credit, and token renewal. | HTTPS |
@@ -666,7 +666,8 @@ adapters/src/
     openai.rs          usage, token renewal, id_token claims (USAGE-02, IDENT-03)
   apps/
     mod.rs             the LoginSlot and AppControl ports, each dispatching to the app's own files and control
-    bundle.rs          an app by its configured bundle: running, quitting, opening
+    bundle.rs          an app by its configured bundle: running, its windows on screen, quitting, opening
+                       shown or hidden (CODEX-03, PLAT-04)
     claude_code/       credential store and ~/.claude.json (LOGIN-09, PLAT-02); config.rs: every write to
                        ~/.claude.json, under Claude Code's lock (LOGIN-14), and the ClaudeConfig port
     claude_desktop/    config.json oauth: entries, Cookies (cookies.rs), safe storage (safe_storage.rs); its bundle
@@ -674,6 +675,12 @@ adapters/src/
                        sign-in folders (SignInHomes, API-60)
 ```
 
+- **An app's windows** are counted from the processes the bundle check already finds: their IDs go to a
+  short `osascript -l JavaScript` script that reads the window server's list. Matching by process keeps one
+  definition of "the app" for running, quitting, and windows, where looking the app up by its bundle
+  identifier would also find a copy of the app elsewhere. Whether to reopen hidden is core's
+  (`switching::Reopen`): only the Codex app does, since nothing confirms the desktop app is used from the
+  menu bar.
 - **Paths** all come from `Env`, which the binary reads from the process once. Tests build their own,
   so no test reads or writes the real home folder.
 - **Settings** that the adapters use (app paths, `endpoints`, `file_stores`) are read when
