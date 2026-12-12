@@ -642,7 +642,7 @@ async fn a_spend_ends_the_wait_of_every_session_waiting_for_an_account_and_each_
     assert!(matches!(active, AfterReset::Switched { .. }), "{active:?}");
     assert_eq!(waits_ended, 2);
     // The switch just landed, so the wakes wait out the settle time, far short of the reset time.
-    s.advance(secs(36)).await;
+    s.advance(secs(66)).await;
     let woken = Some(Verdict::Wake(messages::wake(&name("work"))));
     assert_eq!(first.verdict(), woken);
     assert_eq!(second.verdict(), woken);

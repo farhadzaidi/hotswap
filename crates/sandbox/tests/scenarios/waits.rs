@@ -39,7 +39,7 @@ async fn of_several_waiting_sessions_only_the_first_switches_and_the_rest_wake()
     let mut first = s.start_hook(stop_failure("s1")).await;
     let mut second = s.start_hook(stop_failure("s2")).await;
 
-    s.advance(mins(62)).await;
+    s.advance(mins(63)).await;
 
     assert_eq!(first.verdict(), Some(wake("work")));
     assert_eq!(second.verdict(), Some(wake("work")));
@@ -130,12 +130,12 @@ async fn signing_in_to_a_new_account_with_room_wakes_the_sessions_waiting_at_the
     assert!(matches!(s.finish_sign_in(&sign_in).await, Ok(Outcome::SignedIn { .. })));
 
     // The sessions continue once they have had the settle time to pick up the new login.
-    s.advance(secs(34)).await;
+    s.advance(secs(64)).await;
     assert_eq!(first.verdict(), None);
     s.advance(secs(1)).await;
     assert_eq!(first.verdict(), Some(wake("syed3")));
     assert_eq!(second.verdict(), Some(wake("syed3")));
-    assert!(s.world.now() >= signed_in_at + secs(35));
+    assert!(s.world.now() >= signed_in_at + secs(65));
     assert_eq!(s.world.active_handle(CODE).as_deref(), Some("syed3"));
     assert!(s.logged_line("claude-code: the login changed, so 2 sessions waiting at the usage limit check again"));
 }
@@ -149,7 +149,7 @@ async fn a_new_login_made_in_claude_code_with_room_wakes_a_waiting_session() {
 
     s.world.add_account(ANTHROPIC, "syed3");
     s.sign_in(CODE, "syed3").await;
-    s.advance(secs(35)).await;
+    s.advance(secs(65)).await;
 
     assert_eq!(hook.verdict(), Some(wake("syed3")));
 }
@@ -164,7 +164,7 @@ async fn switching_by_hand_to_an_account_with_room_wakes_a_waiting_session_after
 
     s.world.set_used(ANTHROPIC, "work", 10.0, 0.0);
     s.use_account(CODE, "work").await.unwrap();
-    s.advance(secs(34)).await;
+    s.advance(secs(64)).await;
     assert_eq!(hook.verdict(), None);
     s.advance(secs(1)).await;
 
@@ -184,7 +184,7 @@ async fn a_new_login_that_is_out_too_leaves_the_wait_to_its_own_end() {
     s.advance(mins(5)).await;
     assert_eq!(hook.verdict(), None);
 
-    s.advance(mins(56) + secs(35)).await;
+    s.advance(mins(56) + secs(65)).await;
 
     assert_eq!(hook.verdict(), Some(wake("personal")));
     assert_eq!(s.world.active_handle(CODE).as_deref(), Some("personal"));
@@ -212,6 +212,8 @@ async fn a_restart_ends_a_wait_and_its_hook_exits_0() {
     let mut hook = s.start_hook(stop_failure("s1")).await;
 
     let mut s = s.restart();
+    // What the daemon does as it starts runs first.
+    s.advance(SignedDuration::ZERO).await;
 
     assert_eq!(hook.verdict(), Some(Verdict::Closed));
     assert_eq!(s.engine().next_timer(), None);

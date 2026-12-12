@@ -1,10 +1,11 @@
 //! Switching with `use` and `next`, and what a switch does to each app.
 
 use hotswap_core::model::{App, Service};
+use hotswap_core::service::CallError;
 use hotswap_protocol::accounts::{self as api, Usage, WarningCode};
 use hotswap_protocol::error::{ErrorCode, ErrorDetails};
 use hotswap_protocol::reply::Outcome;
-use hotswap_sandbox::{Action, Scenario, World};
+use hotswap_sandbox::{Action, Scenario, World, use_request};
 use jiff::SignedDuration;
 
 use crate::{refusal, switched_to};
@@ -53,7 +54,8 @@ async fn a_switch_saves_the_outgoing_login_with_its_newest_tokens_first() {
     s.world.renew_active(App::ClaudeCode);
     let newest = s.world.active_login(App::ClaudeCode).unwrap();
 
-    s.use_account(App::ClaudeCode, "work").await.unwrap();
+    // Looked at before the loop renews the outgoing login, which a later test covers.
+    s.start_request(use_request(App::ClaudeCode, "work")).await;
 
     let saved = s.world.saved_login(App::ClaudeCode, "personal").unwrap();
     assert!(World::same_tokens(App::ClaudeCode, &saved, &newest));
@@ -294,11 +296,11 @@ async fn the_snapshot_says_until_when_claude_code_sessions_settle_after_a_switch
     let code = &accounts.apps[0];
     assert_eq!(
         code.settling_until,
-        Some((switched_at + SignedDuration::from_secs(35)).into())
+        Some((switched_at + SignedDuration::from_secs(65)).into())
     );
     let last = code.last_switch.as_ref().unwrap();
     assert_eq!((last.at, last.to.name.as_str()), (switched_at.into(), "work"));
-    s.advance(SignedDuration::from_secs(23)).await;
+    s.advance(SignedDuration::from_secs(53)).await;
     let accounts = s.list(Some(App::ClaudeCode)).await;
     assert_eq!(accounts.apps[0].settling_until, None);
     assert!(accounts.apps[0].last_switch.is_some());
@@ -314,4 +316,86 @@ async fn a_switch_is_logged_with_both_accounts() {
             .iter()
             .any(|line| line.ends_with("claude-code: use: personal -> work"))
     );
+}
+
+#[tokio::test]
+async fn a_claude_code_switch_renews_the_outgoing_login_so_sessions_still_on_it_move_over() {
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    let before = s.world.saved_login(App::ClaudeCode, "personal").unwrap();
+
+    s.use_account(App::ClaudeCode, "work").await.unwrap();
+
+    let after = s.world.saved_login(App::ClaudeCode, "personal").unwrap();
+    assert!(!World::same_tokens(App::ClaudeCode, &before, &after));
+    assert_eq!(
+        s.world.token_owner(App::ClaudeCode, &after).as_deref(),
+        Some("personal")
+    );
+    assert!(s.logged_line("claude-code: renewed personal's login, so sessions still on it move to the active account"));
+    // The login switched to is the app's own now, which it renews itself.
+    let work = s.world.saved_login(App::ClaudeCode, "work").unwrap();
+    assert!(World::same_tokens(
+        App::ClaudeCode,
+        &work,
+        &s.world.active_login(App::ClaudeCode).unwrap()
+    ));
+}
+
+#[tokio::test]
+async fn a_renewal_that_fails_is_only_logged_and_the_switch_stands() {
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    s.world
+        .set_renewal(Service::Anthropic, "personal", Some(CallError::Network("down".into())));
+
+    let reply = s.use_account(App::ClaudeCode, "work").await;
+
+    assert!(matches!(reply, Ok(Outcome::Switched { .. })), "{reply:?}");
+    assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("work"));
+    assert!(s.logged_text("claude-code: personal's login wasn't renewed after the switch ("));
+    assert!(s.logged_text("), so sessions still on it stay there until they restart"));
+    assert!(!s.logged_text("personal is signed out"));
+}
+
+#[tokio::test]
+async fn a_renewal_the_service_rejects_marks_the_outgoing_login_expired() {
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    s.world
+        .set_renewal(Service::Anthropic, "personal", Some(CallError::Status(400)));
+
+    s.use_account(App::ClaudeCode, "work").await.unwrap();
+
+    assert!(s.logged_line(
+        "claude-code: personal is signed out (login expired); sign in to it again with hotswap claude-code login"
+    ));
+}
+
+#[tokio::test]
+async fn a_login_switched_back_to_before_its_renewal_runs_is_not_renewed() {
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    let personal = s.world.saved_login(App::ClaudeCode, "personal").unwrap();
+
+    // Both switches land before the loop gets to the renewals they leave.
+    s.start_request(use_request(App::ClaudeCode, "work")).await;
+    s.start_request(use_request(App::ClaudeCode, "personal")).await;
+    s.advance(SignedDuration::ZERO).await;
+
+    let active = s.world.active_login(App::ClaudeCode).unwrap();
+    assert!(World::same_tokens(App::ClaudeCode, &active, &personal));
+    assert!(!s.logged_text("renewed personal's login"));
+    assert!(s.logged_text("renewed work's login"));
+}
+
+#[tokio::test]
+async fn an_unsaved_outgoing_login_and_codex_switches_renew_nothing() {
+    let mut s = Scenario::two(App::Codex).await;
+    s.use_account(App::Codex, "work").await.unwrap();
+    assert!(!s.logged_text("renewed"));
+
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    // An access token nobody can name: hotswap can't save it, so it has no saved login to renew.
+    s.world.add_account(Service::Anthropic, "stranger");
+    s.world.sign_in(App::ClaudeCode, "stranger");
+    s.world.revoke(Service::Anthropic, "stranger");
+    s.use_account(App::ClaudeCode, "work").await.unwrap();
+    assert!(!s.logged_text("renewed"));
 }

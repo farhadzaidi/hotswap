@@ -182,6 +182,9 @@ impl<P: Ports> Engine<P> {
             saved.meta.expires_at = login.refresh_expires_at();
         }
         self.state.app_mut(app).last_active = Some(key.clone());
+        if saved == Saved::New && app == App::ClaudeCode {
+            self.approve_session_moves().await;
+        }
         Ok(Active::Known(KnownLogin { key, login, saved }))
     }
 

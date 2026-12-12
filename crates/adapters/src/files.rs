@@ -4,6 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::SystemTime;
 
 /// The Unix permission modes hotswap gives its files and folders, and the masks that read them.
 #[cfg(unix)]
@@ -63,13 +64,66 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
 /// Replaces the file's contents atomically: a temporary file beside it, then a rename, so a reader never
 /// sees half a file. A symlinked app file is written through its link.
 pub(crate) fn write_atomic(path: &Path, contents: &[u8], owner: Owner) -> io::Result<()> {
+    replace(path, contents, owner, |_| Ok(true)).map(|_| ())
+}
+
+/// What a file was when it was read: which file it is, its length, and when it last changed. Another
+/// program's write or replacement since then changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl Stamp {
+    /// The file's stamp, through a link, or `None` when it doesn't exist.
+    pub(crate) fn of(path: &Path) -> io::Result<Option<Self>> {
+        let meta = match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            inode: std::os::unix::fs::MetadataExt::ino(&meta),
+        }))
+    }
+}
+
+/// Replaces an app's file as [`write_atomic`] does, but only while it is still as it was read: `read` is
+/// its stamp then, or `None` when it was missing. Returns whether it wrote; a file that changed meanwhile
+/// keeps the other program's write.
+pub(crate) fn write_atomic_unless_changed(path: &Path, contents: &[u8], read: Option<&Stamp>) -> io::Result<bool> {
+    replace(path, contents, Owner::App, |target| {
+        Ok(Stamp::of(target)?.as_ref() == read)
+    })
+}
+
+/// Writes a temporary file beside the target, then renames it over the target when `still` says to.
+/// Returns whether it renamed.
+fn replace(
+    path: &Path,
+    contents: &[u8],
+    owner: Owner,
+    still: impl FnOnce(&Path) -> io::Result<bool>,
+) -> io::Result<bool> {
     let target = match owner {
         Owner::App => fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()),
         Owner::Private => path.to_owned(),
     };
     let temp = temp_path(&target);
-    let result = write_new(&temp, contents, mode(&target, owner)).and_then(|()| fs::rename(&temp, &target));
-    if result.is_err() {
+    let result = write_new(&temp, contents, mode(&target, owner)).and_then(|()| {
+        let renames = still(&target)?;
+        if renames {
+            fs::rename(&temp, &target)?;
+        }
+        Ok(renames)
+    });
+    if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&temp);
     }
     result

@@ -111,6 +111,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | | `rollout` | Codex's rollouts: the limit marker in a rollout's tail, of any limit type (`CODEX-01`); whether a marker is recent enough to act on, and the thread a rollout's file name names (`CODEX-08`). |
 | `setup` | | `Setup`: the facts that decide an app's setup problem, and the problem itself (`APP-02`). |
 | | `hook_files` | hotswap's entries in the apps' hook files. |
+| | `account_moves` | Claude Code's approved session moves between saved accounts and the accounts it knows, as `~/.claude.json` keeps them, what a config lacks for `doctor`, and the setting that turns its session-account dialog off (`LOGIN-13`). |
 | `output` | `messages` | The wake messages (`WAKE-04`, `HEADLESS-04`, `CODEX-05`), the refusals, the log's lines, and the other fixed messages. |
 | | `style` | Color on or off (`LIST-09`), the fixed palette, and text that knows its width on screen. |
 | | `checklist` | The marked lines that `doctor` and `reset` share (`✓`, `!`, `✗`), columns lined up, and the report a refusal prints: a `✗` headline, rows, and `Next:` with dimmed commands (`RESET-16`). |
@@ -149,7 +150,8 @@ and a spent reset all rank the same way.
 
 The loop, the settings commands, the state, the ports, and the API's boundary (`api`) sit at the top.
 The handlers are in two groups: `accounts` (capturing a login, switching, the commands that change
-accounts, reading usage, signing in, and what `accounts.list` and `accounts.verify` report) and
+accounts, Claude Code's approved session moves, reading usage, signing in, and what `accounts.list` and
+`accounts.verify` report) and
 `autoswap` (turn ends and limits, the early switch, waits and wakes, and continuing a Codex thread). A
 handler answers with an `Answer` (`answer`), in the engine's own types, which `api` turns into the API's
 result.
@@ -196,6 +198,7 @@ real, and the sandbox implements each one with a fake.
 | `Processes` | A process's starting environment. | per-OS |
 | `Watcher` | Reports changes to the watched files as events. All watches share one OS watcher, since Linux allows each user few inotify instances (128 by default) across all their programs; the thread that owns it routes each event to the watches it concerns and moves them as folders come and go. A login watch covers, on macOS, the login files themselves, on Linux their folders, and on Windows their folders and the folders above them, since a removed folder's watch ends there without an event; a missing folder is watched from its nearest existing parent until it appears. A second kind of watch covers a whole folder tree, Codex's rollouts, and reports the files written in it, gathered for a second. | file watching |
 | `Transcripts` | Reads the last bytes of a session's transcript, and names the folder Codex writes its rollouts in. | file reads |
+| `ClaudeConfig` | Applies a change the engine gives, as a function from the config to the config, to Claude Code's `~/.claude.json` under Claude Code's own lock (`LOGIN-14`). | `apps::claude_code::config` |
 
 A port reports facts, and the engine decides. For example, `LoginSlot::read_active` returns the raw
 login, and the engine decides whether it is new, known, or changed (`LOGIN-02`).
@@ -664,7 +667,8 @@ adapters/src/
   apps/
     mod.rs             the LoginSlot and AppControl ports, each dispatching to the app's own files and control
     bundle.rs          an app by its configured bundle: running, quitting, opening
-    claude_code/       credential store and ~/.claude.json (LOGIN-09, PLAT-02)
+    claude_code/       credential store and ~/.claude.json (LOGIN-09, PLAT-02); config.rs: every write to
+                       ~/.claude.json, under Claude Code's lock (LOGIN-14), and the ClaudeConfig port
     claude_desktop/    config.json oauth: entries, Cookies (cookies.rs), safe storage (safe_storage.rs); its bundle
     codex/             auth.json, the config.toml check (CODEX-06); codex commands and the daemon (commands.rs);
                        sign-in folders (SignInHomes, API-60)
@@ -828,7 +832,7 @@ released, and replaces the socket the dead one left, so it starts as usual.
 | File | Holds |
 | --- | --- |
 | `settings.json` | Auto-swap, app paths, debug settings (`SET`). |
-| `state.json` | Accounts and their login metadata, usage readings, the last switch and last early check per app, the last active account per app, the identity cache, handled notes, continued threads, handled Codex markers, left wakes, and each session's last wake. No tokens. |
+| `state.json` | Accounts and their login metadata, usage readings, the last switch and last early check per app, the last active account per app, the identity cache, handled notes, continued threads, handled Codex markers, left wakes, each session's last wake, and removed `claude-code` accounts whose approved session moves a sync has yet to drop. No tokens. |
 | `vault/<app>/<id>.<part>` | One encrypted file per part of a saved login. `<id>` is a hash of the account key, so file names reveal no identity. |
 | `password-store/` | The folder store: password-store items kept as `0600` files, where no OS password store is used (`SET-04`). |
 | `hotswap.log`, `hotswap.log.1` | The log (`LOG`). |
@@ -854,8 +858,9 @@ and only the client at the other end differs (`API-50`).
 1. The hook client reads the input and sends `session.turn_ended` with the outcome `usage_limit`.
 2. The engine records the failure, reads usage through `Anthropic` (or reuses a fresh reading), and
    asks `core::switching::limit` for a decision.
-3. On a switch, the engine saves the outgoing login (`LoginSlot`, then `Vault`), writes the target
-   login, and records the switch time.
+3. On a switch, the engine saves the outgoing login (`LoginSlot`, then `Vault`), approves the session
+   moves between saved accounts (`ClaudeConfig`), writes the target login, and records the switch time.
+   A timer due at once then renews the outgoing login, so sessions still on it move over (`SWITCH-08`).
 4. For a wake, the engine sends `settling` progress and sets a timer for the end of the settle time.
    When it fires, the engine checks the state again and sends the `continue` verdict to the waiting
    client. The hook client prints its message and exits 2; a host sends it to the session.
@@ -946,6 +951,41 @@ at once with a fresh read (`EARLY-06`): `core::switching::pick` takes the turn's
 near the limit, or at it) and decides the check and its read, and the engine records the note with the
 handled notes so it counts once. An entry with no tag, or one hotswap
 doesn't know, falls back to the text, which keeps older Claude Code versions working.
+
+## Claude Code's session-account check
+
+Claude Code stops a session whose account differs from the signed-in one unless the move between the two is
+approved in `~/.claude.json` (`LOGIN-13`), and a running session leaves its old access token only after a
+`401` (`SWITCH-08`). How hotswap handles both:
+
+- **The rule is core's, the write the adapter's.** `core::setup::account_moves` turns a config and the saved
+  accounts into the config with every move approved, and counts what a config lacks for `doctor`. The engine
+  (`accounts::moves`) gathers the saved accounts, with the organization's name from each saved login, and
+  hands the `ClaudeConfig` port the change as a function. The adapter applies it under Claude Code's lock to
+  the file as it is at that moment, so a change Claude Code made meanwhile is never lost. The sandbox's fake
+  applies the same function to its own JSON, and the scenario tests spell the file's keys on their own.
+- **One writer for the file.** `apps::claude_code::config` holds every write to `~/.claude.json`, the
+  `oauthAccount` a switch writes included (`LOGIN-14`). `files::write_atomic_unless_changed` renames over
+  the file only while its stamp (inode, length, and modification time) is the one read.
+- **Removals wait in the state.** `remove` records the account in `pending_removals`, and every sync drops
+  the moves of the accounts recorded there, then forgets them once it went through.
+- **The renewal is a timer due at once**, `Timer::RenewOutgoing`, set by a `claude-code` switch with a saved
+  outgoing account. It runs after the switch's step answered, and checks `LOGIN-07` again when it fires, since
+  another switch may have come back to the account meanwhile. It uses the same renewal as a usage read
+  (`accounts::usage::renew`), which saves the renewed login before anything else.
+
+| Choice | Chosen | Considered, and why not |
+| --- | --- | --- |
+| When the daemon syncs | When it starts, when it saves a new `claude-code` account, at `rename` and `remove`, and at every `claude-code` switch before it writes the login. `install` restarts the daemon, so it syncs too. | Syncing in `install` itself: the saved accounts are the daemon's, so the command would need them over the API for a write the daemon can make. |
+| Where removals wait | In `state.json`, with the rest of the daemon's state. | A file of their own: one more file to keep in step with the state. |
+| The lock | The write fails when the lock stays taken past 5 seconds; a lock left untouched for 10 seconds is taken over, as Claude Code takes it over. | Writing without the lock after the wait: Claude Code would then lose its own write or hotswap's. Waiting again on a second try: a switch would wait twice as long. |
+| `oauthAccount` | Written by the same locked writer, so a switch fails when the lock can't be taken. | Leaving it unlocked: the one write a switch can't skip would be the one that races Claude Code. |
+| A missing `~/.claude.json` | The approvals leave it missing; `oauthAccount` creates it, as before. | Creating it for the approvals: Claude Code writes the file at its first start, and a file of approvals alone would only stand in for it. |
+| Uninstall and the dialog setting | Removed while it holds `1`, the value `install` writes. | Recording whether `install` added it: `install` runs in the command, and hotswap's own `settings.json` is the daemon's to write. A `1` set by hand turns the dialog off as hotswap's does, and `install` sets it again. |
+| Where the dialog is turned off | In Claude Code's `settings.json` only, which every session reads. | Also in the environment of each session hotswap starts: it starts none. |
+| The renewal | A step of its own after the switch: a timer due at once. | Inside the switch: the answer would wait on a token call, and a failed renewal would look like a failed switch. |
+| A renewal the service rejects | Marks the login expired (`OUT-01`), as every renewal does. | Only a log line: the saved login can't be used either way, and the mark tells the person now rather than at the next switch to it. |
+| The settle time | 65 seconds on every OS. | A shorter one off macOS: a second rule for a gain nobody measured, and a running session there also leaves its old token only after a `401`. |
 
 ## Errors and logging
 

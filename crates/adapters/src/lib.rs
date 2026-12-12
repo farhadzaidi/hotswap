@@ -24,7 +24,7 @@ use hotswap_engine::ports::{PortError, Ports};
 
 pub use apps::codex::sign_in::CodexSignInHomes;
 pub use apps::codex::{CodexConfig, codex_config};
-pub use apps::{AppLoginSlot, AppProcess};
+pub use apps::{AppLoginSlot, AppProcess, ClaudeConfigFile};
 pub use command::{ProgramSearch, program_to_run};
 pub use env::{Env, EnvError, Folders, LOCK_FILE, SOCKET_FILE};
 pub use files::create_private_dir;
@@ -59,6 +59,7 @@ pub struct RealPorts {
     transcripts: TranscriptFiles,
     watcher: FileWatcher,
     sign_in_homes: CodexSignInHomes,
+    claude_config: ClaudeConfigFile,
 }
 
 impl RealPorts {
@@ -96,6 +97,7 @@ impl RealPorts {
             transcripts: TranscriptFiles::new(&env.codex_home),
             watcher: FileWatcher::default(),
             sign_in_homes: CodexSignInHomes::new(&env.folders),
+            claude_config: ClaudeConfigFile::new(env.claude_json()),
         }
     }
 }
@@ -112,6 +114,7 @@ impl Ports for RealPorts {
     type Transcripts = TranscriptFiles;
     type Watcher = FileWatcher;
     type SignInHomes = CodexSignInHomes;
+    type ClaudeConfig = ClaudeConfigFile;
 
     fn clock(&self) -> &SystemClock {
         &self.clock
@@ -163,6 +166,10 @@ impl Ports for RealPorts {
 
     fn sign_in_homes(&self) -> &CodexSignInHomes {
         &self.sign_in_homes
+    }
+
+    fn claude_config(&self) -> &ClaudeConfigFile {
+        &self.claude_config
     }
 }
 

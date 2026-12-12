@@ -21,6 +21,7 @@ use hotswap_core::usage::UsageReport;
 use hotswap_core::usage::resets::SpendAnswer;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::engine::EventSender;
@@ -28,7 +29,7 @@ use crate::engine::EventSender;
 /// Every port the engine uses, as one bundle.
 ///
 /// The engine is generic over this trait instead of holding trait objects: `async fn` in a trait isn't
-/// object-safe, static dispatch costs nothing at run time, and one type parameter stands in for eleven.
+/// object-safe, static dispatch costs nothing at run time, and one type parameter stands in for twelve.
 /// Per-app ports are one type with one instance per app. The ports live as long as the engine.
 pub trait Ports {
     type Clock: Clock;
@@ -42,6 +43,7 @@ pub trait Ports {
     type Transcripts: Transcripts;
     type Watcher: Watcher;
     type SignInHomes: SignInHomes;
+    type ClaudeConfig: ClaudeConfig;
 
     fn clock(&self) -> &Self::Clock;
     fn store(&self) -> &Self::Store;
@@ -56,6 +58,7 @@ pub trait Ports {
     fn transcripts(&self) -> &Self::Transcripts;
     fn watcher(&self) -> &Self::Watcher;
     fn sign_in_homes(&self) -> &Self::SignInHomes;
+    fn claude_config(&self) -> &Self::ClaudeConfig;
 }
 
 /// A port that failed. Its message is for the log, so it never holds a secret.
@@ -206,6 +209,32 @@ pub trait LoginSlot {
 
     /// The files whose changes mean the login may have changed.
     fn watched_files(&self) -> Vec<PathBuf>;
+}
+
+/// A change to a JSON config: the whole config it should become, from the config as it is.
+pub type ConfigChange = Box<dyn Fn(&Map<String, Value>) -> Map<String, Value> + Send>;
+
+/// What applying a [`ConfigChange`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigUpdate {
+    /// The config already was what the change makes it.
+    Unchanged,
+    Updated,
+    /// There is no config, and none was created.
+    Missing,
+}
+
+/// Claude Code's own config, `~/.claude.json`, beside its login. Claude Code and its running sessions write
+/// it too.
+pub trait ClaudeConfig {
+    /// Applies `change` to the config as it is just before the write, holding Claude Code's own lock on
+    /// it, and writes only when that changes it. A missing config stays missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the lock can't be taken, the config isn't a JSON object, or the change didn't
+    /// hold because another program wrote the config meanwhile.
+    async fn update(&self, change: ConfigChange) -> Result<ConfigUpdate, PortError>;
 }
 
 /// Facts an app's files hold beside its login, for the notes `list` and `doctor` show.

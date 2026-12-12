@@ -59,6 +59,11 @@ tools/install.sh
 Codex run, starts the background service, and saves the login each app is using now. It ends by listing
 anything left for you to do. Run it again after you pull changes.
 
+A switch moves running Claude Code sessions to another account, which Claude Code would stop with "This
+session belongs to another account". So `install` sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` in
+`~/.claude/settings.json`, and hotswap approves every move between your saved Claude Code accounts in
+`~/.claude.json`.
+
 **Windows**
 
 Build `hotswap.exe`, copy it to `%LOCALAPPDATA%\Programs\hotswap\hotswap.exe`, and run

@@ -14,6 +14,7 @@ mod limits;
 mod new_logins;
 mod resets;
 mod saved_logins;
+mod session_moves;
 mod sessions;
 mod setup;
 mod sign_in;

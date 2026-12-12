@@ -697,7 +697,7 @@ fn notes_come_before_the_rows_in_their_set_order() {
                 name: "work".into(),
             },
         }),
-        settling_until: Some(time(now() + SignedDuration::from_secs(23))),
+        settling_until: Some(time(now() + SignedDuration::from_secs(53))),
         ..entry(api::App::ClaudeCode, vec![account("work", unknown())])
     };
     let desktop = AppEntry {
@@ -710,7 +710,7 @@ fn notes_come_before_the_rows_in_their_set_order() {
             "CLAUDE   ● code  ○ desktop",
             "",
             "  ! code: not logged in",
-            "  code: switched to work 12s ago · sessions catch up within 30s",
+            "  code: switched to work 12s ago · sessions catch up within 65s",
             "  ! desktop: chat is signed out",
             "",
             "    work (code/desktop)                    usage unknown",

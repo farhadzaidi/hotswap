@@ -195,8 +195,11 @@ impl<P: Ports> Engine<P> {
 
     /// Readies the engine to run: removes the sign-in folders an earlier run left, since a restart ends
     /// every sign-in, and starts watching the login files of the apps whose logins are watched, and Codex's
-    /// rollouts, where a turn that failed at a usage limit leaves its only sign.
+    /// rollouts, where a turn that failed at a usage limit leaves its only sign. Once the loop runs, it
+    /// brings Claude Code's approved session moves up to the saved accounts; `install` restarts the daemon
+    /// for that too.
     pub fn start(&mut self, events: &EventSender) {
+        self.timers.add(self.now(), Timer::ApproveSessionMoves);
         if let Err(error) = self.ports.sign_in_homes().remove_all() {
             self.log(&format!(
                 "couldn't remove the sign-in folders left from before: {error}"
@@ -321,6 +324,8 @@ impl<P: Ports> Engine<P> {
                     until,
                 } => self.end_wait(session, waiter, hit, until).await,
                 Timer::ContinueThread { thread } => self.continue_thread(thread).await,
+                Timer::ApproveSessionMoves => self.approve_session_moves().await,
+                Timer::RenewOutgoing { key } => self.renew_outgoing(key).await,
                 // Publishing at the end of the step sends what changed.
                 Timer::EntriesChange => {}
             }

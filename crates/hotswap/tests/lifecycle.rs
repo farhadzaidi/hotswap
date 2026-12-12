@@ -78,6 +78,7 @@ fn install_writes_the_hooks_and_keeps_every_other_hook_and_setting() {
         settings["hooks"]["PreToolUse"],
         claude_settings()["hooks"]["PreToolUse"]
     );
+    assert_eq!(settings["env"], json!({"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"}));
     let text = fs::read_to_string(machine.claude_settings_path()).unwrap();
     let at = |key: &str| text.find(key).unwrap();
     assert!(
@@ -168,6 +169,22 @@ fn uninstall_removes_only_hotswaps_entries_and_stops_the_daemon() {
     assert!(
         machine.hotswap_home().join("settings.json").exists(),
         "only --purge deletes files"
+    );
+}
+
+#[test]
+fn uninstall_keeps_a_dialog_setting_changed_since_install_and_every_other_variable() {
+    let machine = Machine::new();
+    assert!(machine.run("install --no-service").succeeded());
+    let mut settings = read_json(&machine.claude_settings_path());
+    settings["env"] = json!({"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "true", "OTHER": "x"});
+    write_json(&machine.claude_settings_path(), &settings);
+
+    assert!(machine.run("uninstall").succeeded());
+
+    assert_eq!(
+        read_json(&machine.claude_settings_path()),
+        json!({"env": {"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "true", "OTHER": "x"}})
     );
 }
 
@@ -433,7 +450,10 @@ fn doctor_passes_a_healthy_setup_and_warns_about_what_is_only_unusual() {
         "  ! debug overrides are set: debug.endpoints.anthropic",
         "\nclaude-code\n  ✓ no setup problem\n  ✓ 2.1.0 (Claude Code)\n",
         "  ✓ the hooks in ~/.claude/settings.json are current\n",
+        "  ✓ Claude Code's session-account dialog is off (CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG in \
+         ~/.claude/settings.json)\n",
         "  ✓ active account: personal\n  ✓ 2 saved logins\n",
+        "  ✓ ~/.claude.json approves the session moves between all 2 saved accounts\n",
         "\nclaude-desktop\n  ! claude-desktop: not installed at",
         "\ncodex\n  ✓ no setup problem\n  ✓ codex-cli 0.50.0\n",
         "  ✓ the hooks in ~/.codex/hooks.json are current\n  ✓ Codex has approved the hook\n",
@@ -482,4 +502,34 @@ fn doctor_fails_when_claude_code_turns_every_hook_off_or_a_hook_is_outdated() {
         run.stdout
             .contains("  ✗ ~/.claude/settings.json has an outdated hotswap Stop hook; run hotswap install\n")
     );
+}
+
+#[test]
+fn doctor_fails_without_the_session_move_approvals_or_the_dialog_setting_and_install_restores_both() {
+    let machine = healthy_machine();
+    let claude_json = machine.home().join(".claude.json");
+    let mut config = read_json(&claude_json);
+    config.as_object_mut().unwrap().remove("approvedAccountMoves");
+    write_json(&claude_json, &config);
+    let mut settings = read_json(&machine.claude_settings_path());
+    settings.as_object_mut().unwrap().remove("env");
+    write_json(&machine.claude_settings_path(), &settings);
+
+    let run = machine.run("doctor");
+
+    assert_eq!(run.code, Some(1), "{}", run.stdout);
+    for line in [
+        "  ✗ ~/.claude/settings.json doesn't set CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG, so a session can stop with \
+         \"This session belongs to another account\" after a switch; run hotswap install\n",
+        "  ✗ ~/.claude.json doesn't approve 2 of the 2 session moves between saved accounts, so a switch can stop \
+         sessions with \"This session belongs to another account\"; run hotswap install\n",
+    ] {
+        assert!(run.stdout.contains(line), "{line:?}\n{}", run.stdout);
+    }
+
+    assert!(machine.run("install --no-service").succeeded());
+
+    let run = machine.run("doctor");
+    assert!(!run.stdout.contains('✗'), "{}", run.stdout);
+    assert!(read_json(&claude_json).get("oauthAccount").is_some());
 }
