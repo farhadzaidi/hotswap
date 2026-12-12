@@ -2,7 +2,7 @@
 //! written. `state.json` holds no tokens: saved logins live in the vault, and identities are keyed by a
 //! token's hash.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hotswap_core::login::Identity;
 use hotswap_core::model::{Account, AccountKey, AccountName, App, LoginMeta, Service, SessionId, ThreadId};
@@ -46,6 +46,10 @@ pub struct State {
     pub continued_threads: BTreeMap<ThreadId, Timestamp>,
     /// The limit marker each Codex thread last handled, by thread ID.
     pub(crate) handled_markers: BTreeMap<ThreadId, HandledMarker>,
+    /// Removed `claude-code` accounts whose approved session moves Claude Code's config may still hold.
+    /// Each stays until a sync drops them, so a later sync finishes a removal whose own sync failed.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) pending_removals: BTreeSet<AccountKey>,
 }
 
 /// An account and its saved logins.

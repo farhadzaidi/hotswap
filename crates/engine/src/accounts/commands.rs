@@ -73,8 +73,9 @@ impl<P: Ports> Engine<P> {
     }
 
     /// Renames the account for every app of its service. Everything else is keyed by the account, so it
-    /// stays.
-    pub(crate) fn rename(&mut self, app: App, key: AccountKey, new: AccountName) -> Result<Answer, EngineError> {
+    /// stays. Claude Code's approvals don't name accounts by hotswap's names, so a sync only fills in what
+    /// they lack.
+    pub(crate) async fn rename(&mut self, app: App, key: AccountKey, new: AccountName) -> Result<Answer, EngineError> {
         let service = app.service();
         if new.is_reserved() {
             return Err(Refusal::ReservedName { name: new }.into());
@@ -91,7 +92,11 @@ impl<P: Ports> Engine<P> {
             .account_mut(service, &key)
             .ok_or_else(|| EngineError::missing("find the account"))?;
         let old = std::mem::replace(&mut saved.account.name, new.clone());
+        let has_claude_code = saved.logins.contains_key(&App::ClaudeCode);
         self.log(&format!("{service}: {}", messages::renamed(&old, &new)));
+        if has_claude_code {
+            self.approve_session_moves().await;
+        }
         Ok(Answer::Renamed { app, key, old })
     }
 
@@ -121,6 +126,9 @@ impl<P: Ports> Engine<P> {
             .accounts
             .retain(|saved| saved.account.service != service || saved.account.key != key || !saved.logins.is_empty());
         self.log(&messages::removed(app, &name));
+        if app == App::ClaudeCode {
+            self.forget_session_moves(key.clone()).await;
+        }
         Ok(Answer::Removed { app, key, name })
     }
 

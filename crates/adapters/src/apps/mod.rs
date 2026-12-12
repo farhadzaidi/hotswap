@@ -15,6 +15,8 @@ use hotswap_core::setup::Setup;
 use hotswap_engine::ports::{AppControl, LoginParts, LoginSlot, PortError, SlotFacts};
 use jiff::SignedDuration;
 
+pub use self::claude_code::config::ClaudeConfigFile;
+
 use self::bundle::Bundle;
 use self::claude_code::ClaudeCodeFiles;
 use self::claude_desktop::{DesktopApp, DesktopFiles};

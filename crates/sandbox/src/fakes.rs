@@ -16,8 +16,8 @@ use hotswap_core::usage::UsageReport;
 use hotswap_core::usage::resets::SpendAnswer;
 use hotswap_engine::EventSender;
 use hotswap_engine::ports::{
-    Anthropic, AppControl, Clock, LoginParts, LoginSlot, OpenAi, PortError, Ports, Processes, RenewedTokens,
-    SignInHomes, SlotFacts, Store, StoreFile, Transcripts, Vault, Watcher,
+    Anthropic, AppControl, ClaudeConfig, Clock, ConfigChange, ConfigUpdate, LoginParts, LoginSlot, OpenAi, PortError,
+    Ports, Processes, RenewedTokens, SignInHomes, SlotFacts, Store, StoreFile, Transcripts, Vault, Watcher,
 };
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -38,6 +38,7 @@ pub struct FakePorts {
     transcripts: FakeTranscripts,
     watcher: FakeWatcher,
     sign_in_homes: FakeSignInHomes,
+    claude_config: FakeClaudeConfig,
 }
 
 impl FakePorts {
@@ -57,6 +58,7 @@ impl FakePorts {
             transcripts: FakeTranscripts(w()),
             watcher: FakeWatcher(w()),
             sign_in_homes: FakeSignInHomes(w()),
+            claude_config: FakeClaudeConfig(w()),
         }
     }
 }
@@ -73,6 +75,7 @@ impl Ports for FakePorts {
     type Transcripts = FakeTranscripts;
     type Watcher = FakeWatcher;
     type SignInHomes = FakeSignInHomes;
+    type ClaudeConfig = FakeClaudeConfig;
 
     fn clock(&self) -> &FakeClock {
         &self.clock
@@ -124,6 +127,10 @@ impl Ports for FakePorts {
 
     fn sign_in_homes(&self) -> &FakeSignInHomes {
         &self.sign_in_homes
+    }
+
+    fn claude_config(&self) -> &FakeClaudeConfig {
+        &self.claude_config
     }
 }
 
@@ -237,6 +244,29 @@ impl LoginSlot for FakeLoginSlot {
 
     fn watched_files(&self) -> Vec<PathBuf> {
         vec![PathBuf::from(format!("/fake/{}/login", self.app))]
+    }
+}
+
+/// Claude Code's `~/.claude.json` in the world.
+pub struct FakeClaudeConfig(Rc<World>);
+
+impl ClaudeConfig for FakeClaudeConfig {
+    async fn update(&self, change: ConfigChange) -> Result<ConfigUpdate, PortError> {
+        if self.0.claude_config_locked.get() {
+            return Err(PortError::new(
+                "couldn't take Claude Code's lock on it within 5 seconds",
+            ));
+        }
+        let mut config = self.0.claude_config.borrow_mut();
+        let Some(config) = config.as_mut() else {
+            return Ok(ConfigUpdate::Missing);
+        };
+        let changed = change(config);
+        if changed == *config {
+            return Ok(ConfigUpdate::Unchanged);
+        }
+        *config = changed;
+        Ok(ConfigUpdate::Updated)
     }
 }
 

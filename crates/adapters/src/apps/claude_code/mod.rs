@@ -3,6 +3,8 @@
 //! `~/.claude.json`. Every other key
 //! in either place belongs to the machine and is kept.
 
+pub(crate) mod config;
+
 use std::path::PathBuf;
 
 use hotswap_core::paths::CLAUDE_CREDENTIALS_FILE;
@@ -12,6 +14,7 @@ use hotswap_engine::login::part;
 use hotswap_engine::ports::{LoginParts, PortError};
 use serde_json::Value;
 
+use self::config::{CLAUDE_CODE_LOCK, IfMissing};
 use crate::apps::AppFiles;
 use crate::env::Env;
 use crate::files::{self, Owner};
@@ -55,19 +58,25 @@ impl ClaudeCodeFiles {
         json::read_object(&self.claude_json, "~/.claude.json")
     }
 
-    /// Sets or removes `oauthAccount` in `~/.claude.json`, keeping the rest of the file.
-    fn write_account(&self, account: Option<Value>) -> Result<(), PortError> {
-        let mut config = match (self.read_claude_json()?, &account) {
-            (Some(config), _) => config,
-            (None, Some(_)) => Object::new(),
-            (None, None) => return Ok(()),
+    /// Sets or removes `oauthAccount` in `~/.claude.json`, keeping the rest of the file. Claude Code needs
+    /// the account beside the login, so setting it creates a missing file.
+    fn write_account(&self, account: Option<&Value>) -> Result<(), PortError> {
+        let if_missing = if account.is_some() {
+            IfMissing::Create
+        } else {
+            IfMissing::Leave
         };
-        match account {
-            Some(account) => config.insert(ACCOUNT.to_owned(), account),
-            None => config.remove(ACCOUNT),
+        let change = |config: &Object| {
+            let mut config = config.clone();
+            match account {
+                Some(account) => config.insert(ACCOUNT.to_owned(), account.clone()),
+                None => config.remove(ACCOUNT),
+            };
+            config
         };
-        files::write_atomic(&self.claude_json, &json::to_pretty_bytes(&config), Owner::App)
-            .map_err(io_error("write ~/.claude.json"))
+        config::update(&self.claude_json, &change, if_missing, CLAUDE_CODE_LOCK)
+            .map(|_| ())
+            .map_err(|error| PortError::new(format!("couldn't write ~/.claude.json: {error}")))
     }
 }
 
@@ -152,7 +161,7 @@ impl AppFiles for ClaudeCodeFiles {
             }
         }
         self.credentials.write(&credentials)?;
-        self.write_account(part(part::ACCOUNT)?)
+        self.write_account(part(part::ACCOUNT)?.as_ref())
     }
 
     fn clear(&self) -> Result<(), PortError> {
@@ -337,6 +346,47 @@ mod tests {
         assert!(slot.read_active().unwrap().is_none());
         assert_eq!(read_json(&credentials(home.path())), json!({"mcpOAuth": {}}));
         assert_eq!(read_json(&home.path().join(".claude.json")), json!({"theme": "dark"}));
+    }
+
+    fn login_with_account() -> LoginParts {
+        let mut login = LoginParts::new();
+        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "a"})));
+        login.insert(part::ACCOUNT, json::to_bytes(&json!({"accountUuid": "u"})));
+        login
+    }
+
+    #[test]
+    fn a_claude_json_that_isnt_a_json_object_is_never_rewritten_by_a_login_write() {
+        let home = tempfile::tempdir().unwrap();
+        let claude_json = home.path().join(".claude.json");
+        fs::write(&claude_json, "{\"numStartups\": ").unwrap();
+
+        let error = slot(home.path()).write_active(&login_with_account()).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "couldn't write ~/.claude.json: it isn't a JSON object (line 1, column 16)"
+        );
+        assert_eq!(fs::read_to_string(&claude_json).unwrap(), "{\"numStartups\": ");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_login_write_takes_over_a_lock_claude_code_left_behind_and_leaves_none() {
+        let home = tempfile::tempdir().unwrap();
+        write_json(&home.path().join(".claude.json"), &json!({"theme": "dark"}));
+        let lock = home.path().join(".claude.json.lock");
+        fs::create_dir(&lock).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        fs::File::open(&lock).unwrap().set_modified(long_ago).unwrap();
+
+        slot(home.path()).write_active(&login_with_account()).unwrap();
+
+        assert_eq!(
+            read_json(&home.path().join(".claude.json")),
+            json!({"theme": "dark", "oauthAccount": {"accountUuid": "u"}})
+        );
+        assert!(!lock.exists());
     }
 
     #[test]

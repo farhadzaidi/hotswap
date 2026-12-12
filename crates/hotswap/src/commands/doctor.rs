@@ -11,8 +11,11 @@ use hotswap_adapters::service::BackgroundService;
 use hotswap_adapters::{Env, FileVault, SystemClock, read_app_json};
 use hotswap_core::model::App;
 use hotswap_core::output::Printout;
-use hotswap_core::output::doctor::{self, AppFacts, AppReport, Daemon, Fact, HookFacts, HotswapFacts, Section};
+use hotswap_core::output::doctor::{
+    self, AppFacts, AppReport, ClaudeJson, Daemon, Fact, HookFacts, HotswapFacts, Section,
+};
 use hotswap_core::settings::Settings;
+use hotswap_core::setup::account_moves;
 use hotswap_core::setup::hook_files::{self, Platform, Program};
 use hotswap_engine::ports::Clock;
 use hotswap_protocol::accounts::Misfiled;
@@ -54,6 +57,7 @@ pub fn run(env: &Env, client: &Client, service: &impl BackgroundService, environ
             version: version(env, app, &paths),
             hooks: hook_facts(env, app),
             accounts: apps.remove(&app),
+            claude_config: claude_config(env, app),
         };
         sections.push(doctor::app_section(&facts, now, &tz));
     }
@@ -153,7 +157,25 @@ fn read_hooks(env: &Env, app: App, path: &Path, approved: Option<bool>) -> Resul
         check,
         all_disabled: hook_files::all_disabled(&root),
         approved,
+        dialog_off: (app == App::ClaudeCode).then(|| account_moves::dialog_off(&root)),
     })
+}
+
+/// Claude Code's `~/.claude.json`, where the session moves between saved accounts are approved; a missing
+/// file reads as empty.
+fn claude_config(env: &Env, app: App) -> Fact<ClaudeJson> {
+    if app != App::ClaudeCode {
+        return Fact::NotApplicable;
+    }
+    let path = env.claude_json();
+    let file = env.tilde(&path);
+    match read_app_json(&path) {
+        Ok(config) => Fact::Known(ClaudeJson {
+            file,
+            config: config.unwrap_or_default(),
+        }),
+        Err(error) => Fact::Unknown(error.to_string()),
+    }
 }
 
 /// The log's last line, read from its end.

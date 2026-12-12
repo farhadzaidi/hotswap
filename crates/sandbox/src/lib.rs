@@ -13,8 +13,8 @@ pub mod services;
 mod world;
 
 pub use fakes::{
-    FakeAnthropic, FakeAppControl, FakeClock, FakeLoginSlot, FakeOpenAi, FakePorts, FakeProcesses, FakeSignInHomes,
-    FakeStore, FakeTranscripts, FakeVault, FakeWatcher,
+    FakeAnthropic, FakeAppControl, FakeClaudeConfig, FakeClock, FakeLoginSlot, FakeOpenAi, FakePorts, FakeProcesses,
+    FakeSignInHomes, FakeStore, FakeTranscripts, FakeVault, FakeWatcher,
 };
 pub use scenario::{
     Hold, PendingHook, PendingRequest, Reply, Reported, Scenario, Subscription, Verdict, by_name, codex_stop, entry,

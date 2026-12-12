@@ -39,6 +39,8 @@ pub(crate) enum Timer {
     /// An entry changes by time alone now, such as a window that resets. Set only while a client
     /// subscribes; the events go out as after any step.
     EntriesChange,
+    /// Bring Claude Code's approved session moves up to the saved accounts, as the daemon starts.
+    ApproveSessionMoves,
 }
 
 /// Timers in the order they are due. Timers due at the same time run in the order they were set.

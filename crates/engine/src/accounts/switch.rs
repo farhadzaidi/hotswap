@@ -87,6 +87,10 @@ impl<P: Ports> Engine<P> {
         }
         // The app writes its login back as it quits, so the outgoing login is read only now.
         let outgoing = self.save_active(app, SaveReason::Outgoing).await?;
+        // Before the login changes, so no running session sees the new account without the approval.
+        if app == App::ClaudeCode {
+            self.approve_session_moves().await;
+        }
         self.ports
             .login_slot(app)
             .write_active(login.parts())

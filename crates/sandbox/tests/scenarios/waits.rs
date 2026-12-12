@@ -210,6 +210,8 @@ async fn a_restart_ends_a_wait_and_its_hook_exits_0() {
     let mut hook = s.start_hook(stop_failure("s1")).await;
 
     let mut s = s.restart();
+    // What the daemon does as it starts runs first.
+    s.advance(SignedDuration::ZERO).await;
 
     assert_eq!(hook.verdict(), Some(Verdict::Closed));
     assert_eq!(s.engine().next_timer(), None);
