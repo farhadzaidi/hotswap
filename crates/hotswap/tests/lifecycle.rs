@@ -268,11 +268,8 @@ fn without_codex_install_still_writes_its_hook_but_install_and_doctor_say_nothin
 
     let doctor = machine.run("doctor");
 
-    let absent = format!(
-        "\nclaude-desktop\n  ! claude-desktop: not installed at {}\n\ncodex\n  ! {CODEX_NOT_INSTALLED}\n",
-        machine.desktop_app().display()
-    );
-    assert!(doctor.stdout.ends_with(&absent), "{}", doctor.stdout);
+    let absent = "\nClaude desktop app: not installed\n\nCodex: not installed (no codex command on your PATH)\n\n";
+    assert!(doctor.stdout.contains(absent), "{}", doctor.stdout);
 }
 
 /// What every command says of Codex when there's no `codex` to run.
@@ -303,11 +300,12 @@ fn without_codex_list_login_and_doctor_all_say_it_isnt_installed_in_the_same_wor
     // The sign-in it began is cancelled, so its folder is gone.
     assert!(!machine.hotswap_home().join("sign-in").exists());
 
+    // doctor gives the app a heading of its own, with the same reason.
     let doctor = machine.run("doctor");
     assert!(
         doctor
             .stdout
-            .ends_with(&format!("\ncodex\n  ! {CODEX_NOT_INSTALLED}\n")),
+            .contains("\nCodex: not installed (no codex command on your PATH)\n\n"),
         "{}",
         doctor.stdout
     );
@@ -344,9 +342,10 @@ fn without_claude_install_list_login_and_doctor_all_say_claude_code_isnt_install
 
     let doctor = machine.run("doctor");
     assert!(
-        doctor
-            .stdout
-            .contains(&format!("\nclaude-code\n  ! {CLAUDE_CODE_NOT_INSTALLED}\n\n")),
+        doctor.stdout.starts_with("hotswap ")
+            && doctor
+                .stdout
+                .contains("\n\nClaude Code: not installed (no claude command on your PATH)\n\n"),
         "{}",
         doctor.stdout
     );
@@ -437,25 +436,20 @@ fn doctor_passes_a_healthy_setup_and_warns_about_what_is_only_unusual() {
     let run = machine.run("doctor");
 
     assert_eq!(run.code, Some(0), "{}", run.stdout);
+    assert!(run.stdout.starts_with("hotswap "), "{}", run.stdout);
     for line in [
-        "hotswap\n",
-        "  ✓ installed at ~/.local/bin/hotswap, on PATH\n",
-        "  ✓ the daemon is running\n",
-        "  ! the background service isn't installed",
-        "  ! debug overrides are set: debug.endpoints.anthropic",
-        "\nclaude-code\n  ✓ no setup problem\n  ✓ 2.1.0 (Claude Code)\n",
-        "  ✓ the hooks in ~/.claude/settings.json are current\n",
-        "  ✓ Claude Code's session-account dialog is off (CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG in \
-         ~/.claude/settings.json)\n",
-        "  ✓ active account: personal\n  ✓ 2 saved logins\n",
-        "  ✓ ~/.claude.json approves the session moves between all 2 saved accounts\n",
-        "\nclaude-desktop\n  ! claude-desktop: not installed at",
-        "\ncodex\n  ✓ no setup problem\n  ✓ codex-cli 0.50.0\n",
-        "  ✓ the hooks in ~/.codex/hooks.json are current\n  ✓ Codex has approved the hook\n",
-        "  ! not logged in\n",
+        "\n\n  ✓ installed at ~/.local/bin/hotswap\n  ✓ running\n",
+        "  ! hotswap won't start at login\n      set that up with hotswap install\n",
+        "  ! debug overrides are set in settings.json:\n      debug.endpoints.anthropic: ",
+        "\nClaude Code 2.1.0\n\n  ✓ hooks installed\n  ✓ 2 saved accounts, using personal\n\n",
+        "\nClaude desktop app: not installed\n\n",
+        "\nCodex 0.50.0\n\n  ✓ hooks installed\n",
+        "  ! no saved accounts, so there's nothing to switch to\n      add one with hotswap codex login\n",
+        "  ! not logged in\n      sign in with hotswap codex login\n",
     ] {
         assert!(run.stdout.contains(line), "{line:?}\n{}", run.stdout);
     }
+    assert!(run.stdout.ends_with("\nNo problems.\n"), "{}", run.stdout);
     assert!(!run.stdout.contains('✗'), "{}", run.stdout);
 }
 
@@ -467,11 +461,13 @@ fn doctor_fails_without_the_binary_the_daemon_or_the_hooks_and_starts_no_daemon(
 
     assert_eq!(run.code, Some(1), "{}", run.stdout);
     for line in [
-        "  ✗ nothing is installed at ~/.local/bin/hotswap",
-        "  ✗ the daemon isn't running",
-        "  ✗ ~/.claude/settings.json lacks hotswap's StopFailure and Stop hooks; run hotswap install\n",
-        "  ✗ ~/.codex/hooks.json lacks hotswap's Stop hook; run hotswap install\n",
-        "  ! the accounts are unknown while the daemon isn't running\n",
+        "  ✗ hotswap isn't installed at ~/.local/bin/hotswap, so the hooks can't run\n",
+        "  ✗ the daemon isn't running, so nothing switches\n      start it with hotswap list\n",
+        "  ✗ hotswap's hooks are missing, so Claude Code won't switch on its own\n      add them with hotswap \
+         install\n",
+        "  ✗ hotswap's hook is missing, so Codex won't switch on its own\n      add it with hotswap install\n",
+        "\nClaude desktop app: not installed\n\n",
+        "\n5 problems.\n",
     ] {
         assert!(run.stdout.contains(line), "{line:?}\n{}", run.stdout);
     }
@@ -489,13 +485,13 @@ fn doctor_fails_when_claude_code_turns_every_hook_off_or_a_hook_is_outdated() {
     let run = machine.run("doctor");
 
     assert_eq!(run.code, Some(1), "{}", run.stdout);
+    assert!(run.stdout.contains(
+        "  ✗ disableAllHooks is on in ~/.claude/settings.json, so hotswap can't switch on its own\n      turn it \
+         off there\n"
+    ));
     assert!(
         run.stdout
-            .contains("  ✗ disableAllHooks is on in ~/.claude/settings.json, so no hook runs\n")
-    );
-    assert!(
-        run.stdout
-            .contains("  ✗ ~/.claude/settings.json has an outdated hotswap Stop hook; run hotswap install\n")
+            .contains("  ✗ hotswap's hooks are out of date\n      update them with hotswap install\n")
     );
 }
 
@@ -513,14 +509,10 @@ fn doctor_fails_without_the_session_move_approvals_or_the_dialog_setting_and_ins
     let run = machine.run("doctor");
 
     assert_eq!(run.code, Some(1), "{}", run.stdout);
-    for line in [
-        "  ✗ ~/.claude/settings.json doesn't set CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG, so a session can stop with \
-         \"This session belongs to another account\" after a switch; run hotswap install\n",
-        "  ✗ ~/.claude.json doesn't approve 2 of the 2 session moves between saved accounts, so a switch can stop \
-         sessions with \"This session belongs to another account\"; run hotswap install\n",
-    ] {
-        assert!(run.stdout.contains(line), "{line:?}\n{}", run.stdout);
-    }
+    // Both guard against one thing, which one install fixes, so it is said once.
+    let line = "  ✗ a switch can stop sessions with \"This session belongs to another account\"\n      fix it with \
+                hotswap install\n";
+    assert_eq!(run.stdout.matches(line).count(), 1, "{}", run.stdout);
 
     assert!(machine.run("install --no-service").succeeded());
 

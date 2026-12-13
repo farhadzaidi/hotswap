@@ -118,7 +118,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | | `results` | The API's results as the lines a command prints, its warnings, and a failure to report after them. |
 | | `reset` | A spend's checklist lines (`RESET-13`, `RESET-15`), and a refused or failed `reset` as a report. |
 | | `list` | The list (`LIST`) and `reset list` (`RESET-17`), drawn from the API's accounts snapshot plus a style (`LIST-12`): `rows` groups the snapshot into sections and rows, `layout` puts each row in columns, `bars` draws a reading, `resets` words the banked resets and lays out the reset table that `reset list` and a refused `reset` share, and `reset_list` is the resets view. |
-| | `doctor` | `doctor`'s checks, from the gathered facts and each app's entry in the snapshot to `✓`, `!`, and `✗` lines. |
+| | `doctor` | `doctor`'s checks, from the gathered facts and each app's entry in the snapshot to `✓`, `!`, and `✗` lines, each problem's fix under it, and the count of problems. |
 | | `install` | What `install` and `uninstall` did, from what they did and found, and the one-time steps left. |
 
 Dependencies between the groups run one way: `output` uses `setup`, `session`, and the top-level

@@ -264,7 +264,8 @@ code or test names. A retired ID is never used again, and neither are the retire
   - A renewal that the token endpoint rejects marks the login expired (`LOGIN-08`), and `list` shows
     `login expired`.
   - Any other failure is tried again a day later. It logs `claude-code: couldn't renew <name>'s login
-    (<reason>); hotswap tries again tomorrow`, and `doctor` warns until a renewal works (`INST-05`).
+    (<reason>); hotswap tries again tomorrow`. Once the login is within 3 days of expiry, `doctor`'s warning
+    about it adds the reason (`INST-05`).
 
   The token endpoint says how long the new refresh token lasts (`refresh_token_expires_in`). Every
   renewal of a `claude-code` login keeps that as the login's expiry, and drops an expiry the endpoint
@@ -1755,41 +1756,83 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   running it again finishes the job. A folder is removed only when nothing but hotswap's files was in
   it. The logins the apps use now stay as they are: `deleted your saved accounts and hotswap's files;
   each app stays signed in to the account it's using`.
-- **INST-05** `hotswap doctor` prints sections with `✓`, `!`, and `✗` lines, and exits 1 when any check
-  fails. It never starts the daemon, which judges each app's setup (`APP-02`), so without a running
-  daemon an app's setup and accounts are unknown. An absent app (`INST-06`), a missing service, and fewer
-  than two saved logins are warnings; an active login that isn't saved is a failure.
-  - **hotswap section:**
-    - the OS;
-    - the install path, and whether it is on `PATH`;
-    - whether the daemon runs, whether it speaks this build's API version with every capability the
-      CLI needs (`API-15`), and whether it is this build;
-    - whether the background service is installed, and for this home: one installed for another home
-      warns;
-    - the last log line;
-    - whether debug logging or any debug override is on.
-  - **One section per app.** An absent app's section is one warning: its absence line (`INST-06`).
+- **INST-05** `hotswap doctor` prints a report, and exits 1 when any check fails. It never starts the
+  daemon, which judges each app's setup (`APP-02`), so without a running daemon an app's setup and
+  accounts are unknown and go unsaid. The report shows what the user must fix (`✗`, a failure) or should
+  look at (`!`, a warning), and information about a choice the user made, unmarked. A check that passes
+  shows only when it says something the user knows hotswap by; one that passes and only says how
+  hotswap works inside goes unsaid. Each problem's fix is on its own line under it, indented, as a
+  command where there is one:
+
+  ```
+  hotswap 0.1.0 · Linux x86_64
+
+    ✓ installed at ~/.local/bin/hotswap
+    ✓ running, and starts at login
+      detailed logging is on; turn it off with hotswap debug off
+
+  Claude Code 2.1.0
+
+    ✓ hooks installed
+    ✓ 3 saved accounts, using side
+    ! personal's login expires Dec 15
+        sign in again before then with hotswap claude-code login
+
+  Codex 0.50.0
+
+    ✗ Codex hasn't approved hotswap's hook, so Codex won't switch on its own
+        approve it: start codex and accept the prompt, or type /hooks
+    ✓ 2 saved accounts, using spare
+    ✗ main is signed out
+        sign in again with hotswap codex login
+
+  2 problems.
+  ```
+
+  Each section's heading, then a blank line, then its lines; a blank line between sections; and last,
+  the number of failures: `No problems.`, `1 problem.`, or `<n> problems.`
+  - **hotswap section**, headed `hotswap <version> · <OS> <architecture>`:
+    - the install path: `✓ installed at <path>`; a folder missing from `PATH` warns, with the line to
+      add it; a missing binary fails, with `tools/install.sh`;
+    - the daemon and the background service: `✓ running, and starts at login` when both are so, else
+      each on its own line. A daemon that isn't running fails, with `hotswap list` to start it. A daemon
+      that speaks another API version, lacks a capability the CLI needs (`API-15`), or answers what the
+      CLI can't read fails, and one of another build that still serves this one warns, both as `the
+      daemon is a different hotswap version`, with `restart it with hotswap install`. A missing service,
+      one not loaded, one installed for another home (`HOTSWAP_HOME`), and an OS without one warn;
+    - the vault key kept in a file in hotswap's data folder, when no password store was available,
+      warns, unless the `file_stores` override put it there;
+    - detailed logging, as information: `detailed logging is on; turn it off with hotswap debug off`;
+    - debug overrides warn, each on its own line under the warning, named as in `settings.json`.
+  - **One section per app**, headed with the app's name and the version number its command gives:
+    `Claude Code 2.1.0`, `Claude desktop app`, `Codex 0.50.0`. A version that can't be read warns. An
+    absent app (`INST-06`) has no section on an OS that can't have it, and otherwise is one unmarked
+    line for its heading: `Claude desktop app: not installed`, or `Codex: not installed (no codex
+    command on your PATH)`. Without a daemon, the desktop app's place is read here to judge that.
     Otherwise:
-    - its setup problem;
-    - the app's version (`claude --version`, `codex --version`);
-    - whether the hooks are present and current. A hook is current when it has the same command,
-      matcher, `asyncRewake`, and timeout as `install` writes. Missing or outdated events are named.
-      `disableAllHooks` in Claude Code's settings fails;
-    - for `claude-code`, whether `~/.claude/settings.json` sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` to
-      `1`; a missing setting fails, with `hotswap install` as the fix (`LOGIN-13`);
-    - whether Codex has approved the hook;
-    - the active account, and whether it is saved;
-    - for `claude-code`, a saved login whose unexpired token belongs to another account fails, with
-      the command that repairs it;
-    - fewer than two saved logins;
-    - for `claude-code` with two or more saved logins, whether `~/.claude.json` approves every session
-      move between them (`LOGIN-13`). A missing approval fails, and a saved account `knownAccounts`
-      can't name warns, each with `hotswap install` as the fix: it restarts the daemon, which syncs the
-      file when it starts;
-    - each signed-out login;
-    - each login that expired or expires within 3 days;
-    - each `claude-code` login whose last renewal before expiry failed (`LOGIN-15`), as a warning with
-      the reason and when it failed.
+    - its setup problem, which fails in the problem's own words, which say the fix;
+    - the hooks: `✓ hooks installed` when they are present, current, run, and approved. A hook is
+      current when it has the same command, matcher, `asyncRewake`, and timeout as `install` writes.
+      Missing or outdated hooks fail, with `hotswap install`; `disableAllHooks` in Claude Code's
+      settings fails; a Codex hook Codex hasn't approved fails, with how to approve it;
+    - the saved accounts and the one in use, in one line: `✓ 3 saved accounts, using side`. Fewer than
+      two warn, `only one saved account, so there's nothing to switch to` or `no saved accounts, …`,
+      with `hotswap <app> login`. An app signed in to nothing warns `not logged in`, with the sign-in
+      command; a login hotswap can't name fails, with `hotswap <app> list` to check again;
+    - for the desktop app, a chat that is signed out warns (`DESK-03`);
+    - for `claude-code`, a saved login whose unexpired token belongs to another account fails, with the
+      commands that repair it;
+    - each signed-out login fails, as `<name> is signed out`, or `<name>'s login expired` when that is
+      the reason, with `sign in again with hotswap <app> login`;
+    - each login that expired fails, and each that expires within 3 days warns, with the date. A
+      `claude-code` login whose last renewal before expiry failed (`LOGIN-15`) adds the reason to that
+      warning: `<name>'s login expires <date>, and hotswap couldn't renew it (<reason>)`;
+    - for `claude-code`, a session move between two saved accounts that `~/.claude.json` doesn't
+      approve, or `~/.claude/settings.json` without `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` set to `1`
+      (`LOGIN-13`), fails once, as the one thing both cause: `a switch can stop sessions with "This
+      session belongs to another account"`, with `hotswap install` as the fix: it writes the setting
+      and restarts the daemon, which syncs the file when it starts. A saved account `knownAccounts`
+      can't name warns, `Claude Code can't show 1 saved account's name`, with the same fix.
 
 - **INST-06** An app is **absent** when hotswap can't use it here at all, and it has nothing to set up,
   check, or sign in to:
@@ -1809,6 +1852,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     `claude-desktop: not available on this OS` or `claude-desktop: not installed at <path>`;
   - its command isn't found: `<app> isn't installed (no <command> command on your PATH)`, such as
     `codex isn't installed (no codex command on your PATH)`.
+
+  `doctor` names the app as people say it instead, in its heading (`INST-05`), and has nothing to say of
+  an app this OS can't have.
 
   An absent app is never shown as `not logged in`, which would read as a sign-in to make. `list`, `doctor`,
   `install`, `login`, and the refusals of `APP-02` say no more about an absent app than its line

@@ -1,99 +1,147 @@
-//! `doctor`'s checks: from facts gathered by the command and the daemon to `✓`, `!`, and `✗` lines, and
-//! which of them fail.
+//! `doctor`'s report: from facts gathered by the command and the daemon to sections of `✓`, `!`, and `✗`
+//! lines, each problem with what fixes it under it, and a count of the problems at the end.
 
-use hotswap_protocol::accounts::{AccountId, ActiveAccount, AppEntry, SetupProblem};
+use hotswap_protocol::accounts::{AccountId, ActiveAccount, AppEntry};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value};
 
 use crate::login::EXPIRY_WARNING;
-use crate::model::{self, AccountKey, App};
-use crate::output::checklist::{self, Mark};
+use crate::model::{self, AccountKey, App, SignedOutReason};
+use crate::output::checklist::{self, DETAIL_INDENT, Mark};
+use crate::output::messages::{self, Advice};
 use crate::output::style::Style;
-use crate::output::{absence, messages};
+use crate::output::{Absence, absence, absence_judged_here, product_name};
 use crate::settings::DebugSettings;
-use crate::setup::ServiceState;
-use crate::setup::account_moves::{self, DIALOG_VARIABLE};
+use crate::setup::account_moves;
 use crate::setup::hook_files::HookCheck;
-use crate::time::{format_date, format_time, shift};
+use crate::setup::{ServiceState, SetupProblem};
+use crate::time::format_date;
+use crate::time::shift;
 
-/// The command that writes the hooks.
+/// Information lines up with a marked line's text.
+const INFO_INDENT: &str = "    ";
+
+/// The command that writes the hooks and restarts the daemon, which fixes most setup problems.
 const INSTALL: &str = "hotswap install";
 
+/// What Claude Code says when a session's login changed under it, which a switch must not cause.
+const SESSION_STOPS: &str = "a switch can stop sessions with \"This session belongs to another account\"";
+
+/// One line of the report: a check that passed, warns, or failed, or information without a mark, with what
+/// fixes it on the lines under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Check {
-    level: Mark,
+    /// `None` for information.
+    level: Option<Mark>,
     text: String,
+    fix: Vec<String>,
+}
+
+impl Check {
+    fn new(level: Option<Mark>, text: impl Into<String>) -> Self {
+        Self {
+            level,
+            text: text.into(),
+            fix: Vec::new(),
+        }
+    }
+
+    fn fix(mut self, fix: impl Into<String>) -> Self {
+        self.fix.push(fix.into());
+        self
+    }
 }
 
 fn pass(text: impl Into<String>) -> Check {
-    Check {
-        level: Mark::Pass,
-        text: text.into(),
-    }
+    Check::new(Some(Mark::Pass), text)
+}
+
+fn info(text: impl Into<String>) -> Check {
+    Check::new(None, text)
 }
 
 fn warn(text: impl Into<String>) -> Check {
-    Check {
-        level: Mark::Warn,
-        text: text.into(),
-    }
+    Check::new(Some(Mark::Warn), text)
 }
 
 fn fail(text: impl Into<String>) -> Check {
-    Check {
-        level: Mark::Fail,
-        text: text.into(),
+    Check::new(Some(Mark::Fail), text)
+}
+
+impl From<Advice> for Check {
+    /// A problem that fails, and what fixes it.
+    fn from(advice: Advice) -> Self {
+        fail(advice.problem).fix(advice.fix)
     }
 }
 
-/// One heading and its checks.
+/// One heading and its checks. An app absent here is a heading alone, which says so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     title: String,
     checks: Vec<Check>,
 }
 
-/// The sections as lines: each heading, its checks indented under it, and a blank line between sections.
+/// The sections as lines: each heading, a blank line, and its checks indented under it, with a blank line
+/// between sections; then how many checks failed.
 pub fn render(sections: &[Section]) -> Vec<String> {
     let mut lines = Vec::new();
-    for (i, section) in sections.iter().enumerate() {
-        if i > 0 {
+    for section in sections {
+        lines.push(section.title.clone());
+        if !section.checks.is_empty() {
             lines.push(String::new());
         }
-        lines.push(section.title.clone());
-        lines.extend(
-            section
-                .checks
-                .iter()
-                .map(|check| checklist::line(check.level, &check.text, Style::Plain)),
-        );
+        for check in &section.checks {
+            lines.push(match check.level {
+                Some(mark) => checklist::line(mark, &check.text, Style::Plain),
+                None => format!("{INFO_INDENT}{}", check.text),
+            });
+            lines.extend(check.fix.iter().map(|fix| format!("{DETAIL_INDENT}{fix}")));
+        }
+        lines.push(String::new());
     }
+    lines.push(match problems(sections) {
+        0 => String::from("No problems."),
+        1 => String::from("1 problem."),
+        count => format!("{count} problems."),
+    });
     lines
+}
+
+/// How many checks failed.
+fn problems(sections: &[Section]) -> usize {
+    sections
+        .iter()
+        .flat_map(|section| &section.checks)
+        .filter(|check| check.level == Some(Mark::Fail))
+        .count()
 }
 
 /// Whether no check failed; `doctor` exits 1 otherwise.
 pub fn passed(sections: &[Section]) -> bool {
-    sections
-        .iter()
-        .flat_map(|section| &section.checks)
-        .all(|check| check.level != Mark::Fail)
+    problems(sections) == 0
 }
 
 /// What the command finds out about hotswap itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotswapFacts {
+    /// This build's version.
+    pub version: String,
     /// The OS and CPU, as Rust names them: `macos`, `aarch64`.
     pub os: &'static str,
     pub arch: &'static str,
     pub install_path: String,
+    /// The folder the install path is in, as shown.
+    pub install_folder: String,
     pub installed: bool,
     pub on_path: bool,
     pub daemon: Daemon,
     pub service: ServiceState,
     /// The vault key is a file in hotswap's folder store rather than in the OS's password store.
     pub key_in_folder_store: bool,
-    pub last_log_line: Option<String>,
+    /// hotswap's data folder, as shown, which holds the folder store.
+    pub data_folder: String,
     /// The debug settings, or why `settings.json` didn't load.
     pub debug: Result<DebugSettings, String>,
 }
@@ -103,7 +151,8 @@ pub enum Daemon {
     /// It runs this build.
     Running,
     NotRunning,
-    /// It speaks another API version, or lacks a request this build sends.
+    /// It speaks another API version, lacks a request this build sends, or answers something this build
+    /// can't read.
     OtherVersion,
     /// It serves this build, but is another build of hotswap, with this version.
     OtherBuild(String),
@@ -115,6 +164,9 @@ pub enum Daemon {
 pub struct AppFacts {
     pub app: App,
     pub version: Version,
+    /// The app's setup problem as this command judges it without the daemon, which only the desktop app's
+    /// place gives. It says whether the app is absent when no daemon reports.
+    pub setup_here: Option<SetupProblem>,
     /// The app's hook file; not applicable to an app without hooks.
     pub hooks: Fact<HookFacts>,
     /// The daemon's report, or `None` when no daemon answered.
@@ -138,7 +190,7 @@ pub enum Version {
     NoCommand,
     /// None of the places the command is looked for has it, so it isn't installed.
     NotFound,
-    /// The command is there but gave no version, for this reason.
+    /// The command is there but gave no version: what was run, and what went wrong.
     Unknown(String),
     Known(String),
 }
@@ -182,273 +234,286 @@ pub struct AppReport {
     pub misfiled: Vec<AccountId>,
 }
 
-/// The `hotswap` section.
+/// The `hotswap` section. What passes and only says how hotswap works inside goes unsaid.
 pub fn hotswap_section(facts: &HotswapFacts) -> Section {
-    let mut checks = vec![pass(format!("{} ({})", os_name(facts.os), facts.arch))];
-    let path = &facts.install_path;
+    let mut checks = Vec::new();
+    let (path, folder) = (&facts.install_path, &facts.install_folder);
     checks.push(match (facts.installed, facts.on_path) {
-        (true, true) => pass(format!("installed at {path}, on PATH")),
-        (true, false) => warn(format!(
-            "installed at {path}, but its folder isn't on PATH; add it to use hotswap by name"
-        )),
-        (false, _) => fail(format!(
-            "nothing is installed at {path}, which the hooks run; install hotswap with tools/install.sh"
-        )),
+        (true, true) => pass(format!("installed at {path}")),
+        (true, false) => warn(format!("{folder} isn't on your PATH, so typing hotswap won't find it"))
+            .fix(format!("add {folder} to PATH in your shell's profile")),
+        (false, _) => fail(format!("hotswap isn't installed at {path}, so the hooks can't run"))
+            .fix("install it with tools/install.sh"),
     });
-    checks.push(match &facts.daemon {
-        Daemon::Running => pass("the daemon is running"),
-        Daemon::NotRunning => fail("the daemon isn't running, so the hooks do nothing; run hotswap list to start it"),
-        Daemon::OtherVersion => fail(messages::daemon_other_version().to_string()),
-        Daemon::OtherBuild(version) => warn(format!(
-            "the daemon runs another build of hotswap ({version}); restart it with hotswap install"
-        )),
-        Daemon::Unreachable(error) => fail(format!("couldn't reach the daemon: {error}")),
-    });
-    checks.push(match facts.service {
-        ServiceState::Installed { loaded: true } => pass("the background service is installed"),
-        ServiceState::Installed { loaded: false } => {
-            warn("the background service is installed but not loaded; run hotswap install")
+    let starts_at_login = facts.service == ServiceState::Installed { loaded: true };
+    match &facts.daemon {
+        Daemon::Running if starts_at_login => checks.push(pass("running, and starts at login")),
+        Daemon::Running => checks.push(pass("running")),
+        Daemon::NotRunning => {
+            checks.push(fail("the daemon isn't running, so nothing switches").fix("start it with hotswap list"));
         }
+        Daemon::OtherVersion => checks.push(messages::daemon_other_version().into()),
+        // It still serves this build, so it only warns.
+        Daemon::OtherBuild(_) => {
+            let advice = messages::daemon_other_version();
+            checks.push(warn(advice.problem).fix(advice.fix));
+        }
+        Daemon::Unreachable(error) => checks.push(fail(format!("couldn't reach the daemon: {error}"))),
+    }
+    match facts.service {
+        // Said with the daemon above when it runs.
+        ServiceState::Installed { loaded: true } if facts.daemon == Daemon::Running => {}
+        ServiceState::Installed { loaded: true } => checks.push(pass("starts at login")),
+        ServiceState::Installed { loaded: false } => checks.push(
+            warn("hotswap is set to start at login, but the service isn't loaded")
+                .fix(format!("reload it with {INSTALL}")),
+        ),
         ServiceState::NotInstalled => {
-            warn("the background service isn't installed, so the daemon won't start at login; run hotswap install")
+            checks.push(warn("hotswap won't start at login").fix(format!("set that up with {INSTALL}")));
         }
-        ServiceState::OtherHome => {
-            warn("the background service runs another hotswap home's daemon, so this home's won't start at login")
+        ServiceState::OtherHome => checks.push(warn(
+            "the background service starts hotswap for another HOTSWAP_HOME, not this one",
+        )),
+        ServiceState::Unsupported => {
+            checks.push(warn(
+                "hotswap can't start at login on this OS yet; any hotswap command starts it",
+            ));
         }
-        ServiceState::Unsupported => warn("the background service is not supported on this OS yet"),
-    });
-    // With `file_stores` on, the key is there by choice, and the debug check below says so.
+    }
+    // With `file_stores` on, the key is there by choice, and the debug overrides below say so.
     let file_stores = facts.debug.as_ref().is_ok_and(|debug| debug.file_stores);
     if facts.key_in_folder_store && !file_stores {
-        checks.push(warn(
-            "no password store was available, so the vault key is in a file in hotswap's folder",
-        ));
+        checks.push(warn(format!(
+            "no system password store, so hotswap's encryption key is kept in a file in {}",
+            facts.data_folder
+        )));
     }
-    checks.push(match &facts.last_log_line {
-        Some(line) => pass(format!("last log line: {line}")),
-        None => pass("the log is empty"),
-    });
     match &facts.debug {
         Err(error) => checks.push(fail(error.clone())),
         Ok(debug) => {
+            // Chosen by the user, so it is information rather than a warning.
             if debug.log {
-                checks.push(warn("detailed logging is on; turn it off with hotswap debug off"));
+                checks.push(info("detailed logging is on; turn it off with hotswap debug off"));
             }
             if debug.has_overrides() {
-                let overrides = messages::debug_status(debug).split_off(1);
-                checks.push(warn(format!("debug overrides are set: {}", overrides.join(", "))));
-            }
-            if !debug.log && !debug.has_overrides() {
-                checks.push(pass("no debug settings are on"));
+                checks.push(Check {
+                    fix: messages::debug_status(debug).split_off(1),
+                    ..warn("debug overrides are set in settings.json:")
+                });
             }
         }
     }
     Section {
-        title: String::from("hotswap"),
+        title: format!("hotswap {} · {} {}", facts.version, os_name(facts.os), facts.arch),
         checks,
     }
 }
 
-/// One app's section.
-pub fn app_section(facts: &AppFacts, now: Timestamp, tz: &TimeZone) -> Section {
+/// One app's section, or `None` for an app this OS can't have, which has nothing to show.
+pub fn app_section(facts: &AppFacts, now: Timestamp, tz: &TimeZone) -> Option<Section> {
     let app = facts.app;
     let problem = facts
         .accounts
         .as_ref()
         .and_then(|report| report.entry.setup_problem.as_ref());
+    let command_found = facts.version != Version::NotFound;
+    // Without a daemon, the desktop app's place as read here says whether it is absent.
+    let words_here = facts.setup_here.as_ref().map(ToString::to_string);
+    let absent: Option<Absence<'_>> = match &facts.accounts {
+        Some(_) => absence(app, problem, command_found),
+        None => absence_judged_here(app, facts.setup_here.as_ref(), words_here.as_deref(), command_found),
+    };
     // An app that isn't here is no fault, and its hooks and logins don't matter until it is.
-    if let Some(absence) = absence(app, problem, facts.version != Version::NotFound) {
-        return Section {
-            title: app.to_string(),
-            checks: vec![warn(absence.line(app))],
-        };
+    if let Some(absent) = absent {
+        return absent.heading(app).map(|title| Section {
+            title,
+            checks: Vec::new(),
+        });
     }
+    let name = product_name(app);
     let mut checks = Vec::new();
-    // The daemon judges the setup; without a daemon, the warning below says what is unknown.
-    if facts.accounts.is_some() {
-        checks.push(setup_check(problem));
+    // The problem's own words say what fixes it.
+    if let Some(problem) = problem {
+        checks.push(fail(problem.message.clone()));
     }
-    match &facts.version {
-        Version::Known(version) => checks.push(pass(version.clone())),
-        Version::Unknown(error) => checks.push(warn(error.clone())),
-        // An app without its command is absent, which the section said above instead.
-        Version::NotFound | Version::NoCommand => {}
-    }
+    let title = match &facts.version {
+        Version::Known(version) => format!("{name} {}", version_number(version)),
+        Version::Unknown(error) => {
+            checks.push(warn(format!("couldn't read {name}'s version ({error})")));
+            name.to_owned()
+        }
+        // An app without its command is absent, which the heading said above instead.
+        Version::NotFound | Version::NoCommand => name.to_owned(),
+    };
+    let mut sessions_can_stop = false;
     match &facts.hooks {
-        Fact::Known(hooks) => hook_checks(hooks, &mut checks),
+        Fact::Known(hooks) => {
+            hook_checks(app, hooks, &mut checks);
+            sessions_can_stop |= hooks.dialog_off == Some(false);
+        }
         Fact::Unknown(error) => checks.push(fail(error.clone())),
         Fact::NotApplicable => {}
     }
-    match &facts.accounts {
-        Some(report) => {
-            account_checks(app, report, now, tz, &mut checks);
-            move_checks(&facts.claude_config, &report.entry, &mut checks);
-        }
-        None => checks.push(warn("the accounts are unknown while the daemon isn't running")),
+    // Without a daemon the accounts are unknown, which the daemon's own line says.
+    if let Some(report) = &facts.accounts {
+        account_checks(app, report, now, tz, &mut checks);
+        sessions_can_stop |= move_checks(&facts.claude_config, &report.entry, &mut checks);
     }
-    Section {
-        title: app.to_string(),
-        checks,
+    // Two checks guard against this, and one install fixes both, so it is said once.
+    if sessions_can_stop {
+        checks.push(fail(SESSION_STOPS).fix(format!("fix it with {INSTALL}")));
     }
+    Some(Section { title, checks })
 }
 
-fn setup_check(problem: Option<&SetupProblem>) -> Check {
-    match problem {
-        None => pass("no setup problem"),
-        Some(problem) => fail(problem.message.clone()),
-    }
+/// The version number in an app's `--version` line, such as `2.1.0` in `2.1.0 (Claude Code)` or in
+/// `codex-cli 0.50.0`: its first word that starts with a digit, or the whole line when none does.
+fn version_number(line: &str) -> &str {
+    line.split_whitespace()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or(line)
 }
 
-/// The checks of the app's hook file.
-fn hook_checks(hooks: &HookFacts, checks: &mut Vec<Check>) {
-    let file = &hooks.file;
-    if hooks.all_disabled {
-        checks.push(fail(format!("disableAllHooks is on in {file}, so no hook runs")));
-    }
+/// The checks of the app's hook file: whether hotswap's hooks are there, current, and run.
+fn hook_checks(app: App, hooks: &HookFacts, checks: &mut Vec<Check>) {
+    let name = product_name(app);
     let missing = hooks.check.missing();
     let outdated = hooks.check.outdated();
+    let total = hooks.check.events.len();
+    if hooks.all_disabled {
+        checks.push(
+            fail(format!(
+                "disableAllHooks is on in {}, so hotswap can't switch on its own",
+                hooks.file
+            ))
+            .fix("turn it off there"),
+        );
+    }
     if !missing.is_empty() {
-        let noun = if missing.len() == 1 { "hook" } else { "hooks" };
-        checks.push(fail(format!(
-            "{file} lacks hotswap's {} {noun}; run {INSTALL}",
-            missing.join(" and ")
-        )));
+        let which = match (missing.len(), total) {
+            (_, 1) => "hotswap's hook is missing",
+            (count, _) if count == total => "hotswap's hooks are missing",
+            _ => "one of hotswap's hooks is missing",
+        };
+        let them = if total == 1 { "it" } else { "them" };
+        checks.push(
+            fail(format!("{which}, so {name} won't switch on its own")).fix(format!("add {them} with {INSTALL}")),
+        );
     }
     if !outdated.is_empty() {
-        let (article, noun) = if outdated.len() == 1 {
-            ("an ", "hook")
+        let (which, them) = if total == 1 {
+            ("hotswap's hook is out of date", "it")
         } else {
-            ("", "hooks")
+            ("hotswap's hooks are out of date", "them")
         };
-        checks.push(fail(format!(
-            "{file} has {article}outdated hotswap {} {noun}; run {INSTALL}",
-            outdated.join(" and ")
-        )));
-    }
-    if hooks.check.is_current() {
-        checks.push(pass(format!("the hooks in {file} are current")));
-    }
-    match hooks.dialog_off {
-        Some(true) => checks.push(pass(format!(
-            "Claude Code's session-account dialog is off ({DIALOG_VARIABLE} in {file})"
-        ))),
-        Some(false) => checks.push(fail(format!(
-            "{file} doesn't set {DIALOG_VARIABLE}, so a session can stop with \"This session belongs to another \
-             account\" after a switch; run {INSTALL}"
-        ))),
-        None => {}
+        checks.push(fail(which).fix(format!("update {them} with {INSTALL}")));
     }
     // An approval matters only for a hook that is there.
-    match hooks.approved {
-        Some(true) => checks.push(pass("Codex has approved the hook")),
-        Some(false) if missing.is_empty() => checks.push(fail(format!(
-            "Codex hasn't approved the hook yet; {}",
-            messages::approve_codex_hook()
-        ))),
-        _ => {}
+    let unapproved = hooks.approved == Some(false) && missing.is_empty();
+    if unapproved {
+        checks.push(
+            fail(format!(
+                "{name} hasn't approved hotswap's hook, so {name} won't switch on its own"
+            ))
+            .fix(format!("approve it: {}", messages::approve_codex_hook())),
+        );
+    }
+    if hooks.check.is_current() && !hooks.all_disabled && !unapproved {
+        checks.push(pass("hooks installed"));
     }
 }
 
 fn account_checks(app: App, report: &AppReport, now: Timestamp, tz: &TimeZone, checks: &mut Vec<Check>) {
     let entry = &report.entry;
-    checks.push(match &entry.active {
-        ActiveAccount::Saved(account) => pass(format!("active account: {}", account.name)),
-        ActiveAccount::None => warn("not logged in"),
-        ActiveAccount::Unsaved | ActiveAccount::Other => fail(
-            "the active login isn't saved, because hotswap couldn't confirm whose it is, so hotswap won't switch away from it",
-        ),
-    });
-    if entry.chat_signed_out {
-        checks.push(warn(
-            "chat is signed out: the app's cookies hold no claude.ai session; sign in to chat in the app",
-        ));
+    let saved = entry.accounts.len();
+    match (&entry.active, saved) {
+        (_, 0 | 1) => {
+            let advice = messages::too_few_accounts(app, saved);
+            checks.push(warn(format!("{}, so there's nothing to switch to", advice.problem)).fix(advice.fix));
+        }
+        (ActiveAccount::Saved(account), count) => {
+            checks.push(pass(format!("{count} saved accounts, using {}", account.name)));
+        }
+        (_, count) => checks.push(pass(format!("{count} saved accounts"))),
     }
-    match entry.accounts.len() {
-        0 | 1 => checks.push(warn(format!(
-            "fewer than two saved logins, so there is nothing to switch to; add one with hotswap {app} login"
-        ))),
-        count => checks.push(pass(format!("{count} saved logins"))),
+    match &entry.active {
+        ActiveAccount::Saved(_) => {}
+        ActiveAccount::None => checks.push(warn("not logged in").fix(format!("sign in with hotswap {app} login"))),
+        ActiveAccount::Unsaved | ActiveAccount::Other => checks.push(
+            fail("hotswap can't tell which account is signed in, so it won't switch away from it")
+                .fix(format!("check again in a minute with hotswap {app} list")),
+        ),
+    }
+    if entry.chat_signed_out {
+        checks.push(warn("chat is signed out in the desktop app").fix("sign in to chat in the app"));
     }
     for account in &entry.accounts {
         let name = &account.name;
+        let again = messages::sign_in_again(app);
         if report.misfiled.iter().any(|misfiled| misfiled.key == account.key) {
-            checks.push(fail(format!(
-                "{name}'s saved login belongs to another account; run hotswap {app} remove {name}, then sign in \
-                 to it again with hotswap {app} login"
-            )));
+            checks.push(
+                fail(format!("{name}'s saved login is for a different account"))
+                    .fix(format!("remove it with hotswap {app} remove {name}, then {again}")),
+            );
         }
         if let Some(mark) = &account.signed_out {
-            // A reason from a newer daemon shows in the daemon's own words.
-            let why = model::SignedOutReason::try_from(mark.reason).map_or_else(
-                |_| mark.message.clone(),
-                |reason| messages::signed_out_reason(app, reason),
-            );
-            checks.push(fail(format!(
-                "{app}: {name} is signed out ({why}); {}",
-                messages::sign_in_again(app)
-            )));
+            // A reason from a newer daemon reads as signed out.
+            let expired = model::SignedOutReason::try_from(mark.reason) == Ok(SignedOutReason::Expired);
+            let state = if expired {
+                format!("{name}'s login expired")
+            } else {
+                format!("{name} is signed out")
+            };
+            checks.push(fail(state).fix(again));
         } else if let Some(at) = account.expires_at.map(Timestamp::from) {
             let date = format_date(at, tz);
             if at <= now {
-                checks.push(fail(format!(
-                    "{name}'s login expired on {date}; sign in to it again with hotswap {app} login"
-                )));
+                checks.push(fail(format!("{name}'s login expired on {date}")).fix(again));
             } else if at <= shift(now, EXPIRY_WARNING) {
-                checks.push(warn(format!(
-                    "{name}'s login expires on {date}; sign in to it again with hotswap {app} login before then"
-                )));
+                // A renewal that failed matters only once the expiry is near; its reason says why it's near.
+                let renewal = account
+                    .renewal_failed
+                    .as_ref()
+                    .map(|failed| format!(", and hotswap couldn't renew it ({})", failed.reason))
+                    .unwrap_or_default();
+                checks.push(
+                    warn(format!("{name}'s login expires {date}{renewal}"))
+                        .fix(format!("sign in again before then with hotswap {app} login")),
+                );
             }
-        }
-        // A signed-out login fails above, which says more than a failed renewal.
-        if let (None, Some(failed)) = (&account.signed_out, &account.renewal_failed) {
-            let when = format_time(Timestamp::from(failed.at), now, tz);
-            checks.push(warn(format!(
-                "{name}'s login couldn't be renewed before it expires ({}, {when}); hotswap tries again a day \
-                 later",
-                failed.reason
-            )));
         }
     }
 }
 
-/// Whether Claude Code's config approves every session move between the saved accounts, which matters once
-/// there are two.
-fn move_checks(config: &Fact<ClaudeJson>, entry: &AppEntry, checks: &mut Vec<Check>) {
+/// Whether Claude Code's config fails to approve a session move between the saved accounts, which matters
+/// once there are two. The caller says what that causes; this adds the other findings.
+fn move_checks(config: &Fact<ClaudeJson>, entry: &AppEntry, checks: &mut Vec<Check>) -> bool {
     let config = match config {
         Fact::Known(config) => config,
-        Fact::Unknown(error) => return checks.push(fail(error.clone())),
-        Fact::NotApplicable => return,
+        Fact::Unknown(error) => {
+            checks.push(fail(error.clone()));
+            return false;
+        }
+        Fact::NotApplicable => return false,
     };
     if entry.accounts.len() < 2 {
-        return;
+        return false;
     }
-    let file = &config.file;
     let keys: Vec<AccountKey> = entry
         .accounts
         .iter()
         .map(|account| AccountKey::from(account.key.clone()))
         .collect();
     let gaps = account_moves::gaps(&config.config, &keys);
-    checks.push(if gaps.unapproved > 0 {
-        fail(format!(
-            "{file} doesn't approve {} of the {} session moves between saved accounts, so a switch can stop \
-             sessions with \"This session belongs to another account\"; run {INSTALL}",
-            gaps.unapproved, gaps.moves
-        ))
-    } else {
-        pass(format!(
-            "{file} approves the session moves between all {} saved accounts",
-            keys.len()
-        ))
-    });
     if gaps.unnamed > 0 {
-        let accounts = if gaps.unnamed == 1 { "account" } else { "accounts" };
-        checks.push(warn(format!(
-            "{file}'s knownAccounts can't name {} saved {accounts}, so Claude Code's dialogs can't either; run \
-             {INSTALL}",
-            gaps.unnamed
-        )));
+        let names = if gaps.unnamed == 1 {
+            String::from("1 saved account's name")
+        } else {
+            format!("{} saved accounts' names", gaps.unnamed)
+        };
+        checks.push(warn(format!("Claude Code can't show {names}")).fix(format!("fix it with {INSTALL}")));
     }
+    gaps.unapproved > 0
 }
 
 fn os_name(os: &str) -> &str {
@@ -474,21 +539,31 @@ mod tests {
 
     fn healthy() -> HotswapFacts {
         HotswapFacts {
-            os: "macos",
-            arch: "aarch64",
+            version: String::from("0.1.0"),
+            os: "linux",
+            arch: "x86_64",
             install_path: String::from("~/.local/bin/hotswap"),
+            install_folder: String::from("~/.local/bin"),
             installed: true,
             on_path: true,
             daemon: Daemon::Running,
             service: ServiceState::Installed { loaded: true },
             key_in_folder_store: false,
-            last_log_line: Some(String::from("2026-11-07 12:00:00 daemon: started (pid 1)")),
+            data_folder: String::from("~/.local/share/hotswap"),
             debug: Ok(DebugSettings::default()),
         }
     }
 
-    fn levels(section: &Section) -> Vec<Mark> {
-        section.checks.iter().map(|check| check.level).collect()
+    /// The section's lines, without the count at the end.
+    fn lines(section: &Section) -> Vec<String> {
+        let mut lines = render(std::slice::from_ref(section));
+        lines.truncate(lines.len() - 2);
+        lines
+    }
+
+    /// The hotswap section's checks, after its heading and the blank line.
+    fn hotswap_checks(facts: &HotswapFacts) -> Vec<String> {
+        lines(&hotswap_section(facts)).split_off(2)
     }
 
     fn login(name: &str) -> AccountEntry {
@@ -515,15 +590,10 @@ mod tests {
 
     /// The daemon's report for an app with this active login and these saved logins.
     fn report(app: App, active: ActiveAccount, logins: Vec<AccountEntry>) -> AppReport {
-        let app = match app {
-            App::ClaudeCode => api::App::ClaudeCode,
-            App::ClaudeDesktop => api::App::ClaudeDesktop,
-            App::Codex => api::App::Codex,
-        };
         AppReport {
             entry: AppEntry {
                 active,
-                ..entry(app, logins)
+                ..entry(app.into(), logins)
             },
             misfiled: vec![],
         }
@@ -533,168 +603,20 @@ mod tests {
         AppFacts {
             app,
             version: Version::NoCommand,
+            setup_here: None,
             hooks: Fact::NotApplicable,
             accounts: Some(report),
             claude_config: Fact::NotApplicable,
         }
     }
 
-    fn texts(section: &Section, level: Mark) -> Vec<&str> {
-        section
-            .checks
-            .iter()
-            .filter(|check| check.level == level)
-            .map(|check| check.text.as_str())
-            .collect()
+    fn section(facts: &AppFacts) -> Section {
+        app_section(facts, now(), &TimeZone::UTC).unwrap()
     }
 
-    #[test]
-    fn a_healthy_setup_passes_every_hotswap_check() {
-        let section = hotswap_section(&healthy());
-        assert_eq!(section.title, "hotswap");
-        assert!(levels(&section).iter().all(|&level| level == Mark::Pass));
-        assert_eq!(section.checks[0].text, "macOS (aarch64)");
-        assert!(passed(&[section]));
-    }
-
-    #[test]
-    fn a_daemon_that_is_down_or_another_version_fails() {
-        for daemon in [
-            Daemon::NotRunning,
-            Daemon::OtherVersion,
-            Daemon::Unreachable("x".into()),
-        ] {
-            let section = hotswap_section(&HotswapFacts { daemon, ..healthy() });
-            assert!(!passed(&[section]));
-        }
-    }
-
-    #[test]
-    fn a_daemon_of_another_build_that_serves_this_one_only_warns() {
-        let section = hotswap_section(&HotswapFacts {
-            daemon: Daemon::OtherBuild("0.0.9".into()),
-            ..healthy()
-        });
-        assert_eq!(
-            texts(&section, Mark::Warn),
-            ["the daemon runs another build of hotswap (0.0.9); restart it with hotswap install"]
-        );
-        assert!(passed(&[section]));
-    }
-
-    #[test]
-    fn a_missing_service_or_path_entry_only_warns_and_a_missing_binary_fails() {
-        let warned = hotswap_section(&HotswapFacts {
-            on_path: false,
-            service: ServiceState::NotInstalled,
-            ..healthy()
-        });
-        assert_eq!(texts(&warned, Mark::Warn).len(), 2);
-        assert!(passed(&[warned]));
-        let missing = hotswap_section(&HotswapFacts {
-            installed: false,
-            ..healthy()
-        });
-        assert!(!passed(&[missing]));
-    }
-
-    #[test]
-    fn a_service_installed_for_another_home_only_warns_and_says_so() {
-        let section = hotswap_section(&HotswapFacts {
-            service: ServiceState::OtherHome,
-            ..healthy()
-        });
-        assert_eq!(
-            texts(&section, Mark::Warn),
-            ["the background service runs another hotswap home's daemon, so this home's won't start at login"]
-        );
-        assert!(passed(&[section]));
-    }
-
-    #[test]
-    fn a_vault_key_in_the_folder_store_warns_unless_file_stores_put_it_there() {
-        let fallback = hotswap_section(&HotswapFacts {
-            key_in_folder_store: true,
-            ..healthy()
-        });
-        assert_eq!(
-            texts(&fallback, Mark::Warn),
-            ["no password store was available, so the vault key is in a file in hotswap's folder"]
-        );
-        let chosen = hotswap_section(&HotswapFacts {
-            key_in_folder_store: true,
-            debug: Ok(DebugSettings {
-                file_stores: true,
-                ..DebugSettings::default()
-            }),
-            ..healthy()
-        });
-        assert_eq!(
-            texts(&chosen, Mark::Warn),
-            ["debug overrides are set: debug.file_stores: on"]
-        );
-    }
-
-    #[test]
-    fn debug_logging_and_overrides_warn_and_name_the_overrides() {
-        let section = hotswap_section(&HotswapFacts {
-            debug: Ok(DebugSettings {
-                log: true,
-                file_stores: true,
-                ..DebugSettings::default()
-            }),
-            ..healthy()
-        });
-        assert_eq!(
-            texts(&section, Mark::Warn),
-            [
-                "detailed logging is on; turn it off with hotswap debug off",
-                "debug overrides are set: debug.file_stores: on"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_setup_problem_fails_except_a_desktop_app_that_is_not_installed_which_shows_only_that() {
-        let with = |app, code, message: &str| {
-            let mut report = report(app, ActiveAccount::None, vec![]);
-            report.entry.setup_problem = Some(SetupProblem {
-                code,
-                message: message.to_owned(),
-            });
-            app_facts(app, report)
-        };
-        let code = with(
-            App::ClaudeCode,
-            SetupProblemCode::Environment,
-            "CLAUDE_CONFIG_DIR is set, so Claude Code bypasses the saved login",
-        );
-        let section = app_section(&code, now(), &TimeZone::UTC);
-        assert_eq!(
-            texts(&section, Mark::Fail),
-            ["CLAUDE_CONFIG_DIR is set, so Claude Code bypasses the saved login"]
-        );
-        let unreadable = with(App::Codex, SetupProblemCode::Unreadable, "config.toml is malformed");
-        assert!(!passed(&[app_section(&unreadable, now(), &TimeZone::UTC)]));
-        let desktop = with(
-            App::ClaudeDesktop,
-            SetupProblemCode::NotInstalled,
-            "not installed at /Applications/Claude.app",
-        );
-        let section = app_section(&desktop, now(), &TimeZone::UTC);
-        assert_eq!(
-            lines(&section),
-            [
-                "claude-desktop",
-                "  ! claude-desktop: not installed at /Applications/Claude.app"
-            ]
-        );
-        assert!(passed(&[section]));
-    }
-
-    fn hook_facts(events: Vec<(&'static str, EventState)>, approved: Option<bool>) -> HookFacts {
+    fn hook_facts(file: &str, events: Vec<(&'static str, EventState)>, approved: Option<bool>) -> HookFacts {
         HookFacts {
-            file: String::from("~/.codex/hooks.json"),
+            file: file.to_owned(),
             check: HookCheck { events, stray: vec![] },
             all_disabled: false,
             approved,
@@ -703,310 +625,477 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_outdated_hooks_fail_and_name_the_events() {
-        let mut facts = app_facts(
-            App::ClaudeCode,
-            report(App::ClaudeCode, saved("work"), vec![login("work"), login("personal")]),
-        );
-        facts.hooks = Fact::Known(hook_facts(
-            vec![("StopFailure", EventState::Missing), ("Stop", EventState::Outdated)],
-            None,
-        ));
-        let section = app_section(&facts, now(), &TimeZone::UTC);
+    fn a_healthy_hotswap_says_its_version_where_it_is_and_that_it_runs() {
+        let section = hotswap_section(&healthy());
         assert_eq!(
-            texts(&section, Mark::Fail),
+            lines(&section),
             [
-                "~/.codex/hooks.json lacks hotswap's StopFailure hook; run hotswap install",
-                "~/.codex/hooks.json has an outdated hotswap Stop hook; run hotswap install"
+                "hotswap 0.1.0 · Linux x86_64",
+                "",
+                "  ✓ installed at ~/.local/bin/hotswap",
+                "  ✓ running, and starts at login",
             ]
+        );
+        assert!(passed(&[section]));
+    }
+
+    #[test]
+    fn a_daemon_that_is_down_or_another_version_fails_with_the_command_that_fixes_it() {
+        let with = |daemon| HotswapFacts { daemon, ..healthy() };
+        assert_eq!(
+            hotswap_checks(&with(Daemon::NotRunning))[1..],
+            [
+                "  ✗ the daemon isn't running, so nothing switches",
+                "      start it with hotswap list",
+                "  ✓ starts at login",
+            ]
+        );
+        assert_eq!(
+            hotswap_checks(&with(Daemon::OtherVersion))[1..3],
+            [
+                "  ✗ the daemon is a different hotswap version",
+                "      restart it with hotswap install",
+            ]
+        );
+        assert!(!passed(&[hotswap_section(&with(Daemon::OtherVersion))]));
+    }
+
+    #[test]
+    fn a_daemon_of_another_build_that_serves_this_one_only_warns_in_the_same_words() {
+        let facts = HotswapFacts {
+            daemon: Daemon::OtherBuild(String::from("0.0.9")),
+            ..healthy()
+        };
+        assert_eq!(
+            hotswap_checks(&facts)[1..3],
+            [
+                "  ! the daemon is a different hotswap version",
+                "      restart it with hotswap install",
+            ]
+        );
+        assert!(passed(&[hotswap_section(&facts)]));
+    }
+
+    #[test]
+    fn a_missing_service_or_path_entry_only_warns_and_a_missing_binary_fails() {
+        let off_path = HotswapFacts {
+            on_path: false,
+            service: ServiceState::NotInstalled,
+            ..healthy()
+        };
+        assert_eq!(
+            hotswap_checks(&off_path),
+            [
+                "  ! ~/.local/bin isn't on your PATH, so typing hotswap won't find it",
+                "      add ~/.local/bin to PATH in your shell's profile",
+                "  ✓ running",
+                "  ! hotswap won't start at login",
+                "      set that up with hotswap install",
+            ]
+        );
+        assert!(passed(&[hotswap_section(&off_path)]));
+        let missing = HotswapFacts {
+            installed: false,
+            ..healthy()
+        };
+        assert_eq!(
+            hotswap_checks(&missing)[..2],
+            [
+                "  ✗ hotswap isn't installed at ~/.local/bin/hotswap, so the hooks can't run",
+                "      install it with tools/install.sh",
+            ]
+        );
+        assert!(!passed(&[hotswap_section(&missing)]));
+    }
+
+    #[test]
+    fn a_service_that_isnt_loaded_or_is_another_homes_warns() {
+        let unloaded = HotswapFacts {
+            service: ServiceState::Installed { loaded: false },
+            ..healthy()
+        };
+        assert_eq!(
+            hotswap_checks(&unloaded)[2..],
+            [
+                "  ! hotswap is set to start at login, but the service isn't loaded",
+                "      reload it with hotswap install",
+            ]
+        );
+        let other = HotswapFacts {
+            service: ServiceState::OtherHome,
+            ..healthy()
+        };
+        assert_eq!(
+            hotswap_checks(&other)[2..],
+            ["  ! the background service starts hotswap for another HOTSWAP_HOME, not this one"]
         );
     }
 
     #[test]
-    fn an_unknown_version_warns_an_unreadable_hook_file_fails_and_facts_that_do_not_apply_say_nothing() {
-        let mut facts = app_facts(App::Codex, report(App::Codex, ActiveAccount::None, vec![]));
-        let quiet = app_section(&facts, now(), &TimeZone::UTC);
-        facts.version = Version::Unknown("codex --version failed (exit status: 1)".into());
-        facts.hooks = Fact::Unknown("~/.codex/hooks.json: not JSON".into());
-        let section = app_section(&facts, now(), &TimeZone::UTC);
-        assert_eq!(section.checks.len(), quiet.checks.len() + 2);
-        assert!(texts(&section, Mark::Warn).contains(&"codex --version failed (exit status: 1)"));
-        assert!(texts(&section, Mark::Fail).contains(&"~/.codex/hooks.json: not JSON"));
-        facts.version = Version::Known("codex-cli 1.0".into());
-        assert!(texts(&app_section(&facts, now(), &TimeZone::UTC), Mark::Pass).contains(&"codex-cli 1.0"));
+    fn a_vault_key_in_the_folder_store_warns_unless_file_stores_put_it_there() {
+        let facts = HotswapFacts {
+            key_in_folder_store: true,
+            ..healthy()
+        };
+        assert_eq!(
+            hotswap_checks(&facts)[2..],
+            [
+                "  ! no system password store, so hotswap's encryption key is kept in a file in \
+                 ~/.local/share/hotswap"
+            ]
+        );
+        let chosen = HotswapFacts {
+            debug: Ok(DebugSettings {
+                file_stores: true,
+                ..DebugSettings::default()
+            }),
+            ..facts
+        };
+        assert!(
+            !hotswap_checks(&chosen)
+                .iter()
+                .any(|line| line.contains("password store"))
+        );
     }
 
-    fn lines(section: &Section) -> Vec<String> {
-        render(std::slice::from_ref(section))
+    #[test]
+    fn detailed_logging_is_information_and_debug_overrides_warn_one_per_line() {
+        let facts = HotswapFacts {
+            debug: Ok(DebugSettings {
+                log: true,
+                settle_seconds: Some(2),
+                file_stores: true,
+                ..DebugSettings::default()
+            }),
+            ..healthy()
+        };
+        assert_eq!(
+            hotswap_checks(&facts)[2..],
+            [
+                "    detailed logging is on; turn it off with hotswap debug off",
+                "  ! debug overrides are set in settings.json:",
+                "      debug.settle_seconds: 2",
+                "      debug.file_stores: on",
+            ]
+        );
+        assert!(passed(&[hotswap_section(&facts)]));
     }
 
-    /// Codex as the daemon reports it with no login, and with its hook current but not approved.
-    fn codex_unapproved(version: Version) -> AppFacts {
-        AppFacts {
-            version,
-            hooks: Fact::Known(hook_facts(vec![("Stop", EventState::Current)], Some(false))),
-            ..app_facts(App::Codex, report(App::Codex, ActiveAccount::None, vec![]))
+    #[test]
+    fn an_app_this_os_lacks_has_no_section_with_or_without_a_daemon() {
+        let lacking = api::SetupProblem {
+            code: SetupProblemCode::NotAvailable,
+            message: String::from("not available on this OS"),
+        };
+        let mut facts = app_facts(
+            App::ClaudeDesktop,
+            report(App::ClaudeDesktop, ActiveAccount::None, vec![]),
+        );
+        if let Some(report) = &mut facts.accounts {
+            report.entry.setup_problem = Some(lacking);
+        }
+        assert_eq!(app_section(&facts, now(), &TimeZone::UTC), None);
+        let without_daemon = AppFacts {
+            accounts: None,
+            setup_here: Some(SetupProblem::NotAvailable),
+            ..facts
+        };
+        assert_eq!(app_section(&without_daemon, now(), &TimeZone::UTC), None);
+    }
+
+    #[test]
+    fn an_app_that_isnt_installed_is_one_unmarked_line() {
+        let elsewhere = api::SetupProblem {
+            code: SetupProblemCode::NotInstalled,
+            message: String::from("not installed at /Applications/Claude.app"),
+        };
+        let mut desktop = app_facts(
+            App::ClaudeDesktop,
+            report(App::ClaudeDesktop, ActiveAccount::None, vec![]),
+        );
+        if let Some(report) = &mut desktop.accounts {
+            report.entry.setup_problem = Some(elsewhere);
+        }
+        assert_eq!(lines(&section(&desktop)), ["Claude desktop app: not installed"]);
+        assert!(passed(&[section(&desktop)]));
+
+        for accounts in [Some(report(App::Codex, ActiveAccount::None, vec![])), None] {
+            let codex = AppFacts {
+                version: Version::NotFound,
+                hooks: Fact::Known(hook_facts(
+                    "~/.codex/hooks.json",
+                    vec![("Stop", EventState::Missing)],
+                    Some(false),
+                )),
+                accounts,
+                ..app_facts(App::Codex, report(App::Codex, ActiveAccount::None, vec![]))
+            };
+            assert_eq!(
+                lines(&section(&codex)),
+                ["Codex: not installed (no codex command on your PATH)"]
+            );
         }
     }
 
     #[test]
-    fn a_desktop_app_this_os_lacks_shows_only_that() {
-        let mut report = report(App::ClaudeDesktop, ActiveAccount::None, vec![]);
-        report.entry.setup_problem = Some(SetupProblem {
-            code: SetupProblemCode::NotAvailable,
-            message: String::from("not available on this OS"),
-        });
-        let section = app_section(&app_facts(App::ClaudeDesktop, report), now(), &TimeZone::UTC);
-        assert_eq!(
-            lines(&section),
-            ["claude-desktop", "  ! claude-desktop: not available on this OS"]
-        );
-        assert!(passed(&[section]));
-    }
-
-    #[test]
-    fn codex_without_its_command_shows_only_that_with_or_without_a_daemon() {
-        let mut facts = codex_unapproved(Version::NotFound);
-        let expected = ["codex", "  ! codex isn't installed (no codex command on your PATH)"];
-        let section = app_section(&facts, now(), &TimeZone::UTC);
-        assert_eq!(lines(&section), expected);
-        assert!(passed(&[section]));
-        facts.accounts = None;
-        assert_eq!(lines(&app_section(&facts, now(), &TimeZone::UTC)), expected);
-    }
-
-    #[test]
-    fn codex_with_its_command_and_an_unapproved_hook_shows_every_check() {
-        let section = app_section(
-            &codex_unapproved(Version::Known("codex-cli 0.50.0".into())),
-            now(),
-            &TimeZone::UTC,
-        );
-        assert_eq!(
-            lines(&section),
-            [
-                "codex",
-                "  ✓ no setup problem",
-                "  ✓ codex-cli 0.50.0",
-                "  ✓ the hooks in ~/.codex/hooks.json are current",
-                "  ✗ Codex hasn't approved the hook yet; start codex and accept the prompt, or type /hooks",
-                "  ! not logged in",
-                "  ! fewer than two saved logins, so there is nothing to switch to; add one with hotswap codex login",
-            ]
-        );
-        assert!(!passed(&[section]));
-    }
-
-    #[test]
-    fn claude_code_without_the_claude_command_shows_only_that_it_isnt_installed() {
+    fn the_heading_names_the_app_with_its_version_number() {
+        assert_eq!(version_number("2.1.0 (Claude Code)"), "2.1.0");
+        assert_eq!(version_number("codex-cli 0.50.0"), "0.50.0");
+        assert_eq!(version_number("dev build"), "dev build");
         let facts = AppFacts {
-            version: Version::NotFound,
+            version: Version::Known(String::from("2.1.0 (Claude Code)")),
             ..app_facts(
                 App::ClaudeCode,
-                report(App::ClaudeCode, saved("work"), vec![login("work"), login("personal")]),
+                report(App::ClaudeCode, saved("work"), vec![login("work"), login("home")]),
             )
         };
-        let section = app_section(&facts, now(), &TimeZone::UTC);
         assert_eq!(
-            lines(&section),
+            lines(&section(&facts)),
+            ["Claude Code 2.1.0", "", "  ✓ 2 saved accounts, using work"]
+        );
+        let unknown = AppFacts {
+            version: Version::Unknown(String::from("claude --version: exit status 1")),
+            ..facts
+        };
+        assert_eq!(
+            lines(&section(&unknown))[..3],
             [
-                "claude-code",
-                "  ! claude-code isn't installed (no claude command on your PATH)",
+                "Claude Code",
+                "",
+                "  ! couldn't read Claude Code's version (claude --version: exit status 1)"
             ]
         );
-        assert!(passed(&[section]));
     }
 
     #[test]
-    fn disabled_hooks_and_an_unapproved_codex_hook_fail() {
-        let mut facts = app_facts(App::Codex, report(App::Codex, ActiveAccount::None, vec![]));
-        let mut hooks = hook_facts(vec![("Stop", EventState::Current)], Some(false));
-        hooks.all_disabled = true;
-        facts.hooks = Fact::Known(hooks);
-        let section = app_section(&facts, now(), &TimeZone::UTC);
-        let failed = texts(&section, Mark::Fail);
-        assert!(failed[0].starts_with("disableAllHooks is on"), "{failed:?}");
-        assert!(
-            failed[1].starts_with("Codex hasn't approved the hook yet"),
-            "{failed:?}"
+    fn a_setup_problem_fails_in_its_own_words() {
+        let mut facts = app_facts(
+            App::ClaudeCode,
+            report(App::ClaudeCode, saved("work"), vec![login("work"), login("home")]),
         );
-        facts.hooks = Fact::Known(hook_facts(vec![("Stop", EventState::Current)], Some(true)));
-        assert!(passed(&[app_section(&facts, now(), &TimeZone::UTC)]));
+        if let Some(report) = &mut facts.accounts {
+            report.entry.setup_problem = Some(api::SetupProblem {
+                code: SetupProblemCode::Environment,
+                message: SetupProblem::Environment(vec![String::from("ANTHROPIC_API_KEY")]).to_string(),
+            });
+        }
+        assert_eq!(
+            lines(&section(&facts))[2],
+            "  ✗ ANTHROPIC_API_KEY is set, so Claude Code ignores your saved accounts; unset it to let hotswap \
+             switch Claude Code"
+        );
+    }
+
+    #[test]
+    fn current_and_approved_hooks_pass_in_one_line() {
+        let facts = AppFacts {
+            hooks: Fact::Known(hook_facts(
+                "~/.codex/hooks.json",
+                vec![("Stop", EventState::Current)],
+                Some(true),
+            )),
+            ..app_facts(
+                App::Codex,
+                report(App::Codex, saved("main"), vec![login("main"), login("spare")]),
+            )
+        };
+        assert_eq!(
+            lines(&section(&facts))[2..],
+            ["  ✓ hooks installed", "  ✓ 2 saved accounts, using main"]
+        );
+    }
+
+    #[test]
+    fn missing_outdated_disabled_or_unapproved_hooks_fail_with_their_fix() {
+        let claude = |events, all_disabled| AppFacts {
+            hooks: Fact::Known(HookFacts {
+                all_disabled,
+                ..hook_facts("~/.claude/settings.json", events, None)
+            }),
+            ..app_facts(
+                App::ClaudeCode,
+                report(App::ClaudeCode, saved("work"), vec![login("work"), login("home")]),
+            )
+        };
+        let missing = claude(
+            vec![("StopFailure", EventState::Missing), ("Stop", EventState::Outdated)],
+            false,
+        );
+        assert_eq!(
+            lines(&section(&missing))[2..6],
+            [
+                "  ✗ one of hotswap's hooks is missing, so Claude Code won't switch on its own",
+                "      add them with hotswap install",
+                "  ✗ hotswap's hooks are out of date",
+                "      update them with hotswap install",
+            ]
+        );
+        let disabled = claude(
+            vec![("StopFailure", EventState::Current), ("Stop", EventState::Current)],
+            true,
+        );
+        assert_eq!(
+            lines(&section(&disabled))[2..4],
+            [
+                "  ✗ disableAllHooks is on in ~/.claude/settings.json, so hotswap can't switch on its own",
+                "      turn it off there",
+            ]
+        );
+        let unapproved = AppFacts {
+            hooks: Fact::Known(hook_facts(
+                "~/.codex/hooks.json",
+                vec![("Stop", EventState::Current)],
+                Some(false),
+            )),
+            ..app_facts(
+                App::Codex,
+                report(App::Codex, saved("main"), vec![login("main"), login("spare")]),
+            )
+        };
+        assert_eq!(
+            lines(&section(&unapproved))[2..],
+            [
+                "  ✗ Codex hasn't approved hotswap's hook, so Codex won't switch on its own",
+                "      approve it: start codex and accept the prompt, or type /hooks",
+                "  ✓ 2 saved accounts, using main",
+            ]
+        );
+        assert!(!passed(&[section(&unapproved)]));
+    }
+
+    #[test]
+    fn an_unreadable_hook_file_fails_and_without_a_daemon_only_the_files_are_checked() {
+        let facts = AppFacts {
+            version: Version::Known(String::from("codex-cli 0.50.0")),
+            hooks: Fact::Unknown(String::from("~/.codex/hooks.json isn't a JSON object")),
+            accounts: None,
+            ..app_facts(App::Codex, report(App::Codex, ActiveAccount::None, vec![]))
+        };
+        assert_eq!(
+            lines(&section(&facts)),
+            ["Codex 0.50.0", "", "  ✗ ~/.codex/hooks.json isn't a JSON object"]
+        );
+    }
+
+    #[test]
+    fn too_few_accounts_no_login_or_an_unknown_one_say_what_to_run() {
+        let one = app_facts(App::Codex, report(App::Codex, saved("main"), vec![login("main")]));
+        assert_eq!(
+            lines(&section(&one))[2..],
+            [
+                "  ! only one saved account, so there's nothing to switch to",
+                "      add another with hotswap codex login",
+            ]
+        );
+        let none = app_facts(App::Codex, report(App::Codex, ActiveAccount::None, vec![]));
+        assert_eq!(
+            lines(&section(&none))[2..],
+            [
+                "  ! no saved accounts, so there's nothing to switch to",
+                "      add one with hotswap codex login",
+                "  ! not logged in",
+                "      sign in with hotswap codex login",
+            ]
+        );
+        let unknown = app_facts(
+            App::ClaudeCode,
+            report(App::ClaudeCode, ActiveAccount::Unsaved, vec![login("a"), login("b")]),
+        );
+        assert_eq!(
+            lines(&section(&unknown))[2..],
+            [
+                "  ✓ 2 saved accounts",
+                "  ✗ hotswap can't tell which account is signed in, so it won't switch away from it",
+                "      check again in a minute with hotswap claude-code list",
+            ]
+        );
     }
 
     #[test]
     fn signed_out_expired_and_misfiled_logins_fail_and_expiring_ones_warn() {
-        let soon = now() + SignedDuration::from_hours(48);
-        let expires = |name: &str, at: Timestamp| AccountEntry {
-            expires_at: Some(at.into()),
-            ..login(name)
+        let at = |days: i64| hotswap_protocol::time::Time::from(now() + SignedDuration::from_hours(24 * days));
+        let mark = |reason| SignedOut {
+            at: at(-1),
+            reason,
+            message: String::new(),
         };
-        let mut report = report(
-            App::ClaudeCode,
-            saved("work"),
-            vec![
-                expires("work", soon),
-                AccountEntry {
-                    signed_out: Some(SignedOut {
-                        at: now().into(),
-                        reason: SignedOutReason::Expired,
-                        message: "login expired".into(),
-                    }),
-                    ..expires("old", now() - SignedDuration::from_hours(1))
-                },
-                expires("gone", now() - SignedDuration::from_hours(1)),
-                login("mixed"),
-                expires("later", now() + SignedDuration::from_hours(24 * 4)),
-                expires("fine", now() + SignedDuration::from_hours(24 * 30)),
-            ],
-        );
-        report.misfiled = vec![AccountId {
-            key: "key-mixed".into(),
-            name: "mixed".into(),
-        }];
-        let section = app_section(&app_facts(App::ClaudeCode, report), now(), &TimeZone::UTC);
-        assert_eq!(
-            texts(&section, Mark::Fail),
-            [
-                "claude-code: old is signed out (login expired); sign in again with hotswap claude-code login",
-                "gone's login expired on Nov 7; sign in to it again with hotswap claude-code login",
-                "mixed's saved login belongs to another account; run hotswap claude-code remove mixed, then sign in \
-                 to it again with hotswap claude-code login",
-            ]
-        );
-        assert_eq!(
-            texts(&section, Mark::Warn),
-            ["work's login expires on Nov 9; sign in to it again with hotswap claude-code login before then"]
-        );
-    }
-
-    #[test]
-    fn a_failed_renewal_before_expiry_warns_unless_the_login_is_signed_out() {
-        let failed = Some(RenewalFailed {
-            at: (now() - SignedDuration::from_hours(2)).into(),
-            reason: "server error 503".into(),
-        });
-        let report = report(
-            App::ClaudeCode,
-            saved("work"),
-            vec![
-                AccountEntry {
-                    renewal_failed: failed.clone(),
-                    ..login("spare")
-                },
-                AccountEntry {
-                    renewal_failed: failed,
-                    signed_out: Some(SignedOut {
-                        at: now().into(),
-                        reason: SignedOutReason::Expired,
-                        message: "login expired".into(),
-                    }),
-                    ..login("old")
-                },
-            ],
-        );
-        let section = app_section(&app_facts(App::ClaudeCode, report), now(), &TimeZone::UTC);
-        assert_eq!(
-            texts(&section, Mark::Warn),
-            [
-                "spare's login couldn't be renewed before it expires (server error 503, 10 AM); hotswap tries again \
-                 a day later"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_signed_out_reason_this_build_does_not_know_shows_the_daemons_words() {
-        let report = report(
-            App::Codex,
-            saved("work"),
-            vec![AccountEntry {
-                signed_out: Some(SignedOut {
-                    at: now().into(),
-                    reason: SignedOutReason::Other,
-                    message: "suspended".into(),
+        let logins = vec![
+            AccountEntry {
+                signed_out: Some(mark(SignedOutReason::Rejected)),
+                ..login("main")
+            },
+            AccountEntry {
+                signed_out: Some(mark(SignedOutReason::Expired)),
+                ..login("old")
+            },
+            AccountEntry {
+                expires_at: Some(at(-1)),
+                ..login("gone")
+            },
+            AccountEntry {
+                expires_at: Some(at(2)),
+                ..login("soon")
+            },
+            AccountEntry {
+                expires_at: Some(at(2)),
+                renewal_failed: Some(RenewalFailed {
+                    at: at(-1),
+                    reason: String::from("Anthropic answered 500"),
                 }),
-                ..login("work")
-            }],
-        );
-        let section = app_section(&app_facts(App::Codex, report), now(), &TimeZone::UTC);
+                ..login("stuck")
+            },
+            AccountEntry {
+                expires_at: Some(at(30)),
+                renewal_failed: Some(RenewalFailed {
+                    at: at(-1),
+                    reason: String::from("Anthropic answered 500"),
+                }),
+                ..login("later")
+            },
+            login("work"),
+        ];
+        let mut report = report(App::ClaudeCode, saved("work"), logins);
+        report.misfiled = vec![AccountId {
+            key: String::from("key-work"),
+            name: String::from("work"),
+        }];
+        let section = section(&app_facts(App::ClaudeCode, report));
         assert_eq!(
-            texts(&section, Mark::Fail),
-            ["codex: work is signed out (suspended); sign in again with hotswap codex login"]
-        );
-    }
-
-    #[test]
-    fn fewer_than_two_logins_warn_and_an_unsaved_active_login_fails() {
-        let report = report(App::Codex, ActiveAccount::Unsaved, vec![login("work")]);
-        let section = app_section(&app_facts(App::Codex, report), now(), &TimeZone::UTC);
-        assert_eq!(texts(&section, Mark::Fail).len(), 1);
-        assert!(texts(&section, Mark::Warn)[0].starts_with("fewer than two saved logins"));
-    }
-
-    #[test]
-    fn a_signed_out_desktop_chat_warns() {
-        let mut report = report(
-            App::ClaudeDesktop,
-            saved("work"),
-            vec![login("work"), login("personal")],
-        );
-        report.entry.chat_signed_out = true;
-        let section = app_section(&app_facts(App::ClaudeDesktop, report), now(), &TimeZone::UTC);
-        assert_eq!(
-            texts(&section, Mark::Warn),
-            ["chat is signed out: the app's cookies hold no claude.ai session; sign in to chat in the app"]
-        );
-        assert!(passed(&[section]));
-    }
-
-    #[test]
-    fn without_the_daemon_the_accounts_are_unknown() {
-        let mut facts = app_facts(App::Codex, report(App::Codex, ActiveAccount::None, vec![]));
-        facts.accounts = None;
-        let section = app_section(&facts, now(), &TimeZone::UTC);
-        assert_eq!(
-            texts(&section, Mark::Warn),
-            ["the accounts are unknown while the daemon isn't running"]
-        );
-        assert_eq!(section.checks.len(), 1, "no setup line without the daemon's judgment");
-    }
-
-    #[test]
-    fn a_session_account_dialog_left_on_fails_and_one_turned_off_passes() {
-        let mut facts = app_facts(
-            App::ClaudeCode,
-            report(App::ClaudeCode, saved("work"), vec![login("work"), login("personal")]),
-        );
-        let mut hooks = hook_facts(vec![("Stop", EventState::Current)], None);
-        hooks.file = String::from("~/.claude/settings.json");
-        hooks.dialog_off = Some(false);
-        facts.hooks = Fact::Known(hooks.clone());
-        let section = app_section(&facts, now(), &TimeZone::UTC);
-        assert_eq!(
-            texts(&section, Mark::Fail),
+            lines(&section)[2..],
             [
-                "~/.claude/settings.json doesn't set CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG, so a session can stop with \
-                 \"This session belongs to another account\" after a switch; run hotswap install"
+                "  ✓ 7 saved accounts, using work",
+                "  ✗ main is signed out",
+                "      sign in again with hotswap claude-code login",
+                "  ✗ old's login expired",
+                "      sign in again with hotswap claude-code login",
+                "  ✗ gone's login expired on Nov 6",
+                "      sign in again with hotswap claude-code login",
+                "  ! soon's login expires Nov 9",
+                "      sign in again before then with hotswap claude-code login",
+                "  ! stuck's login expires Nov 9, and hotswap couldn't renew it (Anthropic answered 500)",
+                "      sign in again before then with hotswap claude-code login",
+                "  ✗ work's saved login is for a different account",
+                "      remove it with hotswap claude-code remove work, then sign in again with hotswap claude-code \
+                 login",
             ]
         );
-        hooks.dialog_off = Some(true);
-        facts.hooks = Fact::Known(hooks);
-        let section = app_section(&facts, now(), &TimeZone::UTC);
-        assert!(texts(&section, Mark::Pass).contains(
-            &"Claude Code's session-account dialog is off (CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG in \
-                  ~/.claude/settings.json)"
-        ));
-        assert!(passed(&[section]));
     }
 
     /// Claude Code with `work` and `personal` saved, under keys that name an organization, and this config.
-    fn claude_code_with_config(config: serde_json::Value) -> AppFacts {
+    fn claude_code_with_config(config: serde_json::Value, dialog_off: bool) -> AppFacts {
         let keyed = |name: &str| AccountEntry {
             key: format!("{name}/org"),
             ..login(name)
         };
         AppFacts {
+            hooks: Fact::Known(HookFacts {
+                dialog_off: Some(dialog_off),
+                ..hook_facts(
+                    "~/.claude/settings.json",
+                    vec![("StopFailure", EventState::Current), ("Stop", EventState::Current)],
+                    None,
+                )
+            }),
             claude_config: Fact::Known(ClaudeJson {
                 file: String::from("~/.claude.json"),
                 config: serde_json::from_value(config).unwrap(),
@@ -1018,84 +1107,219 @@ mod tests {
         }
     }
 
+    fn every_move_approved() -> serde_json::Value {
+        serde_json::json!({
+            "approvedAccountMoves": {
+                "login:work:org>login:personal:org": true,
+                "login:personal:org>login:work:org": true,
+            },
+            "knownAccounts": {
+                "work": {"organizations": {"org": "Org"}},
+                "personal": {"organizations": {"org": "Org"}},
+            },
+        })
+    }
+
     #[test]
-    fn a_session_move_between_saved_accounts_left_unapproved_fails() {
-        let section = app_section(
-            &claude_code_with_config(serde_json::json!({
-                "approvedAccountMoves": {"login:work:org>login:personal:org": true},
-                "knownAccounts": {"work": {"organizations": {"org": "Org"}}},
-            })),
-            now(),
-            &TimeZone::UTC,
-        );
+    fn approved_moves_and_the_dialog_turned_off_say_nothing() {
+        let section = section(&claude_code_with_config(every_move_approved(), true));
         assert_eq!(
-            texts(&section, Mark::Fail),
-            [
-                "~/.claude.json doesn't approve 1 of the 2 session moves between saved accounts, so a switch can \
-                 stop sessions with \"This session belongs to another account\"; run hotswap install"
-            ]
-        );
-        assert_eq!(
-            texts(&section, Mark::Warn),
-            [
-                "~/.claude.json's knownAccounts can't name 1 saved account, so Claude Code's dialogs can't either; \
-                 run hotswap install"
-            ]
+            lines(&section)[2..],
+            ["  ✓ hooks installed", "  ✓ 2 saved accounts, using work"]
         );
     }
 
     #[test]
-    fn every_session_move_approved_passes() {
-        let section = app_section(
-            &claude_code_with_config(serde_json::json!({
+    fn an_unapproved_move_or_the_dialog_left_on_fail_once_with_one_fix() {
+        let unapproved = serde_json::json!({
+            "approvedAccountMoves": {"login:work:org>login:personal:org": true},
+            "knownAccounts": {"work": {"organizations": {"org": "Org"}}},
+        });
+        for (config, dialog_off) in [
+            (unapproved.clone(), false),
+            (unapproved, true),
+            (every_move_approved(), false),
+        ] {
+            let section = section(&claude_code_with_config(config, dialog_off));
+            let lines = lines(&section);
+            assert_eq!(
+                lines[lines.len() - 2..],
+                [
+                    "  ✗ a switch can stop sessions with \"This session belongs to another account\"",
+                    "      fix it with hotswap install",
+                ]
+            );
+            assert_eq!(lines.iter().filter(|line| line.contains("This session")).count(), 1);
+        }
+        let section = section(&claude_code_with_config(
+            serde_json::json!({
                 "approvedAccountMoves": {
                     "login:work:org>login:personal:org": true,
                     "login:personal:org>login:work:org": true,
                 },
-                "knownAccounts": {
-                    "work": {"organizations": {"org": "Org"}},
-                    "personal": {"organizations": {"org": "Org"}},
-                },
-            })),
-            now(),
-            &TimeZone::UTC,
+                "knownAccounts": {"work": {"organizations": {"org": "Org"}}},
+            }),
+            true,
+        ));
+        assert_eq!(
+            lines(&section)[4..],
+            [
+                "  ! Claude Code can't show 1 saved account's name",
+                "      fix it with hotswap install",
+            ]
         );
-        assert!(
-            texts(&section, Mark::Pass)
-                .contains(&"~/.claude.json approves the session moves between all 2 saved accounts")
-        );
-        assert!(passed(&[section]));
     }
 
     #[test]
     fn the_approvals_are_checked_only_with_two_saved_logins_and_an_unreadable_config_fails() {
-        let mut facts = claude_code_with_config(serde_json::json!({}));
+        let mut facts = claude_code_with_config(serde_json::json!({}), true);
         if let Some(report) = &mut facts.accounts {
             report.entry.accounts.truncate(1);
         }
-        let section = app_section(&facts, now(), &TimeZone::UTC);
-        assert!(passed(&[section]));
+        assert!(passed(&[section(&facts)]));
         facts.claude_config = Fact::Unknown(String::from("~/.claude.json isn't a JSON object (line 1, column 2)"));
-        let section = app_section(&facts, now(), &TimeZone::UTC);
-        assert_eq!(
-            texts(&section, Mark::Fail),
-            ["~/.claude.json isn't a JSON object (line 1, column 2)"]
-        );
+        assert!(lines(&section(&facts)).contains(&String::from(
+            "  ✗ ~/.claude.json isn't a JSON object (line 1, column 2)"
+        )));
     }
 
     #[test]
-    fn sections_render_as_marked_lines_with_a_blank_line_between() {
-        let sections = [
-            Section {
-                title: "a".into(),
-                checks: vec![pass("one"), warn("two")],
-            },
-            Section {
-                title: "b".into(),
-                checks: vec![fail("three")],
-            },
-        ];
-        assert_eq!(render(&sections), ["a", "  ✓ one", "  ! two", "", "b", "  ✗ three"]);
+    fn the_report_ends_with_how_many_checks_failed() {
+        let ok = hotswap_section(&healthy());
+        assert_eq!(render(std::slice::from_ref(&ok)).last().unwrap(), "No problems.");
+        let down = hotswap_section(&HotswapFacts {
+            daemon: Daemon::NotRunning,
+            ..healthy()
+        });
+        assert_eq!(render(&[ok, down.clone()]).last().unwrap(), "1 problem.");
+        let missing = hotswap_section(&HotswapFacts {
+            installed: false,
+            daemon: Daemon::NotRunning,
+            ..healthy()
+        });
+        let rendered = render(&[down, missing]);
+        assert_eq!(rendered.last().unwrap(), "3 problems.");
+        assert_eq!(rendered[rendered.len() - 2], "");
+    }
+
+    fn days_from_now(days: i64) -> hotswap_protocol::time::Time {
+        (now() + SignedDuration::from_hours(24 * days)).into()
+    }
+
+    /// Claude Code with three accounts, `personal` expiring in two days and `side` in use.
+    fn three_claude_code_accounts() -> AppFacts {
+        let at = days_from_now;
+        AppFacts {
+            version: Version::Known(String::from("2.1.0 (Claude Code)")),
+            hooks: Fact::Known(HookFacts {
+                dialog_off: Some(true),
+                ..hook_facts(
+                    "~/.claude/settings.json",
+                    vec![("StopFailure", EventState::Current), ("Stop", EventState::Current)],
+                    None,
+                )
+            }),
+            ..app_facts(
+                App::ClaudeCode,
+                report(
+                    App::ClaudeCode,
+                    saved("side"),
+                    vec![
+                        login("work"),
+                        AccountEntry {
+                            expires_at: Some(at(2)),
+                            ..login("personal")
+                        },
+                        login("side"),
+                    ],
+                ),
+            )
+        }
+    }
+
+    /// Codex with `main` signed out, `spare` in use, and its hook not approved.
+    fn codex_with_one_signed_out() -> AppFacts {
+        let at = days_from_now;
+        AppFacts {
+            version: Version::Known(String::from("codex-cli 0.50.0")),
+            hooks: Fact::Known(hook_facts(
+                "~/.codex/hooks.json",
+                vec![("Stop", EventState::Current)],
+                Some(false),
+            )),
+            ..app_facts(
+                App::Codex,
+                report(
+                    App::Codex,
+                    saved("spare"),
+                    vec![
+                        AccountEntry {
+                            signed_out: Some(SignedOut {
+                                at: at(-1),
+                                reason: SignedOutReason::Rejected,
+                                message: String::from("signed out"),
+                            }),
+                            ..login("main")
+                        },
+                        login("spare"),
+                    ],
+                ),
+            )
+        }
+    }
+
+    /// A realistic state: three Claude Code accounts with one expiring, Codex with one signed out and its
+    /// hook unapproved, debug logging on, and no desktop app on Linux.
+    #[test]
+    fn a_whole_report_reads_as_sections_with_fixes_under_problems_and_a_count() {
+        let hotswap = hotswap_section(&HotswapFacts {
+            debug: Ok(DebugSettings {
+                log: true,
+                ..DebugSettings::default()
+            }),
+            ..healthy()
+        });
+        let mut desktop = app_facts(
+            App::ClaudeDesktop,
+            report(App::ClaudeDesktop, ActiveAccount::None, vec![]),
+        );
+        if let Some(report) = &mut desktop.accounts {
+            report.entry.setup_problem = Some(api::SetupProblem {
+                code: SetupProblemCode::NotAvailable,
+                message: String::from("not available on this OS"),
+            });
+        }
+        let mut sections = vec![hotswap];
+        for facts in [&three_claude_code_accounts(), &desktop, &codex_with_one_signed_out()] {
+            sections.extend(app_section(facts, now(), &TimeZone::UTC));
+        }
+        assert_eq!(
+            render(&sections),
+            [
+                "hotswap 0.1.0 · Linux x86_64",
+                "",
+                "  ✓ installed at ~/.local/bin/hotswap",
+                "  ✓ running, and starts at login",
+                "    detailed logging is on; turn it off with hotswap debug off",
+                "",
+                "Claude Code 2.1.0",
+                "",
+                "  ✓ hooks installed",
+                "  ✓ 3 saved accounts, using side",
+                "  ! personal's login expires Nov 9",
+                "      sign in again before then with hotswap claude-code login",
+                "",
+                "Codex 0.50.0",
+                "",
+                "  ✗ Codex hasn't approved hotswap's hook, so Codex won't switch on its own",
+                "      approve it: start codex and accept the prompt, or type /hooks",
+                "  ✓ 2 saved accounts, using spare",
+                "  ✗ main is signed out",
+                "      sign in again with hotswap codex login",
+                "",
+                "2 problems.",
+            ]
+        );
         assert!(!passed(&sections));
     }
 }

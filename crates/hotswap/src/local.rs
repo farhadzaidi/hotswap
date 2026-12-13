@@ -127,6 +127,13 @@ pub fn absence(env: &Env, app: App) -> Option<String> {
     absence_here(app, problem.as_ref(), command_found)
 }
 
+/// How a program exited, as `exit status 1`.
+fn exit_status(status: std::process::ExitStatus) -> String {
+    status
+        .code()
+        .map_or_else(|| status.to_string(), |code| format!("exit status {code}"))
+}
+
 /// The first line the app's command prints for `--version`.
 pub fn version(env: &Env, app: App, paths: &Paths) -> Version {
     let Some(name) = app.command() else {
@@ -150,7 +157,7 @@ pub fn version(env: &Env, app: App, paths: &Paths) -> Version {
                 .unwrap_or(name);
             Version::Known(line.to_owned())
         }
-        Ok(output) => Version::Unknown(format!("{name} --version failed ({})", output.status)),
-        Err(error) => Version::Unknown(format!("couldn't run {name} --version: {error}")),
+        Ok(output) => Version::Unknown(format!("{name} --version: {}", exit_status(output.status))),
+        Err(error) => Version::Unknown(format!("{name} --version: {error}")),
     }
 }

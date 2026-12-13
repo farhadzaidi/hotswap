@@ -27,6 +27,15 @@ pub(crate) fn app_name(app: api::App) -> &'static str {
     App::try_from(app).map_or("an app this hotswap doesn't know", App::as_str)
 }
 
+/// The app's name as people say it, for `doctor`'s headings.
+pub(crate) fn product_name(app: App) -> &'static str {
+    match app {
+        App::ClaudeCode => "Claude Code",
+        App::ClaudeDesktop => "Claude desktop app",
+        App::Codex => "Codex",
+    }
+}
+
 /// Why hotswap can't use an app here at all: the one notion of "this app isn't installed here", which
 /// every command that shows an app's state says in the same words (`Absence::line`). Such an app has
 /// nothing to check, set up, or sign in to, so a command says this and nothing else about it.
@@ -47,6 +56,17 @@ impl Absence<'_> {
         match self {
             Absence::NotAvailable(problem) | Absence::NotInstalled(problem) => format!("{app}: {problem}"),
             Absence::NoCommand(command) => format!("{app} isn't installed ({})", no_command(command)),
+        }
+    }
+
+    /// What `doctor` shows of the app instead of a section: one line, or nothing on an OS that can't have
+    /// the app, where there is nothing to look at.
+    pub(crate) fn heading(self, app: App) -> Option<String> {
+        let name = product_name(app);
+        match self {
+            Absence::NotAvailable(_) => None,
+            Absence::NotInstalled(_) => Some(format!("{name}: not installed")),
+            Absence::NoCommand(command) => Some(format!("{name}: not installed ({})", no_command(command))),
         }
     }
 }
@@ -71,12 +91,22 @@ pub(crate) fn absence(app: App, problem: Option<&api::SetupProblem>, command_fou
 /// it read itself, which only the desktop app's place can give it, and from whether it found the command.
 pub fn absence_here(app: App, problem: Option<&SetupProblem>, command_found: bool) -> Option<String> {
     let words = problem.map(ToString::to_string);
-    let lacking = match (problem, words.as_deref()) {
+    absence_judged_here(app, problem, words.as_deref(), command_found).map(|absence| absence.line(app))
+}
+
+/// The absence a setup problem read here makes, with `words` as the problem's text.
+pub(crate) fn absence_judged_here<'a>(
+    app: App,
+    problem: Option<&SetupProblem>,
+    words: Option<&'a str>,
+    command_found: bool,
+) -> Option<Absence<'a>> {
+    let lacking = match (problem, words) {
         (Some(SetupProblem::NotAvailable), Some(words)) => Some(Absence::NotAvailable(words)),
         (Some(SetupProblem::NotInstalled { .. }), Some(words)) => Some(Absence::NotInstalled(words)),
         _ => None,
     };
-    absent(app, lacking, command_found).map(|absence| absence.line(app))
+    absent(app, lacking, command_found)
 }
 
 /// The one judgment both take: a setup that says the app isn't here wins, as it names the reason, and

@@ -3,8 +3,6 @@
 //! `core::output::doctor` judge them.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use hotswap_adapters::service::BackgroundService;
@@ -15,8 +13,8 @@ use hotswap_core::output::doctor::{
     self, AppFacts, AppReport, ClaudeJson, Daemon, Fact, HookFacts, HotswapFacts, Section,
 };
 use hotswap_core::settings::Settings;
-use hotswap_core::setup::account_moves;
 use hotswap_core::setup::hook_files::{self, Platform, Program};
+use hotswap_core::setup::{self, account_moves};
 use hotswap_engine::ports::Clock;
 use hotswap_protocol::accounts::Misfiled;
 use hotswap_protocol::reply::Outcome;
@@ -25,9 +23,6 @@ use hotswap_protocol::request::{Environment, Request};
 use crate::client::{Client, ClientError, Reply, needed};
 use crate::local::{self, codex_hook_approved, hook_files, on_path, program, version};
 
-/// The end of the log read for its last line.
-const LOG_TAIL_BYTES: u64 = 4096;
-
 /// The report, which fails when a check failed. `environment` is where this command runs the apps, which
 /// the daemon judges their setup by.
 pub fn run(env: &Env, client: &Client, service: &impl BackgroundService, environment: Environment) -> Printout {
@@ -35,16 +30,19 @@ pub fn run(env: &Env, client: &Client, service: &impl BackgroundService, environ
     let paths = loaded.as_ref().map(|s| s.paths.clone()).unwrap_or_default();
     let (daemon, mut apps) = ask_daemon(client, environment);
     let install_path = env.install_path();
+    let folder = install_path.parent();
     let hotswap = HotswapFacts {
+        version: String::from(env!("CARGO_PKG_VERSION")),
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         install_path: env.tilde(&install_path),
+        install_folder: folder.map(|folder| env.tilde(folder)).unwrap_or_default(),
         installed: install_path.exists(),
-        on_path: install_path.parent().is_some_and(on_path),
+        on_path: folder.is_some_and(on_path),
         daemon,
         service: service.status(),
         key_in_folder_store: FileVault::key_in_folder_store(&env.folders),
-        last_log_line: last_log_line(&env.folders.log()),
+        data_folder: env.tilde(&env.folders.data),
         debug: loaded
             .map(|settings: Settings| settings.debug)
             .map_err(|error| error.to_string()),
@@ -55,11 +53,12 @@ pub fn run(env: &Env, client: &Client, service: &impl BackgroundService, environ
         let facts = AppFacts {
             app,
             version: version(env, app, &paths),
+            setup_here: setup_here(app, &paths),
             hooks: hook_facts(env, app),
             accounts: apps.remove(&app),
             claude_config: claude_config(env, app),
         };
-        sections.push(doctor::app_section(&facts, now, &tz));
+        sections.extend(doctor::app_section(&facts, now, &tz));
     }
     Printout {
         lines: doctor::render(&sections),
@@ -175,18 +174,12 @@ fn claude_config(env: &Env, app: App) -> Fact<ClaudeJson> {
     }
 }
 
-/// The log's last line, read from its end.
-fn last_log_line(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(LOG_TAIL_BYTES))).ok()?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
-    String::from_utf8_lossy(&tail)
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .map(str::to_owned)
+/// The app's setup problem as read here, without the daemon: only the desktop app's place can be read so,
+/// as `local::absence` reads it.
+fn setup_here(app: App, paths: &hotswap_core::settings::Paths) -> Option<setup::SetupProblem> {
+    (app == App::ClaudeDesktop)
+        .then(|| setup::problem(&Ok(hotswap_adapters::desktop_setup(paths)), &[]))
+        .flatten()
 }
 
 #[cfg(test)]
@@ -239,14 +232,5 @@ mod tests {
             .filter(|capability| capability != "events.subscribe")
             .collect();
         assert_eq!(daemon(&reply_from(fewer)), Daemon::Running);
-    }
-
-    #[test]
-    fn the_last_log_line_skips_trailing_blank_lines() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hotswap.log");
-        assert_eq!(last_log_line(&path), None);
-        std::fs::write(&path, "one\ntwo\n\n").unwrap();
-        assert_eq!(last_log_line(&path).as_deref(), Some("two"));
     }
 }
