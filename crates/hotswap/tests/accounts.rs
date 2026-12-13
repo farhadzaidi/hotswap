@@ -57,10 +57,7 @@ fn list_has_no_verbose_view_and_its_json_has_the_whole_email() {
     machine.claude_code_signs_in(WORK);
     let verbose = machine.run("list -v");
     assert_eq!(verbose.code, Some(1));
-    assert_eq!(
-        verbose.stderr,
-        "hotswap: unexpected argument '-v' found; run hotswap help\n"
-    );
+    assert_eq!(verbose.stderr, "hotswap: unknown option -v; run hotswap help\n");
     assert!(
         machine
             .run("list --json")
@@ -130,7 +127,7 @@ fn use_switches_the_active_login_and_says_so() {
     assert!(run.succeeded(), "{run:?}");
     assert_eq!(
         run.stdout,
-        "claude-code: switched to work (work@example.com) (5h 0%, 7d 0%)\n"
+        "claude-code: switched to work (work@example.com · 5h 0%, 7d 0%)\n"
     );
     assert_eq!(machine.claude_code_active().as_deref(), Some("work"));
     assert_eq!(
@@ -157,7 +154,10 @@ fn next_with_one_account_says_another_is_needed() {
     machine.claude_code_signs_in(WORK);
     let run = machine.run("claude-code next");
     assert_eq!(run.code, Some(1));
-    assert!(run.stderr.contains("Need at least 2 saved accounts"), "{run:?}");
+    assert_eq!(
+        run.stderr,
+        "hotswap: claude-code: only one saved account; add another with hotswap claude-code login\n"
+    );
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn rename_and_remove_change_the_list() {
     assert_eq!(refused.code, Some(1));
     assert_eq!(
         refused.stderr,
-        "hotswap: claude-code: personal is the active login. Switch to another account first.\n"
+        "hotswap: claude-code: personal is in use; switch away first with hotswap claude-code next\n"
     );
     assert_eq!(
         machine.run("claude-code remove job").stdout,
@@ -207,8 +207,8 @@ fn commands_that_change_claude_code_refuse_while_their_environment_bypasses_the_
         assert_eq!(run.code, Some(1), "{args}: {run:?}");
         assert_eq!(
             run.stderr,
-            "hotswap: claude-code: ANTHROPIC_API_KEY is set, so Claude Code bypasses the saved login. hotswap \
-             won't manage it until that's fixed.\n",
+            "hotswap: claude-code: ANTHROPIC_API_KEY is set, so Claude Code ignores your saved accounts; unset it \
+             to let hotswap switch Claude Code\n",
             "{args}"
         );
     }
@@ -228,7 +228,8 @@ fn commands_for_codex_in_the_keyring_or_a_missing_desktop_app_are_refused() {
         "cli_auth_credentials_store = \"keyring\"\n",
     )
     .unwrap();
-    let codex = "codex: CODEX_HOME stores logins in the keyring. hotswap won't manage it until that's fixed.";
+    let codex = "codex: Codex keeps its login in the system keyring, which hotswap can't switch; remove \
+                 cli_auth_credentials_store = \"keyring\" from Codex's config.toml";
     // The desktop app isn't there, which has nothing to fix, so it is refused as every command calls it.
     let desktop = format!("claude-desktop: not installed at {}", machine.desktop_app().display());
 
@@ -312,7 +313,7 @@ fn codex_accounts_switch_like_claude_code_ones() {
 
     assert!(run.succeeded(), "{run:?}");
     assert!(
-        run.stdout.starts_with("codex: switched to work (work@example.com)"),
+        run.stdout.starts_with("codex: switched to work (work@example.com ·"),
         "{run:?}"
     );
     assert_eq!(machine.codex_active().as_deref(), Some("work"));
@@ -330,7 +331,10 @@ fn a_failed_codex_sign_in_is_cancelled_and_changes_nothing() {
     let run = machine.run("codex login");
     assert_eq!(run.code, Some(1));
     let last = run.stderr.lines().last().unwrap_or_default();
-    assert!(last.starts_with("hotswap: the codex sign-in failed"), "{run:?}");
+    assert!(
+        last.starts_with("hotswap: the codex sign-in didn't finish, so nothing was saved"),
+        "{run:?}"
+    );
     assert!(machine.log_shows("ended: it was cancelled"), "{}", machine.log());
     assert_eq!(machine.codex_active(), None);
     assert!(!machine.hotswap_home().join("sign-in").exists());
@@ -344,7 +348,10 @@ fn a_failed_claude_code_sign_in_is_cancelled_and_changes_nothing() {
     let run = machine.run("claude-code login");
     assert_eq!(run.code, Some(1));
     let last = run.stderr.lines().last().unwrap_or_default();
-    assert!(last.starts_with("hotswap: the claude sign-in failed"), "{run:?}");
+    assert!(
+        last.starts_with("hotswap: the claude sign-in didn't finish, so nothing was saved"),
+        "{run:?}"
+    );
     assert!(machine.log_shows("ended: it was cancelled"), "{}", machine.log());
     assert_eq!(machine.claude_code_active().as_deref(), Some("work"));
 }
@@ -359,7 +366,10 @@ fn ctrl_c_during_the_sign_in_stops_it_and_login_cancels_it() {
 
     // The command outlived the interrupt, reported it, and cancelled the sign-in.
     assert_eq!(run.code, Some(1), "{run:?}");
-    assert!(run.stderr.starts_with("hotswap: the codex sign-in failed"), "{run:?}");
+    assert!(
+        run.stderr.starts_with("hotswap: the codex sign-in didn't finish"),
+        "{run:?}"
+    );
     assert!(machine.log_shows("ended: it was cancelled"), "{}", machine.log());
     assert!(!machine.hotswap_home().join("sign-in").exists());
     assert_eq!(machine.codex_active(), None);

@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::model::{AccountName, App, SignedOutReason};
-use crate::output::Absence;
+use crate::output::absence_here;
 use crate::refusal::Refusal;
 use crate::service::SpendFailure;
 use crate::session::hook::HeadlessStop;
@@ -67,63 +67,63 @@ pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
     match refusal {
         // An app that isn't here has nothing to fix, so it says what every command says of it.
         Refusal::SetupProblem { app, problem } if problem.means_absent() => {
-            Absence::Setup(&problem.to_string()).line(*app)
+            absence_here(*app, Some(problem), true).unwrap_or_else(|| format!("{app}: {problem}"))
         }
-        Refusal::SetupProblem { app, problem } => {
-            format!("{app}: {problem}. hotswap won't manage it until that's fixed.")
-        }
-        Refusal::NoSuchAccount { app, name } => format!("{app}: no saved account is named {name}"),
+        // The problem says what to fix.
+        Refusal::SetupProblem { app, problem } => format!("{app}: {problem}"),
+        Refusal::NoSuchAccount { app, name } => format!("{app}: {}", no_such_account(name)),
         Refusal::NoSuchKey { app, key } => format!("{app}: no saved account has the key {key}"),
-        Refusal::NameTaken { name } => format!("the name {name} is already taken"),
-        Refusal::ReservedName { name } => {
-            format!("{name} can't be an account's name: hotswap reset {name} is a command of its own")
-        }
+        Refusal::NameTaken { name } => format!("there's already an account named {name}"),
+        Refusal::ReservedName { name } => format!("{name} can't be an account's name; pick another"),
         Refusal::SignedOut {
             app,
             name,
             reason,
             email,
         } => {
-            let who = email
-                .as_deref()
-                .map_or_else(|| String::from("that account"), |email| format!("as {email}"));
-            format!(
-                "{app}: {name} is signed out ({}). Run hotswap {app} login and sign in {who}.",
-                signed_out_reason(*reason)
-            )
+            let state = match reason {
+                SignedOutReason::Expired => format!("{name}'s login expired"),
+                SignedOutReason::Rejected | SignedOutReason::LoggedOut => format!("{name} is signed out"),
+            };
+            let again = sign_in_again(*app);
+            match email {
+                Some(email) => format!("{app}: {state}; {again} as {email}"),
+                None => format!("{app}: {state}; {again}"),
+            }
         }
         Refusal::ActiveLogin { app, name } => {
-            format!("{app}: {name} is the active login. Switch to another account first.")
+            format!("{app}: {name} is in use; switch away first with hotswap {app} next")
         }
-        Refusal::TooFewAccounts => String::from("Need at least 2 saved accounts. Log in to another account first."),
+        Refusal::TooFewAccounts { app, saved } => format!("{app}: {}", too_few_accounts(*app, *saved)),
         Refusal::NoAccountWithRoom { app, skipped, .. } => {
             format!(
-                "No other {app} account can take over: {}.",
+                "{app}: no other account can take over: {}",
                 skip_reasons(skipped, now, tz)
             )
         }
         Refusal::AppDidNotQuit { app } => {
-            format!("The {} did not quit. Quit it yourself and try again.", app_title(*app))
+            format!("the {} didn't quit; quit it yourself and try again", app_title(*app))
         }
-        Refusal::CannotSaveLogin { app } => {
-            format!("{app}: hotswap couldn't save the current login, so it changed nothing.")
-        }
+        Refusal::CannotSaveLogin { app } => format!("{app}: couldn't save the current login, so nothing changed"),
         Refusal::AccountUnconfirmed { app } => sign_in_unconfirmed(app),
-        Refusal::ApiKeyLogin => String::from("codex: that is an API-key login. hotswap manages only ChatGPT logins."),
-        Refusal::NoCodexLogin => String::from("codex login left no auth.json"),
-        Refusal::NoSuchSignIn => String::from("The sign-in ended before it finished. Start it again."),
+        Refusal::ApiKeyLogin => {
+            String::from("codex: signed in with an API key; hotswap only switches ChatGPT accounts")
+        }
+        Refusal::NoCodexLogin => format!(
+            "codex login finished without signing in; try again with hotswap {} login",
+            App::Codex
+        ),
+        // The sign-in is gone, and with it which app it was for.
+        Refusal::NoSuchSignIn => String::from("the sign-in ended before it finished; start it again"),
         Refusal::Setting(error) => error.to_string(),
         Refusal::DesktopSessions => {
             String::from("claude-desktop has no sessions to hold; only claude-code and codex sessions are held")
         }
         // A reset's refusals are headlines: `reset` prints what to do next under them (`output::reset`).
-        Refusal::DesktopResets => String::from(
-            "claude-desktop can't spend banked resets: they belong to the account, and Claude Code spends them",
-        ),
-        Refusal::NoMatchingAccount { account } => {
-            format!("No saved claude-code or codex account matches {account}")
-        }
-        Refusal::AmbiguousAccount { account } => format!("{account} is saved for claude-code and codex"),
+        Refusal::DesktopResets => String::from("claude-desktop can't spend resets; spend them from claude-code"),
+        // A reset's report headline, as `reset list` says it.
+        Refusal::NoMatchingAccount { account } => sentence(&no_such_account(account)),
+        Refusal::AmbiguousAccount { account } => format!("{account} is saved for claude-code and codex; name the app"),
         Refusal::ResetsUnknown { name } => format!("Can't read {name}'s banked resets right now"),
         Refusal::NoResets { name } => format!("{name} has no banked resets"),
         Refusal::NoSuchReset { name, asked, .. } => match asked {
@@ -137,13 +137,17 @@ pub fn refusal(refusal: &Refusal, now: Timestamp, tz: &TimeZone) -> String {
             banked,
         } => not_usable(name, asked, blockers, banked, now, tz),
         Refusal::ResetRefused { name, answer, reason } => {
+            let said = spend_answer(answer);
+            // The service's reason is often its answer again, which says nothing new.
             let reason = reason
                 .as_deref()
-                .map(|reason| format!(" ({})", reason.replace('_', " ")))
+                .map(|reason| reason.replace('_', " "))
+                .filter(|reason| *reason != answer.replace('_', " ") && !said.contains(reason.as_str()))
+                .map(|reason| format!(" ({reason})"))
                 .unwrap_or_default();
-            format!("No reset spent on {name}: {}{reason}", spend_answer(answer))
+            format!("No reset spent on {name}: {said}{reason}")
         }
-        Refusal::ResetFailed { name, failure } => spend_failed(name, *failure),
+        Refusal::ResetFailed { app, name, failure } => spend_failed(*app, name, *failure),
     }
 }
 
@@ -183,11 +187,48 @@ fn not_usable(
     }
 }
 
+/// That no saved account has the name a command gave.
+pub(crate) fn no_such_account(name: impl Display) -> String {
+    format!("no saved account is named {name}")
+}
+
+/// A message as a report's headline, which starts with a capital.
+pub(crate) fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// What fixes an account that is signed out or whose login expired: the command that signs in again.
+pub fn sign_in_again(app: impl Display) -> String {
+    format!("sign in again with hotswap {app} login")
+}
+
+/// Too few saved accounts to switch between, `saved` being how many there are, and the command that adds
+/// one.
+pub fn too_few_accounts(app: App, saved: usize) -> Advice {
+    match saved {
+        0 => Advice::new("no saved accounts", format!("add one with hotswap {app} login")),
+        _ => Advice::new(
+            "only one saved account",
+            format!("add another with hotswap {app} login"),
+        ),
+    }
+}
+
 /// Why a request to spend a reset failed, and whether the reset may have been spent all the same.
-fn spend_failed(name: &AccountName, failure: SpendFailure) -> String {
+fn spend_failed(app: App, name: &AccountName, failure: SpendFailure) -> String {
+    let service = app.service().name();
     match failure {
-        SpendFailure::Rejected => format!("The service rejected {name}'s login, so no reset was spent"),
-        SpendFailure::RateLimited => format!("The service asked hotswap to wait, so no reset was spent on {name}"),
+        SpendFailure::Rejected => format!(
+            "{service} refused {name}'s login, so no reset was spent; {}",
+            sign_in_again(app)
+        ),
+        SpendFailure::RateLimited => {
+            format!("{service} asked hotswap to slow down, so no reset was spent on {name}; try again in a few minutes")
+        }
         SpendFailure::Unsure => {
             format!("The request to spend {name}'s reset failed, and the reset may have been spent")
         }
@@ -239,12 +280,15 @@ pub fn reset_spent(app: App, name: &AccountName, id: &str) -> String {
     format!("{app}: spent a banked reset ({id}) on {name}")
 }
 
-/// Why a login is marked signed out, as the log and the refusals say it.
-pub fn signed_out_reason(reason: SignedOutReason) -> &'static str {
+/// What a login whose refresh token ran out says, wherever it shows.
+const LOGIN_EXPIRED: &str = "login expired";
+
+/// Why a login is marked signed out, as the log says it.
+pub fn signed_out_reason(app: App, reason: SignedOutReason) -> String {
     match reason {
-        SignedOutReason::Rejected => "the service rejected it",
-        SignedOutReason::Expired => "login expired",
-        SignedOutReason::LoggedOut => "logged out",
+        SignedOutReason::Rejected => format!("{} rejected it", app.service().name()),
+        SignedOutReason::Expired => String::from(LOGIN_EXPIRED),
+        SignedOutReason::LoggedOut => String::from("logged out"),
     }
 }
 
@@ -252,19 +296,18 @@ pub fn signed_out_reason(reason: SignedOutReason) -> &'static str {
 /// signed out.
 pub fn signed_out_note(reason: SignedOutReason) -> &'static str {
     match reason {
-        SignedOutReason::Expired => signed_out_reason(reason),
+        SignedOutReason::Expired => LOGIN_EXPIRED,
         SignedOutReason::Rejected | SignedOutReason::LoggedOut => "signed out",
     }
 }
 
 /// The log line for a new signed-out mark.
 pub fn signed_out_log(app: App, name: &AccountName, reason: SignedOutReason) -> String {
-    signed_out_line(app, name, signed_out_reason(reason))
-}
-
-/// A signed-out login and how to sign in to it again, with `why` it is signed out.
-pub(crate) fn signed_out_line(app: impl Display, name: impl Display, why: &str) -> String {
-    format!("{app}: {name} is signed out ({why}); sign in to it again with hotswap {app} login")
+    format!(
+        "{app}: {name} is signed out ({}); {}",
+        signed_out_reason(app, reason),
+        sign_in_again(app)
+    )
 }
 
 fn app_title(app: App) -> &'static str {
@@ -276,13 +319,13 @@ fn app_title(app: App) -> &'static str {
 }
 
 /// Why hotswap can't switch to each account, the accounts with the same reason together, in the order they
-/// first come: `a: signed out (login expired) · b, c: out until Tue 10 AM`.
+/// first come: `a is signed out (login expired) · b, c are out until Tue 10 AM`.
 pub fn skip_reasons(skipped: &[(AccountName, Skip)], now: Timestamp, tz: &TimeZone) -> String {
     let mut reasons: Vec<(String, Vec<&str>)> = Vec::new();
     for (name, skip) in skipped {
         let reason = match skip {
-            Skip::SignedOut(SignedOutReason::Rejected) => String::from("signed out"),
-            Skip::SignedOut(reason) => format!("signed out ({})", signed_out_reason(*reason)),
+            Skip::SignedOut(SignedOutReason::Expired) => format!("signed out ({LOGIN_EXPIRED})"),
+            Skip::SignedOut(_) => String::from("signed out"),
             Skip::Out { back_at: Some(back) } => format!("out until {}", format_time(*back, now, tz)),
             Skip::Out { back_at: None } => String::from("out"),
         };
@@ -293,7 +336,10 @@ pub fn skip_reasons(skipped: &[(AccountName, Skip)], now: Timestamp, tz: &TimeZo
     }
     reasons
         .iter()
-        .map(|(reason, names)| format!("{}: {reason}", names.join(", ")))
+        .map(|(reason, names)| {
+            let verb = if names.len() == 1 { "is" } else { "are" };
+            format!("{} {verb} {reason}", names.join(", "))
+        })
         .collect::<Vec<_>>()
         .join(" · ")
 }
@@ -346,33 +392,74 @@ pub fn signed_in_out(
 /// A sign-in that worked, whose account the service hasn't confirmed yet.
 pub fn sign_in_unconfirmed(app: impl Display) -> String {
     format!(
-        "{app}: the sign-in worked, but hotswap couldn't confirm the account yet. Run hotswap {app} list in a moment."
+        "{app}: the sign-in worked, but hotswap can't tell which account it is yet; check again in a moment with hotswap {app} list"
     )
 }
 
 /// The warning when bringing something back after a switch failed, with what to run.
 pub fn restore_failed(app: App, restore: Restore) -> String {
     match restore {
-        Restore::Reopen => format!("{app}: couldn't reopen the {}. Open it yourself.", app_title(app)),
-        Restore::RestartDaemon => {
-            String::from("codex: couldn't restart Codex's background daemon. Run codex app-server daemon restart.")
-        }
+        // The app's own name says which app it is.
+        Restore::Reopen => format!("couldn't reopen the {}; open it yourself", app_title(app)),
+        Restore::RestartDaemon => String::from(
+            "codex: couldn't restart Codex's background process; restart it with codex app-server daemon restart",
+        ),
     }
 }
 
 /// The log line when a Codex thread couldn't be continued, with what to run instead.
 pub fn continue_failed(thread: &str) -> String {
-    format!("codex: couldn't continue thread {thread}. Run codex resume {thread}.")
+    format!("codex: couldn't continue thread {thread}; continue it with codex resume {thread}")
 }
 
-/// A failure the user can't fix from the message alone. The log has the details.
+/// A failure the user can't fix from the message alone. The log has the details, and a client that knows
+/// where the log is adds that (`see_log`).
 pub fn failed(what: &str) -> String {
-    format!("couldn't {what}; hotswap.log says why")
+    format!("couldn't {what}")
+}
+
+/// A failure whose details are in the log, with where the log is.
+pub fn see_log(failure: &str, log: &str) -> String {
+    format!("{failure}; the log says why: {log}")
+}
+
+/// Something wrong, and what fixes it. A one-line message joins them with `; `, and `doctor` puts the fix on
+/// its own line under the problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Advice {
+    pub problem: String,
+    pub fix: String,
+}
+
+impl Advice {
+    pub fn new(problem: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self {
+            problem: problem.into(),
+            fix: fix.into(),
+        }
+    }
+}
+
+impl Display for Advice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}; {}", self.problem, self.fix)
+    }
+}
+
+/// The daemon is another build of hotswap than the command, which can't count on what it answers. Every
+/// way a client finds that out says this.
+pub fn daemon_other_version() -> Advice {
+    Advice::new(
+        "the daemon is a different hotswap version",
+        "restart it with hotswap install",
+    )
 }
 
 /// The refusal to load state written by a newer hotswap.
 pub fn state_too_new(version: u32) -> String {
-    format!("state.json is from a newer hotswap (version {version}). Update hotswap, then restart the daemon.")
+    format!(
+        "hotswap's state was written by a newer hotswap (state version {version}); update hotswap with tools/install.sh"
+    )
 }
 
 /// A request whose kind the daemon doesn't know.
@@ -500,17 +587,14 @@ mod tests {
         };
         assert_eq!(
             refused(&overridden),
-            "claude-code: ANTHROPIC_API_KEY is set, so Claude Code bypasses the saved login. hotswap won't manage it \
-             until that's fixed."
+            "claude-code: ANTHROPIC_API_KEY is set, so Claude Code ignores your saved accounts; unset it to let \
+             hotswap switch Claude Code"
         );
         let unreadable = Refusal::SetupProblem {
             app: App::Codex,
             problem: SetupProblem::Unreadable("couldn't read config.toml".into()),
         };
-        assert_eq!(
-            refused(&unreadable),
-            "codex: couldn't read config.toml. hotswap won't manage it until that's fixed."
-        );
+        assert_eq!(refused(&unreadable), "codex: couldn't read config.toml");
     }
 
     #[test]
@@ -550,11 +634,28 @@ mod tests {
         );
         assert_eq!(
             refused(&Refusal::NameTaken { name: name("work") }),
-            "the name work is already taken"
+            "there's already an account named work"
         );
         assert_eq!(
-            refused(&Refusal::TooFewAccounts),
-            "Need at least 2 saved accounts. Log in to another account first."
+            refused(&Refusal::TooFewAccounts {
+                app: App::ClaudeCode,
+                saved: 1
+            }),
+            "claude-code: only one saved account; add another with hotswap claude-code login"
+        );
+        assert_eq!(
+            refused(&Refusal::TooFewAccounts {
+                app: App::Codex,
+                saved: 0
+            }),
+            "codex: no saved accounts; add one with hotswap codex login"
+        );
+        assert_eq!(
+            refused(&Refusal::ActiveLogin {
+                app: App::Codex,
+                name: name("spare")
+            }),
+            "codex: spare is in use; switch away first with hotswap codex next"
         );
     }
 
@@ -564,18 +665,17 @@ mod tests {
         for (refusal, expected) in [
             (
                 Refusal::DesktopResets,
-                "claude-desktop can't spend banked resets: they belong to the account, and Claude Code spends \
-                 them",
+                "claude-desktop can't spend resets; spend them from claude-code",
             ),
             (
                 Refusal::NoMatchingAccount {
                     account: "nobody".into(),
                 },
-                "No saved claude-code or codex account matches nobody",
+                "No saved account is named nobody",
             ),
             (
                 Refusal::AmbiguousAccount { account: "work".into() },
-                "work is saved for claude-code and codex",
+                "work is saved for claude-code and codex; name the app",
             ),
             (
                 Refusal::ResetsUnknown { name: work.clone() },
@@ -588,10 +688,19 @@ mod tests {
                     answer: "not_limited".into(),
                     reason: Some("not_limited".into()),
                 },
-                "No reset spent on work: the account isn't at a limit that reset clears (not limited)",
+                "No reset spent on work: the account isn't at a limit that reset clears",
+            ),
+            (
+                Refusal::ResetRefused {
+                    name: work.clone(),
+                    answer: "ineligible".into(),
+                    reason: Some("plan_not_eligible".into()),
+                },
+                "No reset spent on work: the account can't spend it (plan not eligible)",
             ),
             (
                 Refusal::ResetFailed {
+                    app: App::ClaudeCode,
                     name: work.clone(),
                     failure: SpendFailure::Unsure,
                 },
@@ -599,14 +708,23 @@ mod tests {
             ),
             (
                 Refusal::ResetFailed {
+                    app: App::ClaudeCode,
                     name: work.clone(),
                     failure: SpendFailure::RateLimited,
                 },
-                "The service asked hotswap to wait, so no reset was spent on work",
+                "Anthropic asked hotswap to slow down, so no reset was spent on work; try again in a few minutes",
+            ),
+            (
+                Refusal::ResetFailed {
+                    app: App::Codex,
+                    name: work.clone(),
+                    failure: SpendFailure::Rejected,
+                },
+                "OpenAI refused work's login, so no reset was spent; sign in again with hotswap codex login",
             ),
             (
                 Refusal::ReservedName { name: name("list") },
-                "list can't be an account's name: hotswap reset list is a command of its own",
+                "list can't be an account's name; pick another",
             ),
         ] {
             assert_eq!(refused(&refusal), expected);
@@ -707,7 +825,7 @@ mod tests {
             refused(&Refusal::CannotSaveLogin {
                 app: App::ClaudeDesktop
             }),
-            "claude-desktop: hotswap couldn't save the current login, so it changed nothing."
+            "claude-desktop: couldn't save the current login, so nothing changed"
         );
         assert_eq!(
             refused(&Refusal::AccountUnconfirmed { app: App::Codex }),
@@ -715,12 +833,15 @@ mod tests {
         );
         assert_eq!(
             refused(&Refusal::ApiKeyLogin),
-            "codex: that is an API-key login. hotswap manages only ChatGPT logins."
+            "codex: signed in with an API key; hotswap only switches ChatGPT accounts"
         );
-        assert_eq!(refused(&Refusal::NoCodexLogin), "codex login left no auth.json");
+        assert_eq!(
+            refused(&Refusal::NoCodexLogin),
+            "codex login finished without signing in; try again with hotswap codex login"
+        );
         assert_eq!(
             refused(&Refusal::NoSuchSignIn),
-            "The sign-in ended before it finished. Start it again."
+            "the sign-in ended before it finished; start it again"
         );
     }
 
@@ -728,7 +849,7 @@ mod tests {
     fn refusals_about_settings_say_what_to_do() {
         assert_eq!(
             refused(&Refusal::Setting(SettingsError::NoAutoSwap(App::ClaudeDesktop))),
-            "claude-desktop can't switch on its own, because it has no usage-limit hook"
+            "claude-desktop has no auto-swap; switch it by hand with hotswap claude-desktop next"
         );
     }
 
@@ -800,11 +921,11 @@ mod tests {
         };
         assert_eq!(
             refused(&signed_out(SignedOutReason::Expired, Some("w@x.com"))),
-            "codex: work is signed out (login expired). Run hotswap codex login and sign in as w@x.com."
+            "codex: work's login expired; sign in again with hotswap codex login as w@x.com"
         );
         assert_eq!(
             refused(&signed_out(SignedOutReason::Rejected, None)),
-            "codex: work is signed out (the service rejected it). Run hotswap codex login and sign in that account."
+            "codex: work is signed out; sign in again with hotswap codex login"
         );
     }
 
@@ -812,11 +933,15 @@ mod tests {
     fn a_new_signed_out_mark_logs_how_to_sign_in_again() {
         assert_eq!(
             signed_out_log(App::ClaudeCode, &name("work"), SignedOutReason::Expired),
-            "claude-code: work is signed out (login expired); sign in to it again with hotswap claude-code login"
+            "claude-code: work is signed out (login expired); sign in again with hotswap claude-code login"
         );
         assert_eq!(
             signed_out_log(App::Codex, &name("work"), SignedOutReason::LoggedOut),
-            "codex: work is signed out (logged out); sign in to it again with hotswap codex login"
+            "codex: work is signed out (logged out); sign in again with hotswap codex login"
+        );
+        assert_eq!(
+            signed_out_log(App::Codex, &name("work"), SignedOutReason::Rejected),
+            "codex: work is signed out (OpenAI rejected it); sign in again with hotswap codex login"
         );
     }
 
@@ -831,7 +956,7 @@ mod tests {
     fn an_app_that_did_not_quit_is_named() {
         assert_eq!(
             refused(&Refusal::AppDidNotQuit { app: App::Codex }),
-            "The Codex app did not quit. Quit it yourself and try again."
+            "the Codex app didn't quit; quit it yourself and try again"
         );
     }
 
@@ -851,8 +976,8 @@ mod tests {
                 skipped,
                 first_back: Some(back)
             }),
-            "No other claude-code account can take over: a: signed out (login expired) · b, c: out until 1:30 PM · \
-             d: signed out · e: out."
+            "claude-code: no other account can take over: a is signed out (login expired) · b, c are out until \
+             1:30 PM · d is signed out · e is out"
         );
     }
 
@@ -890,11 +1015,11 @@ mod tests {
     fn a_failed_restore_says_what_to_run() {
         assert_eq!(
             restore_failed(App::Codex, Restore::RestartDaemon),
-            "codex: couldn't restart Codex's background daemon. Run codex app-server daemon restart."
+            "codex: couldn't restart Codex's background process; restart it with codex app-server daemon restart"
         );
         assert_eq!(
             restore_failed(App::ClaudeDesktop, Restore::Reopen),
-            "claude-desktop: couldn't reopen the Claude desktop app. Open it yourself."
+            "couldn't reopen the Claude desktop app; open it yourself"
         );
     }
 
@@ -902,7 +1027,7 @@ mod tests {
     fn a_failed_continuation_says_how_to_resume_the_thread() {
         assert_eq!(
             continue_failed("t1"),
-            "codex: couldn't continue thread t1. Run codex resume t1."
+            "codex: couldn't continue thread t1; continue it with codex resume t1"
         );
     }
 
@@ -913,13 +1038,15 @@ mod tests {
                 app: App::ClaudeCode,
                 name: name("work")
             }),
-            "claude-code: work is the active login. Switch to another account first."
+            "claude-code: work is in use; switch away first with hotswap claude-code next"
         );
     }
 
     #[test]
     fn an_unconfirmed_sign_in_says_to_list_in_a_moment() {
-        assert!(sign_in_unconfirmed(App::ClaudeCode).ends_with("Run hotswap claude-code list in a moment."));
+        assert!(
+            sign_in_unconfirmed(App::ClaudeCode).ends_with("; check again in a moment with hotswap claude-code list")
+        );
     }
 
     #[test]

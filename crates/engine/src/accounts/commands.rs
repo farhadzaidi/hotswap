@@ -44,7 +44,7 @@ impl<P: Ports> Engine<P> {
             .map(|(saved, _)| saved.account.key.clone())
             .collect();
         if keys.len() < 2 {
-            return Err(Refusal::TooFewAccounts.into());
+            return Err(Refusal::TooFewAccounts { app, saved: keys.len() }.into());
         }
         let current = active.key().cloned();
         let actives = BTreeMap::from([(app, active)]);
@@ -54,7 +54,10 @@ impl<P: Ports> Engine<P> {
         let candidates = self.candidates(app, &reads);
         let now = self.now();
         let chosen = pick::next(&candidates, current.as_ref(), self.settings.early_switch(), now)
-            .map_err(|pick::TooFewAccounts| Refusal::TooFewAccounts)?
+            .map_err(|pick::TooFewAccounts| Refusal::TooFewAccounts {
+                app,
+                saved: candidates.len(),
+            })?
             .map(|candidate| candidate.key.clone());
         let Some(key) = chosen else {
             let others: Vec<Candidate> = candidates

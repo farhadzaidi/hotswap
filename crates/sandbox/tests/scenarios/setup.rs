@@ -67,15 +67,15 @@ async fn claude_code_requests_are_refused_when_the_client_names_an_override_vari
                 app: api::App::ClaudeCode,
                 problem: problem(
                     SetupProblemCode::Environment,
-                    "ANTHROPIC_API_KEY is set, so Claude Code bypasses the saved login"
+                    "ANTHROPIC_API_KEY is set, so Claude Code ignores your saved accounts; unset it to let hotswap switch Claude Code"
                 ),
             })
         ))
     );
     assert_eq!(
         refusal(refused),
-        "claude-code: ANTHROPIC_API_KEY is set, so Claude Code bypasses the saved login. hotswap won't manage it \
-         until that's fixed."
+        "claude-code: ANTHROPIC_API_KEY is set, so Claude Code ignores your saved accounts; unset it to let \
+         hotswap switch Claude Code"
     );
     assert_eq!(s.world.active_handle(CODE).as_deref(), Some("personal"));
     let switched = s.request(use_work(environment(&["HOME", "PATH"]))).await;
@@ -97,7 +97,7 @@ async fn every_request_that_changes_an_app_is_refused_while_its_files_have_a_pro
     for request in changing_requests(App::Codex) {
         assert_eq!(
             refusal(s.request(request).await),
-            "codex: CODEX_HOME stores logins in the keyring. hotswap won't manage it until that's fixed."
+            "codex: Codex keeps its login in the system keyring, which hotswap can't switch; remove cli_auth_credentials_store = \"keyring\" from Codex's config.toml"
         );
     }
 
@@ -175,10 +175,7 @@ async fn a_setup_that_cant_be_read_is_a_problem_with_the_reason() {
 
     let refused = s.next(App::Codex).await;
 
-    assert_eq!(
-        refusal(refused),
-        "codex: Codex's config.toml isn't valid TOML. hotswap won't manage it until that's fixed."
-    );
+    assert_eq!(refusal(refused), "codex: Codex's config.toml isn't valid TOML");
 }
 
 #[tokio::test]
@@ -219,7 +216,7 @@ async fn each_apps_entry_carries_its_setup_problem_as_the_client_runs_it() {
                 api::App::ClaudeCode,
                 Some(problem(
                     SetupProblemCode::Environment,
-                    "CLAUDE_CONFIG_DIR is set, so Claude Code bypasses the saved login"
+                    "CLAUDE_CONFIG_DIR is set, so Claude Code ignores your saved accounts; unset it to let hotswap switch Claude Code"
                 ))
             ),
             (
@@ -233,7 +230,7 @@ async fn each_apps_entry_carries_its_setup_problem_as_the_client_runs_it() {
                 api::App::Codex,
                 Some(problem(
                     SetupProblemCode::Keyring,
-                    "CODEX_HOME stores logins in the keyring"
+                    "Codex keeps its login in the system keyring, which hotswap can't switch; remove cli_auth_credentials_store = \"keyring\" from Codex's config.toml"
                 ))
             ),
         ]

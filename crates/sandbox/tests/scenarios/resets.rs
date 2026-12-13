@@ -454,7 +454,7 @@ async fn a_name_saved_for_both_claude_code_and_codex_needs_the_app() {
     let reply = s.request(reset(None, "work", None)).await;
     let error = reply.unwrap_err();
     assert_eq!(error.code, ErrorCode::AmbiguousAccount);
-    assert_eq!(error.message, "work is saved for claude-code and codex");
+    assert_eq!(error.message, "work is saved for claude-code and codex; name the app");
     assert_eq!(
         error.details,
         Some(ErrorDetails::AmbiguousAccount {
@@ -470,7 +470,11 @@ async fn the_desktop_app_spends_no_resets_and_says_to_use_claude_code() {
         let reply = s.request(request).await;
         let error = reply.unwrap_err();
         assert_eq!(error.code, ErrorCode::NotSupported);
-        assert!(error.message.contains("Claude Code spends them"), "{}", error.message);
+        assert!(
+            error.message.contains("spend them from claude-code"),
+            "{}",
+            error.message
+        );
     }
 }
 

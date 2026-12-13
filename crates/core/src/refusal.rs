@@ -48,8 +48,11 @@ pub enum Refusal {
         app: App,
         name: AccountName,
     },
-    /// Choosing an account needs at least two saved logins.
-    TooFewAccounts,
+    /// Choosing an account needs at least two saved logins; the app has `saved`.
+    TooFewAccounts {
+        app: App,
+        saved: usize,
+    },
     /// No other account has room: why not for each, in saved order, and when the first one is back.
     NoAccountWithRoom {
         app: App,
@@ -117,6 +120,7 @@ pub enum Refusal {
     },
     /// The request to spend failed.
     ResetFailed {
+        app: App,
         name: AccountName,
         failure: SpendFailure,
     },

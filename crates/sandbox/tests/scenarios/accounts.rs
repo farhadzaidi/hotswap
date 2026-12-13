@@ -88,7 +88,7 @@ async fn rename_refuses_a_name_already_taken() {
         reply.as_ref().map_err(|error| error.code).err(),
         Some(ErrorCode::NameTaken)
     );
-    assert_eq!(refusal(reply), "the name personal is already taken");
+    assert_eq!(refusal(reply), "there's already an account named personal");
 }
 
 #[tokio::test]
@@ -99,10 +99,7 @@ async fn rename_refuses_list_which_reset_list_keeps() {
         reply.as_ref().map_err(|error| error.code).err(),
         Some(ErrorCode::NameTaken)
     );
-    assert_eq!(
-        refusal(reply),
-        "list can't be an account's name: hotswap reset list is a command of its own"
-    );
+    assert_eq!(refusal(reply), "list can't be an account's name; pick another");
 }
 
 #[tokio::test]
@@ -124,7 +121,7 @@ async fn remove_refuses_the_active_login() {
     );
     assert_eq!(
         refusal(reply),
-        "claude-code: personal is the active login. Switch to another account first."
+        "claude-code: personal is in use; switch away first with hotswap claude-code next"
     );
     assert!(s.world.saved_login(App::ClaudeCode, "personal").is_some());
 }
@@ -194,7 +191,7 @@ async fn the_desktop_app_has_no_auto_swap_setting() {
     );
     assert_eq!(
         refusal(reply),
-        "claude-desktop can't switch on its own, because it has no usage-limit hook"
+        "claude-desktop has no auto-swap; switch it by hand with hotswap claude-desktop next"
     );
 }
 

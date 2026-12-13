@@ -198,7 +198,7 @@ pub fn hotswap_section(facts: &HotswapFacts) -> Section {
     checks.push(match &facts.daemon {
         Daemon::Running => pass("the daemon is running"),
         Daemon::NotRunning => fail("the daemon isn't running, so the hooks do nothing; run hotswap list to start it"),
-        Daemon::OtherVersion => fail("the daemon runs another version of hotswap; restart it with hotswap install"),
+        Daemon::OtherVersion => fail(messages::daemon_other_version().to_string()),
         Daemon::OtherBuild(version) => warn(format!(
             "the daemon runs another build of hotswap ({version}); restart it with hotswap install"
         )),
@@ -379,9 +379,14 @@ fn account_checks(app: App, report: &AppReport, now: Timestamp, tz: &TimeZone, c
         }
         if let Some(mark) = &account.signed_out {
             // A reason from a newer daemon shows in the daemon's own words.
-            let why: &str = model::SignedOutReason::try_from(mark.reason)
-                .map_or(&mark.message, |reason| messages::signed_out_reason(reason));
-            checks.push(fail(messages::signed_out_line(app, name, why)));
+            let why = model::SignedOutReason::try_from(mark.reason).map_or_else(
+                |_| mark.message.clone(),
+                |reason| messages::signed_out_reason(app, reason),
+            );
+            checks.push(fail(format!(
+                "{app}: {name} is signed out ({why}); {}",
+                messages::sign_in_again(app)
+            )));
         } else if let Some(at) = account.expires_at.map(Timestamp::from) {
             let date = format_date(at, tz);
             if at <= now {
@@ -762,10 +767,7 @@ mod tests {
     #[test]
     fn codex_without_its_command_shows_only_that_with_or_without_a_daemon() {
         let mut facts = codex_unapproved(Version::NotFound);
-        let expected = [
-            "codex",
-            "  ! codex isn't installed: there's no codex command on your PATH; install it to use codex with hotswap",
-        ];
+        let expected = ["codex", "  ! codex isn't installed (no codex command on your PATH)"];
         let section = app_section(&facts, now(), &TimeZone::UTC);
         assert_eq!(lines(&section), expected);
         assert!(passed(&[section]));
@@ -809,8 +811,7 @@ mod tests {
             lines(&section),
             [
                 "claude-code",
-                "  ! claude-code isn't installed: there's no claude command on your PATH; install it to use \
-                 claude-code with hotswap",
+                "  ! claude-code isn't installed (no claude command on your PATH)",
             ]
         );
         assert!(passed(&[section]));
@@ -867,7 +868,7 @@ mod tests {
         assert_eq!(
             texts(&section, Mark::Fail),
             [
-                "claude-code: old is signed out (login expired); sign in to it again with hotswap claude-code login",
+                "claude-code: old is signed out (login expired); sign in again with hotswap claude-code login",
                 "gone's login expired on Nov 7; sign in to it again with hotswap claude-code login",
                 "mixed's saved login belongs to another account; run hotswap claude-code remove mixed, then sign in \
                  to it again with hotswap claude-code login",
@@ -931,7 +932,7 @@ mod tests {
         let section = app_section(&app_facts(App::Codex, report), now(), &TimeZone::UTC);
         assert_eq!(
             texts(&section, Mark::Fail),
-            ["codex: work is signed out (suspended); sign in to it again with hotswap codex login"]
+            ["codex: work is signed out (suspended); sign in again with hotswap codex login"]
         );
     }
 

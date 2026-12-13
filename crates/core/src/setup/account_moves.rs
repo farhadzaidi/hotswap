@@ -179,7 +179,7 @@ pub fn gaps<'a>(config: &Map<String, Value>, saved: impl IntoIterator<Item = &'a
 
 /// Claude Code settings whose `env` isn't an object of variables. hotswap then leaves the file alone.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("{ENV_KEY} isn't an object of variables")]
+#[error("\"{ENV_KEY}\" isn't an object of variables; fix it, then run hotswap install again")]
 pub struct EnvShapeError;
 
 /// Whether Claude Code's settings turn the session-account dialog off in every session.

@@ -140,9 +140,13 @@ fn list_shows_each_apps_setup_problem_instead_of_its_other_notes() {
     assert_eq!(
         notes,
         [
-            "! code: ANTHROPIC_API_KEY is set, so Claude Code bypasses the saved login".to_owned(),
+            "! code: ANTHROPIC_API_KEY is set, so Claude Code ignores your saved accounts; unset it to let hotswap \
+             switch Claude Code"
+                .to_owned(),
             format!("! claude-desktop: not installed at {}", machine.desktop_app().display()),
-            "! CODEX_HOME stores logins in the keyring".to_owned(),
+            "! Codex keeps its login in the system keyring, which hotswap can't switch; remove \
+             cli_auth_credentials_store = \"keyring\" from Codex's config.toml"
+                .to_owned(),
         ]
     );
     assert!(!run.stdout.contains("no saved accounts"), "{run:?}");
@@ -200,7 +204,7 @@ fn a_daemon_of_another_version_is_reported_with_how_to_fix_it() {
     assert_eq!(run.code, Some(1));
     assert_eq!(
         run.stderr,
-        "hotswap: the daemon runs another version of hotswap; restart it with hotswap install\n"
+        "hotswap: the daemon is a different hotswap version; restart it with hotswap install\n"
     );
     old_daemon.join().unwrap();
 }
@@ -220,7 +224,7 @@ fn errors_print_one_line_and_exit_1() {
         ),
         (
             "claude-desktop auto off",
-            "claude-desktop can't switch on its own, because it has no usage-limit hook",
+            "claude-desktop has no auto-swap; switch it by hand with hotswap claude-desktop next",
         ),
     ] {
         let run = machine.run(args);
@@ -250,11 +254,11 @@ fn auto_shows_and_sets_auto_swap() {
     let machine = Machine::new();
     assert_eq!(
         machine.run("codex auto off").stdout,
-        "auto-swap default: on\nclaude-code: on (default)\ncodex: off\n"
+        "auto-swap default: on\nclaude-code: on (follows the default)\ncodex: off\n"
     );
     assert_eq!(
         machine.run("auto off").stdout,
-        "auto-swap default: off\nclaude-code: off (default)\ncodex: off\n"
+        "auto-swap default: off\nclaude-code: off (follows the default)\ncodex: off\n"
     );
 }
 
@@ -520,7 +524,7 @@ fn a_daemon_that_lacks_a_request_the_command_sends_is_reported_with_how_to_fix_i
     assert_eq!(run.code, Some(1));
     assert_eq!(
         run.stderr,
-        "hotswap: the daemon can't handle accounts.list; restart it with hotswap install\n"
+        "hotswap: the daemon is a different hotswap version; restart it with hotswap install\n"
     );
     old_daemon.join().unwrap();
 }

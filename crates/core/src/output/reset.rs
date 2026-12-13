@@ -205,10 +205,10 @@ pub fn refused(error: &ApiError, name: &str, style: Style, now: Timestamp, tz: &
             }
         }
         (ErrorCode::ResetsUnknown, _) => vec![Step::act("try again in a minute")],
-        (ErrorCode::ResetFailed, _) => vec![
-            Step::run(format!("hotswap reset list {name}")),
-            Step::act("check it before trying again: the reset may have been spent"),
-        ],
+        // The headline says the reset may have been spent.
+        (ErrorCode::ResetFailed, _) => vec![Step::act(format!(
+            "check with hotswap reset list {name} before trying again"
+        ))],
         (ErrorCode::AmbiguousAccount, Some(ErrorDetails::AmbiguousAccount { apps })) => apps
             .iter()
             .filter(|&&app| App::try_from(app).is_ok())
@@ -534,8 +534,8 @@ mod tests {
                 ErrorCode::ResetFailed,
                 "The request to spend work's reset failed",
                 None
-            ))[0],
-            "    Next:  hotswap reset list work"
+            )),
+            ["    Next:  check with hotswap reset list work before trying again"]
         );
         assert_eq!(
             report(&error(ErrorCode::NoResets, "work has no banked resets", None)),

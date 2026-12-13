@@ -10,6 +10,7 @@ use super::resets::{Held, Holder, ResetTable, wrap_parts};
 use super::rows::{Row, sorted_sections};
 use super::{INDENT, WIDTH};
 use crate::output::checklist::{Report, Step};
+use crate::output::messages::{no_such_account, sentence};
 use crate::output::style::{Color, Style};
 
 /// The room between a section's title and its legend.
@@ -32,7 +33,7 @@ pub fn render_resets(
     let named = |row: &&Row<'_>| name.is_none_or(|name| row.account.name == name);
     if name.is_some() && !sections.iter().flat_map(|(_, rows)| rows).any(|row| named(&row)) {
         let report = Report {
-            headline: format!("No saved account is named {}", name.unwrap_or_default()),
+            headline: sentence(&no_such_account(name.unwrap_or_default())),
             details: Vec::new(),
             next: vec![Step::run("hotswap list")],
         };

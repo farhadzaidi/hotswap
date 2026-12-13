@@ -27,8 +27,8 @@ fn main() -> ExitCode {
             .ok()
             .and_then(|env| local::absence(&env, app))
     };
-    let parsed = match cli::parse(std::env::args_os(), &environment, &absence) {
-        Ok(parsed) => parsed,
+    let action = match cli::parse(std::env::args_os(), &environment, &absence) {
+        Ok(action) => action,
         Err(cli::Refused::NotInstalled(lines)) => {
             for line in &lines {
                 eprintln!("hotswap: {line}");
@@ -37,10 +37,7 @@ fn main() -> ExitCode {
         }
         Err(error) => return fail(&error),
     };
-    for note in &parsed.notes {
-        eprintln!("{note}");
-    }
-    let result = match parsed.action {
+    let result = match action {
         Action::Print(text) => {
             output::print(&text);
             Ok(())

@@ -98,23 +98,24 @@ pub fn text(outcome: &Outcome) -> Text {
     }
 }
 
-/// The result of a switch, with the email and the known windows when there are any.
+/// The result of a switch, with the email and the known windows, when there are any, in one parenthesis.
 fn switched(app: api::App, account: &AccountEntry) -> String {
-    let email = account
-        .email
-        .as_ref()
-        .map(|email| format!(" ({email})"))
-        .unwrap_or_default();
     let usage = match &account.usage {
-        Usage::Known(usage) if !usage.windows.is_empty() => format!(" ({})", short_usage(usage)),
-        _ => String::new(),
+        Usage::Known(usage) if !usage.windows.is_empty() => Some(short_usage(usage)),
+        _ => None,
+    };
+    let details: Vec<String> = account.email.iter().cloned().chain(usage).collect();
+    let details = if details.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", details.join(" · "))
     };
     let codex = if app == api::App::Codex {
-        "\nCodex sessions already running in a terminal keep the account they started with."
+        "\nRunning codex sessions keep their account until you restart them."
     } else {
         ""
     };
-    format!("{}: switched to {}{email}{usage}{codex}", app_name(app), account.name)
+    format!("{}: switched to {}{details}{codex}", app_name(app), account.name)
 }
 
 /// What to do once the desktop app is open at its sign-in screen.
@@ -128,7 +129,11 @@ fn desktop_sign_in() -> String {
 pub fn auto_swap_status(auto_swap: &AutoSwapSettings) -> Vec<String> {
     let mut lines = vec![format!("auto-swap default: {}", on_off(auto_swap.default))];
     for app in auto_swap.apps.iter().filter(|app| App::try_from(app.app).is_ok()) {
-        let source = if app.follows_default { " (default)" } else { "" };
+        let source = if app.follows_default {
+            " (follows the default)"
+        } else {
+            ""
+        };
         lines.push(format!("{}: {}{source}", app_name(app.app), on_off(app.on)));
     }
     lines
@@ -167,7 +172,7 @@ mod tests {
         };
         assert_eq!(
             text(&switch(api::App::ClaudeCode, work)).lines,
-            ["claude-code: switched to work (w@x.com) (5h 18%, 7d 40%)"]
+            ["claude-code: switched to work (w@x.com · 5h 18%, 7d 40%)"]
         );
         let unknown = account(
             "work",
@@ -191,9 +196,7 @@ mod tests {
         );
         assert_eq!(
             text(&switch(api::App::Codex, work)).lines,
-            [
-                "codex: switched to work\nCodex sessions already running in a terminal keep the account they started with."
-            ]
+            ["codex: switched to work\nRunning codex sessions keep their account until you restart them."]
         );
     }
 
@@ -340,7 +343,11 @@ mod tests {
         };
         assert_eq!(
             auto_swap_status(&auto_swap),
-            ["auto-swap default: on", "claude-code: on (default)", "codex: off"]
+            [
+                "auto-swap default: on",
+                "claude-code: on (follows the default)",
+                "codex: off"
+            ]
         );
     }
 }

@@ -32,7 +32,7 @@ fn a_switch_restores_the_saved_entries_byte_for_byte_with_their_cookies_and_drop
     assert!(run.succeeded(), "{run:?}");
     assert!(
         run.stdout
-            .starts_with("claude-desktop: switched to work (work@example.com)"),
+            .starts_with("claude-desktop: switched to work (work@example.com"),
         "{run:?}"
     );
     assert_eq!(homes.claude_desktop_entries(), work);

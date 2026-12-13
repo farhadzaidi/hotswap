@@ -57,8 +57,7 @@ async fn signed_out_marks_from_version_1_keep_their_reasons_and_messages() {
     assert_eq!(reason(&s, App::ClaudeCode, 0), Some(SignedOutReason::Rejected));
     assert_eq!(
         refusal(s.use_account(App::ClaudeCode, "work").await),
-        "claude-code: work is signed out (the service rejected it). Run hotswap claude-code login and sign in as \
-         work@example.com."
+        "claude-code: work is signed out; sign in again with hotswap claude-code login as work@example.com"
     );
     let state = state_json(&s.world);
     assert_eq!(state["version"], 2);
@@ -100,6 +99,6 @@ async fn a_codex_logout_from_version_1_keeps_its_reason() {
     assert_eq!(reason(&s, App::Codex, 1), Some(SignedOutReason::LoggedOut));
     assert_eq!(
         refusal(s.use_account(App::Codex, "personal").await),
-        "codex: personal is signed out (logged out). Run hotswap codex login and sign in as personal@example.com."
+        "codex: personal is signed out; sign in again with hotswap codex login as personal@example.com"
     );
 }

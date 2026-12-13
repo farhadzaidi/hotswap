@@ -147,7 +147,7 @@ pub struct Endpoints {
 /// A setting that breaks a rule.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SettingsError {
-    #[error("claude-desktop can't switch on its own, because it has no usage-limit hook")]
+    #[error("claude-desktop has no auto-swap; switch it by hand with hotswap claude-desktop next")]
     NoAutoSwap(App),
     #[error(
         "debug.early_switch must be from {min} to {max}, or \"off\", not {0}",

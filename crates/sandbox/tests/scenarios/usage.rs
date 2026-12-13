@@ -307,7 +307,8 @@ async fn a_rejected_login_is_marked_signed_out_and_logged_once() {
         Some(SignedOutReason::Rejected)
     );
     assert_eq!(
-        s.log_count("claude-code: work is signed out (the service rejected it); sign in to it again with hotswap claude-code login"
+        s.log_count(
+            "claude-code: work is signed out (Anthropic rejected it); sign in again with hotswap claude-code login"
         ),
         1
     );
@@ -321,7 +322,7 @@ async fn a_signed_out_mark_is_cleared_by_a_live_read_but_not_by_a_cached_one() {
     s.world.log_out(App::Codex);
     s.login_file_changed(App::Codex).await;
     assert_eq!(
-        s.log_count("codex: personal is signed out (logged out); sign in to it again with hotswap codex login"),
+        s.log_count("codex: personal is signed out (logged out); sign in again with hotswap codex login"),
         1
     );
     assert_eq!(

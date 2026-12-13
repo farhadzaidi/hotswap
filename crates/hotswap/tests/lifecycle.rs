@@ -276,8 +276,7 @@ fn without_codex_install_still_writes_its_hook_but_install_and_doctor_say_nothin
 }
 
 /// What every command says of Codex when there's no `codex` to run.
-const CODEX_NOT_INSTALLED: &str =
-    "codex isn't installed: there's no codex command on your PATH; install it to use codex with hotswap";
+const CODEX_NOT_INSTALLED: &str = "codex isn't installed (no codex command on your PATH)";
 
 #[test]
 fn without_codex_list_login_and_doctor_all_say_it_isnt_installed_in_the_same_words() {
@@ -315,8 +314,7 @@ fn without_codex_list_login_and_doctor_all_say_it_isnt_installed_in_the_same_wor
 }
 
 /// What every command says of Claude Code when there's no `claude` to run.
-const CLAUDE_CODE_NOT_INSTALLED: &str = "claude-code isn't installed: there's no claude command on your PATH; \
-                                         install it to use claude-code with hotswap";
+const CLAUDE_CODE_NOT_INSTALLED: &str = "claude-code isn't installed (no claude command on your PATH)";
 
 #[test]
 fn without_claude_install_list_login_and_doctor_all_say_claude_code_isnt_installed_in_the_same_words() {
@@ -408,7 +406,7 @@ fn without_codex_its_saved_logins_can_still_be_renamed_and_removed() {
 }
 
 #[test]
-fn reset_without_an_app_leaves_out_an_absent_app_with_a_note_and_spends_with_the_other() {
+fn reset_without_an_app_leaves_out_an_absent_app_unmentioned_and_spends_with_the_other() {
     let machine = two_codex_accounts();
     // `work` is saved for Claude Code too, which would make `reset work` ask which app.
     machine.claude_code_signs_in(WORK);
@@ -422,7 +420,7 @@ fn reset_without_an_app_leaves_out_an_absent_app_with_a_note_and_spends_with_the
     let run = machine.run("reset work");
 
     assert!(run.succeeded(), "{run:?}");
-    assert_eq!(run.stderr, format!("{CODEX_NOT_INSTALLED}\n"));
+    assert_eq!(run.stderr, "");
     // Anthropic says what it cleared, so Claude Code spent it.
     assert!(
         run.stdout

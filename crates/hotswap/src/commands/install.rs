@@ -7,6 +7,7 @@ use hotswap_adapters::service::{BackgroundService, ServiceSpec};
 use hotswap_adapters::{Env, PasswordStore, read_app_json, write_app_json};
 use hotswap_core::model::App;
 use hotswap_core::output::install::{self as text, DaemonStop, Installed, Uninstalled};
+use hotswap_core::output::messages;
 use hotswap_core::setup::account_moves::{self, EnvShapeError};
 use hotswap_core::setup::hook_files::{self, Platform, Program, ShapeError};
 use hotswap_engine::ports::PortError;
@@ -42,7 +43,8 @@ pub enum InstallError {
         #[source]
         source: LoadError,
     },
-    #[error("the daemon answered something unexpected")]
+    /// The daemon answered with a result of another kind, so it is another build.
+    #[error("{}", messages::daemon_other_version())]
     Unexpected,
 }
 
@@ -87,7 +89,7 @@ pub fn install(
     // A running daemon may be an older build; the next request starts the new one. One of another
     // version can't be asked, but the service manager stops it below.
     match client.shut_down() {
-        Ok(_) | Err(ClientError::OtherVersion | ClientError::Lacks(_)) => {}
+        Ok(_) | Err(ClientError::OtherVersion) => {}
         Err(error) => return Err(error.into()),
     }
     if !options.no_service {
@@ -159,7 +161,7 @@ pub fn uninstall(
     let daemon = match client.shut_down() {
         Ok(true) => DaemonStop::Stopped,
         Ok(false) => DaemonStop::NotRunning,
-        Err(ClientError::OtherVersion | ClientError::Lacks(_)) if !purge => DaemonStop::OtherVersion,
+        Err(ClientError::OtherVersion) if !purge => DaemonStop::OtherVersion,
         // The daemon owns the files a purge deletes, so it must be gone first.
         Err(error) => return Err(error.into()),
     };

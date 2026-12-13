@@ -160,7 +160,7 @@ impl<P: Ports> Engine<P> {
         } else {
             let Some(identity) = self.confirm_new(&login, &key, identity).await else {
                 self.log(&format!(
-                    "{app}: couldn't confirm whose the active login is, so it isn't saved"
+                    "{app}: couldn't tell which account is signed in, so it isn't saved yet"
                 ));
                 return Ok(Active::Unknown(Some(login)));
             };

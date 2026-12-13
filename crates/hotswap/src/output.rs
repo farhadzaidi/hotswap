@@ -101,9 +101,9 @@ fn text(reply: &Reply, view: &View, format: &Format, env: &Env) -> Result<Text, 
             let saved = local::settings(env).map(|saved| saved.debug).unwrap_or_default();
             Ok(lines(messages::debug_status(&debug_settings(settings, saved))))
         }
-        (View::List { .. } | View::ResetList { .. } | View::AutoSwap | View::Debug, _) => Err(Failed::Message(
-            String::from("the daemon answered with a result this hotswap can't show; restart it with hotswap install"),
-        )),
+        (View::List { .. } | View::ResetList { .. } | View::AutoSwap | View::Debug, _) => {
+            Err(Failed::Message(messages::daemon_other_version().to_string()))
+        }
     }
 }
 
@@ -289,7 +289,7 @@ mod tests {
             shown
                 .lines
                 .iter()
-                .any(|line| line.starts_with("  ! codex isn't installed: ")),
+                .any(|line| line.starts_with("  ! codex isn't installed (")),
             "{:?}",
             shown.lines
         );

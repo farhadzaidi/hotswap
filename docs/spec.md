@@ -88,8 +88,11 @@ code or test names. A retired ID is never used again, and neither are the retire
   matter where Claude Code runs, in a shell or a host, not in the daemon's environment, so a client
   passes the names of the variables that are set where it runs (`API-30`). A setup that can't be read
   counts as a problem too.
-  - `use`, `next`, `rename`, `remove`, `reset`, and `login` refuse with one line:
-    `<app>: <problem>. hotswap won't manage it until that's fixed.` A problem that makes the app absent
+  - `use`, `next`, `rename`, `remove`, `reset`, and `login` refuse with one line, `<app>: <problem>`,
+    whose problem says what fixes it where something can: `ANTHROPIC_API_KEY is set, so Claude Code
+    ignores your saved accounts; unset it to let hotswap switch Claude Code`, or `Codex keeps its login in
+    the system keyring, which hotswap can't switch; remove cli_auth_credentials_store = "keyring" from
+    Codex's config.toml`. A problem that makes the app absent
     has nothing to fix, so only `use`, `next`, `reset`, and `login`, which act on its live login, refuse
     it, with its absence line instead, and say it before they ask the daemon. `rename` and `remove`
     change only hotswap's records, which outlive the app, so they go ahead (`INST-06`).
@@ -476,8 +479,8 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **RESET-14** `hotswap reset <name> [<kind|id>]` without an app spends with the app that can spend
   resets and has the account saved: `claude-code` or `codex`. A name saved for both is refused, naming
   both commands. A name saved only for `claude-desktop` gets `RESET-08`'s refusal. An app of the two
-  that isn't installed here is left out, with its absence line as a note, and the other one spends
-  (`INST-06`).
+  that isn't installed here is left out without a word, since the command didn't ask about it, and the
+  other one spends (`INST-06`).
 - **RESET-15** A spent reset gives the account room, and hotswap follows up as when an account comes back,
   only while the app's auto-swap is on. With auto-swap off, nothing follows: no switch, no wake, and no
   continued thread. The command says `Stayed on <active>: auto-swap is off` when the account isn't the
@@ -567,8 +570,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
 
   Then the weekly reset can win a near tie (`PICK-06`). When no other account has room, hotswap does
   not switch.
-- **PICK-02** Choosing needs at least two saved logins for the app. Otherwise hotswap says:
-  "Need at least 2 saved accounts. Log in to another account first."
+- **PICK-02** Choosing needs at least two saved logins for the app. Otherwise hotswap says
+  `<app>: only one saved account; add another with hotswap <app> login`, or with none,
+  `<app>: no saved accounts; add one with hotswap <app> login`.
 - **PICK-04** When every account is out, the first one back is the account whose full windows reset
   soonest. hotswap names that time in messages and uses it for `WAIT`.
 - **PICK-05** A choice for `claude-code` or `claude-desktop` spares the account the other Claude app was
@@ -611,9 +615,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
   switch (`SWITCH-08`).
 - **SWITCH-04** hotswap waits up to 20 seconds for an app to quit. If the app is still running, the
   switch fails with "The <app> did not quit. Quit it yourself and try again."
-- **SWITCH-05** The success message is `<app>: switched to <name> (<email>) (5h 18%, 7d 40%)`,
-  including the windows that are known. For `codex`, it adds that Codex sessions already running in
-  a terminal keep the account they started with. When a step 5 action fails, hotswap prints a warning
+- **SWITCH-05** The success message is `<app>: switched to <name> (<email> · 5h 18%, 7d 40%)`,
+  including the windows that are known. For `codex`, it adds that running Codex sessions keep their
+  account (`CODEX-04`). When a step 5 action fails, hotswap prints a warning
   that says what to run, such as `codex app-server daemon restart`.
 - **SWITCH-06** hotswap makes one switch at a time, across every command and hook.
 - **SWITCH-07** `hotswap <app> next` switches to the account that `PICK-01` chooses. When no other
@@ -628,14 +632,12 @@ hotswap shows them in the list and spends one on request. It never spends one on
   - It is skipped when the outgoing login wasn't a saved account's, or is the target.
   - It is skipped when the login is the app's login again by the time the step runs (`LOGIN-07`).
   - A renewal the token endpoint rejects marks the login expired (`OUT-01`). Any other failure is only
-    logged: `claude-code: <name>'s login wasn't renewed after the switch (<reason>), so sessions still on
-    it stay there until they restart`. A renewal that goes through is logged too: `claude-code: renewed
-    <name>'s login, so sessions still on it move to the active account`.
+    logged: `claude-code: sessions still on <name> stay on it until they restart (<reason>)`. A renewal
+    that goes through is logged too: `claude-code: moved sessions still on <name> to the account in use`.
 - **SWITCH-09** Why hotswap can't switch to an account reads, for each other saved account without room:
-  `signed out`, with the reason when it isn't a plain rejection (`signed out (login expired)`,
-  `signed out (logged out)`), else `out until <time>` when its full windows' reset is known (`PICK-04`),
-  else `out`. Accounts with the same reason share it, in saved order:
-  `a: signed out (login expired) · b, c: out until Tue 10 AM`.
+  `signed out`, with the reason only when the login expired (`signed out (login expired)`), else
+  `out until <time>` when its full windows' reset is known (`PICK-04`), else `out`. Accounts with the
+  same reason share it, in saved order: `a is signed out (login expired) · b, c are out until Tue 10 AM`.
 
 ## Signing in (`SIGNIN`)
 
@@ -676,7 +678,7 @@ hotswap shows them in the list and spends one on request. It never spends one on
   terminal and browser, or a host's window. The daemon saves the outgoing login before it, and reads
   and saves the new login after it, so no login crosses the API (`API-21`). The CLI and hosts use the
   same steps (`API-59`–`API-65`). `login` refuses an app that isn't installed here with its absence
-  line before it begins (`INST-06`), such as `codex isn't installed: …`. When the program the daemon
+  line before it begins (`INST-06`), such as `codex isn't installed (…)`. When the program the daemon
   names still isn't there to run, `login` cancels the sign-in and fails with the same line.
 - **SIGNIN-05** A sign-in can land on an account that is already out, and the app's next turn would
   then fail at its limit. So when a `claude-code` or `codex` sign-in finishes, hotswap reads the new
@@ -720,8 +722,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
   - is skipped by `next` and auto-swap.
 - **OUT-05** The mark clears when you sign in to the account again, or when a live usage read with the
   login works. A cached reading never clears it.
-- **OUT-06** hotswap logs each new mark once: `<app>: <name> is signed out (<reason>); sign in to it
-  again with hotswap <app> login`.
+- **OUT-06** hotswap logs each new mark once: `<app>: <name> is signed out (<reason>); sign in again
+  with hotswap <app> login`. The reason names the service that refused the login (`Anthropic rejected
+  it`, `OpenAI rejected it`), or is `login expired` or `logged out`.
 
 ## Claude Code usage limits (`LIMIT`)
 
@@ -946,7 +949,8 @@ session until you answer it. So hotswap switches before the active account reach
   The Codex app and its daemon read the login once, when they start. In testing, the daemon kept a
   revoked login for an hour until it restarted.
 - **CODEX-04** Codex sessions already running in a terminal keep the account they started with. New
-  Codex runs and the app use the new account.
+  Codex runs and the app use the new account. A Codex switch says so under its line: `Running codex
+  sessions keep their account until you restart them.`
 - **CODEX-05** hotswap continues a Codex thread that stopped at a usage limit. It does so when the
   transcript shows the limit, and an account became usable (`CODEX-10`) since it last continued that
   thread:
@@ -1085,9 +1089,10 @@ session until you answer it. So hotswap switches before the active account reach
   - `rename`: `renamed <old> to <new>`.
   - `remove`: `<app>: removed <name>`.
   - `login`: `<app>: saved <name>` or `<app>: updated <name>`.
-  - `auto`: `auto-swap default: on`, then one line per auto-swap app, `<app>: on (default)` or
-    `<app>: off`.
-  - `claude-desktop auto` is refused: it can't switch on its own, because it has no usage-limit hook.
+  - `auto`: `auto-swap default: on`, then one line per auto-swap app, `<app>: on (follows the default)`
+    or `<app>: off`.
+  - `claude-desktop auto` is refused: `claude-desktop has no auto-swap; switch it by hand with hotswap
+    claude-desktop next`.
 
 ## The list (`LIST`)
 
@@ -1166,7 +1171,8 @@ session until you answer it. So hotswap switches before the active account reach
   says it.
 - **LIST-08** Notes appear above an app's accounts, indented like the rows and followed by a blank
   line. An absent app (`INST-06`) shows only its absence line, as `! <line>` without the short app
-  name, since the line names the app. Otherwise an app with a setup problem shows only that problem,
+  name, since the line names the app, such as `! codex isn't installed (no codex command on your
+  PATH)`. Otherwise an app with a setup problem shows only that problem,
   judged with the command's environment (`API-30`), as `doctor` does:
   - its setup problem;
   - `! not logged in`;
@@ -1371,8 +1377,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 - **API-14** A request of a kind the daemon doesn't know gets `unknown_request`. A request with a
   missing or invalid field gets `bad_request`, which names the field.
 - **API-15** The CLI and the hook client check the version and the capabilities they need, like any
-  client. A daemon from another build that passes keeps serving them. One that doesn't makes the CLI
-  say to restart the daemon (`hotswap install` does it, `INST-03`), and the hook client exit 0.
+  client. A daemon from another build that passes keeps serving them. One that doesn't, or that answers
+  something the CLI can't read, makes the CLI say one thing however it found out: `the daemon is a
+  different hotswap version; restart it with hotswap install` (`INST-03`). The hook client exits 0.
 
 ### Conventions
 
@@ -1534,7 +1541,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   | `internal` | `API-40`. | |
 
 - **API-40** An error inside hotswap, such as a file that can't be read, is `internal`. Its message says
-  to look in `hotswap.log`, which has the cause.
+  what failed, such as `couldn't find the account`, and `hotswap.log` has the cause. The CLI adds where
+  the log is: `couldn't find the account; the log says why: <log path>`.
 
 ### Events
 
@@ -1796,12 +1804,11 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     `PATHEXT`'s script hosts, such as `.vbs` and `.js`, can't start one as itself. hotswap then runs a command from where it found it, which is how a `.cmd` runs at all.
 
   Every command that shows an app's state judges absence this one way and says it in one line, which
-  names the app, says why, and, where something can be done, what:
+  names the app and says why:
   - this OS lacks the app, or it isn't where the settings say: `<app>: <problem>`, such as
     `claude-desktop: not available on this OS` or `claude-desktop: not installed at <path>`;
-  - its command isn't found: `<app> isn't installed: there's no <command> command on your PATH;
-    install it to use <app> with hotswap`, such as `codex isn't installed: there's no codex command on
-    your PATH; install it to use codex with hotswap`.
+  - its command isn't found: `<app> isn't installed (no <command> command on your PATH)`, such as
+    `codex isn't installed (no codex command on your PATH)`.
 
   An absent app is never shown as `not logged in`, which would read as a sign-in to make. `list`, `doctor`,
   `install`, `login`, and the refusals of `APP-02` say no more about an absent app than its line

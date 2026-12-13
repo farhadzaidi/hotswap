@@ -9,7 +9,7 @@ use super::resets::wrap_parts;
 use super::rows::{Reading, Row, Section, SectionKind, login_expired, mark, short_label};
 use super::{Cell, Color, Context, EMAIL_CHARS, INDENT, NAME_GAP, STATUS_GAP, STATUS_WIDTH, Style, WIDTH};
 use crate::login::EXPIRY_WARNING;
-use crate::output::absence;
+use crate::output::{absence, messages};
 use crate::time::{format_date, shift};
 
 /// The line of a row the resets line may share with the Fable bar: the third, under the name and the email.
@@ -144,8 +144,9 @@ impl Context<'_> {
                 .collect();
             if !expired.is_empty() {
                 lines.extend(warning(&format!(
-                    "login expired: {} · sign in again with hotswap {app} login",
-                    expired.join(", ")
+                    "login expired: {} · {}",
+                    expired.join(", "),
+                    messages::sign_in_again(app)
                 )));
             }
             // Running Claude Code sessions pick up a switch only within the settle time.

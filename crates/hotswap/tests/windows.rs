@@ -221,7 +221,7 @@ fn use_switches_claude_codes_credentials_file() {
 
     assert_eq!(
         stdout(&switched),
-        "claude-code: switched to work (work@example.com) (5h 0%, 7d 0%)\n",
+        "claude-code: switched to work (work@example.com · 5h 0%, 7d 0%)\n",
         "{switched:?}"
     );
     assert_eq!(machine.app_homes().claude_code_active().as_deref(), Some("work"));

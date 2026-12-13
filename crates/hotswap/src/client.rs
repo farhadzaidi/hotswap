@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use hotswap_adapters::service::{BackgroundService, SystemService};
 use hotswap_adapters::{Env, LOCK_FILE};
+use hotswap_core::output::messages;
 use hotswap_engine::ports::PortError;
-use hotswap_protocol::error::ApiError;
+use hotswap_protocol::error::{ApiError, ErrorCode};
 use hotswap_protocol::frame::{FrameError, encode, read_frame};
 use hotswap_protocol::hello::{API_VERSION, ClientHello, ClientInfo, DaemonHello};
 use hotswap_protocol::reply::{DaemonMessage, Outcome};
@@ -40,19 +41,18 @@ pub fn needed() -> impl Iterator<Item = &'static str> {
 
 #[derive(Debug, Error)]
 pub enum ClientError {
-    #[error("the daemon runs another version of hotswap; restart it with hotswap install")]
+    /// The daemon speaks another API version, lacks something the request needs, or answered something
+    /// this build can't read: all one thing to the user, a daemon of another build.
+    #[error("{}", messages::daemon_other_version())]
     OtherVersion,
-    #[error("the daemon can't handle {0}; restart it with hotswap install")]
-    Lacks(&'static str),
     /// The daemon didn't carry out the request; its message says why.
     #[error(transparent)]
     Refused(ApiError),
-    #[error("the daemon closed the connection without answering")]
+    #[error("the daemon stopped without answering; try again")]
     Closed,
-    #[error("the daemon answered something this hotswap can't read")]
-    Unreadable,
-    #[error("the daemon didn't start; hotswap.log says why")]
-    NotStarted,
+    /// The daemon didn't start, with where its log is.
+    #[error("{}", messages::see_log("the daemon didn't start", .0))]
+    NotStarted(String),
     #[error("the daemon didn't stop")]
     NotStopped,
     #[error("couldn't start the daemon: {0}")]
@@ -88,6 +88,8 @@ pub struct Client {
     /// The lock a running daemon holds until its process ends.
     lock: PathBuf,
     service: SystemService,
+    /// The log, as shown, which a failure inside hotswap points to.
+    log: String,
 }
 
 impl Client {
@@ -96,6 +98,7 @@ impl Client {
             address: endpoint::address(env),
             lock: env.folders.data.join(LOCK_FILE),
             service: SystemService::new(env),
+            log: env.tilde(&env.folders.log()),
         }
     }
 
@@ -117,7 +120,7 @@ impl Client {
     /// Returns an error when no daemon answers, it can't serve the request, it refuses it, or the
     /// connection fails.
     pub fn call(&self, request: &Request) -> Result<Reply, ClientError> {
-        exchange(self.connect_or_start()?, request)
+        exchange(self.connect_or_start()?, request).map_err(|error| self.pointing_to_log(error))
     }
 
     /// Sends one request to a running daemon and waits for its result, however long it takes. Starts no
@@ -127,7 +130,22 @@ impl Client {
     ///
     /// Returns an error when the daemon can't serve the request, refuses it, or the connection fails.
     pub fn call_if_running(&self, request: &Request) -> Result<Option<Reply>, ClientError> {
-        self.connect()?.map(|stream| exchange(stream, request)).transpose()
+        self.connect()?
+            .map(|stream| exchange(stream, request))
+            .transpose()
+            .map_err(|error| self.pointing_to_log(error))
+    }
+
+    /// A failure inside hotswap, which the daemon logged, says where the log is: the daemon can't know where
+    /// a client sees it.
+    fn pointing_to_log(&self, error: ClientError) -> ClientError {
+        match error {
+            ClientError::Refused(error) if error.code == ErrorCode::Internal => ClientError::Refused(ApiError {
+                message: messages::see_log(&error.message, &self.log),
+                ..error
+            }),
+            error => error,
+        }
     }
 
     /// Whether a daemon answers, after starting one when `start` is set and none does. It sends nothing: the
@@ -148,7 +166,7 @@ impl Client {
         let hello: Value = read_frame(&mut stream)?;
         match DaemonMessage::deserialize(&hello) {
             Ok(DaemonMessage::Hello(_)) => Ok(true),
-            _ => Err(ClientError::Unreadable),
+            _ => Err(ClientError::OtherVersion),
         }
     }
 
@@ -204,7 +222,7 @@ impl Client {
                 .as_mut()
                 .is_some_and(|daemon| matches!(daemon.try_wait(), Ok(Some(status)) if !status.success()));
             if failed || Instant::now() >= deadline {
-                return Err(ClientError::NotStarted);
+                return Err(ClientError::NotStarted(self.log.clone()));
             }
             pause = (pause * 2).min(LONGEST_RETRY);
         }
@@ -232,7 +250,7 @@ fn exchange(mut stream: Stream, request: &Request) -> Result<Reply, ClientError>
     let hello = check_hello(&mut stream, &request.needs())?;
     loop {
         let message: Value = read_frame(&mut stream)?;
-        match DaemonMessage::deserialize(&message).map_err(|_| ClientError::Unreadable)? {
+        match DaemonMessage::deserialize(&message).map_err(|_| ClientError::OtherVersion)? {
             DaemonMessage::Result { result } => {
                 let raw = message.get("result").cloned().unwrap_or_default();
                 return Ok(Reply {
@@ -260,11 +278,11 @@ fn check_hello(stream: &mut Stream, needs: &[&'static str]) -> Result<DaemonHell
         Ok(DaemonMessage::Hello(hello)) if hello.api_version == API_VERSION => hello,
         _ => return Err(ClientError::OtherVersion),
     };
-    if let Some(missing) = needs
+    if needs
         .iter()
-        .find(|&&need| !hello.capabilities.iter().any(|capability| capability == need))
+        .any(|&need| !hello.capabilities.iter().any(|capability| capability == need))
     {
-        return Err(ClientError::Lacks(missing));
+        return Err(ClientError::OtherVersion);
     }
     Ok(hello)
 }

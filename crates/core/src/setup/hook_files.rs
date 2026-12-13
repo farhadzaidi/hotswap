@@ -188,7 +188,7 @@ fn is_hotswap_program(path: &str) -> bool {
 
 /// A hook file whose `hooks` don't have the shape hotswap edits. hotswap then leaves the file alone.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("{0} isn't laid out as hooks are")]
+#[error("{0} isn't laid out as hooks are; fix that entry, then run hotswap install again")]
 pub struct ShapeError(String);
 
 /// Where an event stands in a hook file.
@@ -630,7 +630,7 @@ mod tests {
         );
         assert_eq!(
             error.unwrap_err().to_string(),
-            "hooks.Stop[0].hooks[0] isn't laid out as hooks are"
+            "hooks.Stop[0].hooks[0] isn't laid out as hooks are; fix that entry, then run hotswap install again"
         );
     }
 

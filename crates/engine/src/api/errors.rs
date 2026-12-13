@@ -101,7 +101,7 @@ fn code(refusal: &Refusal) -> (ErrorCode, Option<ErrorDetails>) {
             }),
         ),
         Refusal::ActiveLogin { .. } => (ErrorCode::ActiveLogin, None),
-        Refusal::TooFewAccounts => (ErrorCode::TooFewAccounts, None),
+        Refusal::TooFewAccounts { .. } => (ErrorCode::TooFewAccounts, None),
         Refusal::NoAccountWithRoom {
             skipped, first_back, ..
         } => (
@@ -195,7 +195,13 @@ mod tests {
                 ErrorCode::NameTaken,
             ),
             (Refusal::ActiveLogin { app, name: name() }, ErrorCode::ActiveLogin),
-            (Refusal::TooFewAccounts, ErrorCode::TooFewAccounts),
+            (
+                Refusal::TooFewAccounts {
+                    app: App::Codex,
+                    saved: 1,
+                },
+                ErrorCode::TooFewAccounts,
+            ),
             (Refusal::AppDidNotQuit { app }, ErrorCode::AppDidNotQuit),
             (Refusal::CannotSaveLogin { app }, ErrorCode::CannotSaveLogin),
             (Refusal::AccountUnconfirmed { app }, ErrorCode::AccountUnconfirmed),
@@ -220,6 +226,7 @@ mod tests {
             (Refusal::NoResets { name: name() }, ErrorCode::NoResets),
             (
                 Refusal::ResetFailed {
+                    app: App::ClaudeCode,
                     name: name(),
                     failure: hotswap_core::service::SpendFailure::Unsure,
                 },
@@ -244,7 +251,9 @@ mod tests {
                     app: api::App::Codex,
                     problem: api::SetupProblem {
                         code: api::SetupProblemCode::Keyring,
-                        message: String::from("CODEX_HOME stores logins in the keyring"),
+                        message: String::from(
+                            "Codex keeps its login in the system keyring, which hotswap can't switch; remove cli_auth_credentials_store = \"keyring\" from Codex's config.toml"
+                        ),
                     },
                 })
             )

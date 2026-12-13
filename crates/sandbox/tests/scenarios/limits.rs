@@ -122,7 +122,7 @@ async fn an_active_login_nobody_can_name_is_never_switched_away_from() {
     assert_eq!(s.hook(stop_failure("s1")).await, Verdict::Done);
     assert_eq!(s.world.active_handle(CODE).as_deref(), Some("stranger"));
     assert!(s.logged_line(
-        "claude-code: limit hit on an unidentified login, staying: the active login isn't saved, so a switch would \
+        "claude-code: limit hit on an unidentified login, staying: the login in use isn't saved, so a switch would \
          lose it"
     ));
 }

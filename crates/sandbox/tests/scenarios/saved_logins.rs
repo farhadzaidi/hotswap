@@ -202,9 +202,7 @@ async fn a_saved_login_whose_renewal_is_refused_is_marked_login_expired() {
     assert_eq!(mark.reason, SignedOutReason::Expired);
     assert_eq!(mark.message, "login expired");
     assert_eq!(
-        s.log_count(
-            "claude-code: work is signed out (login expired); sign in to it again with hotswap claude-code login"
-        ),
+        s.log_count("claude-code: work is signed out (login expired); sign in again with hotswap claude-code login"),
         1
     );
 }
@@ -276,7 +274,7 @@ async fn switching_to_a_saved_login_whose_renewal_is_refused_is_refused() {
     assert_eq!(error.code, ErrorCode::SignedOut);
     assert_eq!(
         error.message,
-        "claude-code: work is signed out (login expired). Run hotswap claude-code login and sign in as work@example.com."
+        "claude-code: work's login expired; sign in again with hotswap claude-code login as work@example.com"
     );
     assert!(!s.world.actions().contains(&Action::WroteLogin(App::ClaudeCode)));
 }

@@ -796,7 +796,7 @@ fn codex_without_its_command_says_it_isnt_installed_instead_of_not_logged_in() {
             "",
             "CODEX",
             "",
-            "  ! codex isn't installed: there's no codex command on your PATH; install it to use codex with hotswap",
+            "  ! codex isn't installed (no codex command on your PATH)",
             "",
         ]
     );
@@ -822,8 +822,7 @@ fn claude_code_without_the_claude_command_says_it_isnt_installed_beside_the_desk
         [
             "CLAUDE   ● code  ○ desktop",
             "",
-            "  ! claude-code isn't installed: there's no claude command on your PATH; install it to use claude-code \
-             with hotswap",
+            "  ! claude-code isn't installed (no claude command on your PATH)",
             "  ! desktop: not logged in",
             "",
         ]

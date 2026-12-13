@@ -69,7 +69,7 @@ fn no_such_sign_in(reply: Reply) {
         panic!("expected a refusal, got {reply:?}");
     };
     assert_eq!(error.code, ErrorCode::NoSuchSignIn);
-    assert_eq!(error.message, "The sign-in ended before it finished. Start it again.");
+    assert_eq!(error.message, "the sign-in ended before it finished; start it again");
 }
 
 /// The name of the account a finished sign-in saved, and whether it is new.
@@ -190,7 +190,7 @@ async fn codex_sign_in_refuses_an_api_key_login_and_changes_nothing() {
     );
     assert_eq!(
         refusal(reply),
-        "codex: that is an API-key login. hotswap manages only ChatGPT logins."
+        "codex: signed in with an API key; hotswap only switches ChatGPT accounts"
     );
     assert_eq!(s.world.actions(), actions);
     assert_eq!(s.world.active_handle(App::Codex).as_deref(), Some("work"));
@@ -219,7 +219,7 @@ async fn a_codex_sign_in_whose_account_cant_be_confirmed_installs_nothing() {
     );
     assert_eq!(
         refusal(reply),
-        "codex: the sign-in worked, but hotswap couldn't confirm the account yet. Run hotswap codex list in a moment."
+        "codex: the sign-in worked, but hotswap can't tell which account it is yet; check again in a moment with hotswap codex list"
     );
     assert_eq!(s.world.actions(), actions);
     assert_eq!(s.world.active_handle(App::Codex).as_deref(), Some("work"));
@@ -235,7 +235,10 @@ async fn a_codex_sign_in_that_left_no_login_says_so() {
         reply.as_ref().map_err(|error| error.code).err(),
         Some(ErrorCode::SignInFailed)
     );
-    assert_eq!(refusal(reply), "codex login left no auth.json");
+    assert_eq!(
+        refusal(reply),
+        "codex login finished without signing in; try again with hotswap codex login"
+    );
     assert_eq!(s.world.sign_in_homes(), Vec::<PathBuf>::new());
 }
 
@@ -295,7 +298,7 @@ async fn desktop_sign_in_refuses_to_clear_a_login_it_cannot_save() {
     );
     assert_eq!(
         refusal(reply),
-        "claude-desktop: hotswap couldn't save the current login, so it changed nothing."
+        "claude-desktop: couldn't save the current login, so nothing changed"
     );
     assert!(s.world.active_login(App::ClaudeDesktop).is_some());
 }

@@ -123,7 +123,9 @@ async fn a_daemon_that_fails_to_restart_is_logged_with_what_to_run() {
 
     assert_eq!(active(&s).as_deref(), Some("work"));
     assert!(s.world.log_lines().iter().any(|line| {
-        line.contains("codex: couldn't restart Codex's background daemon. Run codex app-server daemon restart.")
+        line.contains(
+            "codex: couldn't restart Codex's background process; restart it with codex app-server daemon restart",
+        )
     }));
 }
 
@@ -296,12 +298,9 @@ async fn a_failed_continuation_logs_how_to_resume_the_thread_and_is_not_retried(
     s.hook(codex_stop("t1")).await;
     s.advance(secs(10)).await;
 
-    assert!(
-        s.world
-            .log_lines()
-            .iter()
-            .any(|line| line.contains("codex: couldn't continue thread t1. Run codex resume t1. (no such thread)"))
-    );
+    assert!(s.world.log_lines().iter().any(|line| {
+        line.contains("codex: couldn't continue thread t1; continue it with codex resume t1 (no such thread)")
+    }));
     hit_limit(&s, "t1");
     s.hook(codex_stop("t1")).await;
     s.advance(secs(60)).await;

@@ -170,16 +170,13 @@ impl<P: Ports> Engine<P> {
         match renew(&*self.ports, &key, &saved).await {
             Ok(Some(renewed)) => {
                 self.record_renewal(app, &key, &renewed);
-                self.log(&format!(
-                    "{app}: renewed {name}'s login, so sessions still on it move to the active account"
-                ));
+                self.log(&format!("{app}: moved sessions still on {name} to the account in use"));
             }
             // Only the desktop app's logins aren't renewed.
             Ok(None) => {}
             Err(RenewFailure::Expired) => self.mark_signed_out(app, &key, SignedOutReason::Expired),
             Err(RenewFailure::Failed(reason)) => self.log(&format!(
-                "{app}: {name}'s login wasn't renewed after the switch ({reason}), so sessions still on it stay \
-                 there until they restart"
+                "{app}: sessions still on {name} stay on it until they restart ({reason})"
             )),
         }
     }

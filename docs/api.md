@@ -345,7 +345,7 @@ The result:
         {
           "app": "codex",
           "service": "openai",
-          "setup_problem": {"code": "keyring", "message": "CODEX_HOME stores logins in the keyring"},
+          "setup_problem": {"code": "keyring", "message": "Codex keeps its login in the system keyring, which hotswap can't switch; remove cli_auth_credentials_store = \"keyring\" from Codex's config.toml"},
           "auto_swap": {"on": false, "follows_default": false},
           "active": {"type": "none"},
           "last_switch": null,
@@ -1081,7 +1081,7 @@ is no `switched`: the app's entry shows its new `active` account.
   "type": "error",
   "error": {
     "code": "no_account_with_room",
-    "message": "No other claude-code account can take over: home: out until 4 PM · spare: out until Tue 9 AM.",
+    "message": "claude-code: no other account can take over: home is out until 4 PM · spare is out until Tue 9 AM",
     "details": {"type": "no_account_with_room", "first_back_at": "2026-11-12T16:00:00Z", "any_signed_out": false}
   }
 }
@@ -1119,7 +1119,7 @@ is no `switched`: the app's entry shows its new `active` account.
 | `no_such_sign_in` | The sign-in ID is unknown, or the sign-in ended. | |
 | `invalid_setting` | A setting's value is out of range. | |
 | `shutting_down` | The daemon stopped before it answered: the request was waiting, or it didn't finish within the stop's 2 seconds. | |
-| `internal` | Something failed inside hotswap; `hotswap.log` says what. | |
+| `internal` | Something failed inside hotswap. The message says what, such as `couldn't find the account`, and `hotswap.log` says why. | |
 
 ## Versions and compatibility
 

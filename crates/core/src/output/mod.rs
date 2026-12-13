@@ -32,9 +32,10 @@ pub(crate) fn app_name(app: api::App) -> &'static str {
 /// nothing to check, set up, or sign in to, so a command says this and nothing else about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Absence<'a> {
-    /// This OS lacks the app, or it isn't where the settings say, as the daemon judged its setup: the
-    /// problem's own words.
-    Setup(&'a str),
+    /// This OS lacks the app, as the daemon judged its setup: the problem's own words.
+    NotAvailable(&'a str),
+    /// The app isn't where the settings say, as the daemon judged its setup: the problem's own words.
+    NotInstalled(&'a str),
     /// The app's command isn't installed where this client runs it.
     NoCommand(&'static str),
 }
@@ -44,46 +45,44 @@ impl Absence<'_> {
     /// stands: under the app's heading, among another app's notes, or after `hotswap: `.
     pub(crate) fn line(self, app: App) -> String {
         match self {
-            Absence::Setup(problem) => format!("{app}: {problem}"),
-            Absence::NoCommand(command) => {
-                format!(
-                    "{app} isn't installed: there's no {command} command on your PATH; install it to use {app} with hotswap"
-                )
-            }
+            Absence::NotAvailable(problem) | Absence::NotInstalled(problem) => format!("{app}: {problem}"),
+            Absence::NoCommand(command) => format!("{app} isn't installed ({})", no_command(command)),
         }
     }
+}
+
+/// Where hotswap looked for the app's command.
+fn no_command(command: &str) -> String {
+    format!("no {command} command on your PATH")
 }
 
 /// Whether, and why, the app is absent: from its setup problem, and from whether this client found its
 /// command.
 pub(crate) fn absence(app: App, problem: Option<&api::SetupProblem>, command_found: bool) -> Option<Absence<'_>> {
-    let lacking = problem
-        .filter(|problem| {
-            matches!(
-                problem.code,
-                SetupProblemCode::NotInstalled | SetupProblemCode::NotAvailable
-            )
-        })
-        .map(|problem| problem.message.as_str());
+    let lacking = problem.and_then(|problem| match problem.code {
+        SetupProblemCode::NotAvailable => Some(Absence::NotAvailable(&problem.message)),
+        SetupProblemCode::NotInstalled => Some(Absence::NotInstalled(&problem.message)),
+        _ => None,
+    });
     absent(app, lacking, command_found)
 }
 
 /// The app's absence line, judged where this client runs without asking the daemon: from the setup problem
 /// it read itself, which only the desktop app's place can give it, and from whether it found the command.
 pub fn absence_here(app: App, problem: Option<&SetupProblem>, command_found: bool) -> Option<String> {
-    let lacking = problem
-        .filter(|problem| problem.means_absent())
-        .map(ToString::to_string);
-    absent(app, lacking.as_deref(), command_found).map(|absence| absence.line(app))
+    let words = problem.map(ToString::to_string);
+    let lacking = match (problem, words.as_deref()) {
+        (Some(SetupProblem::NotAvailable), Some(words)) => Some(Absence::NotAvailable(words)),
+        (Some(SetupProblem::NotInstalled { .. }), Some(words)) => Some(Absence::NotInstalled(words)),
+        _ => None,
+    };
+    absent(app, lacking, command_found).map(|absence| absence.line(app))
 }
 
 /// The one judgment both take: a setup that says the app isn't here wins, as it names the reason, and
 /// otherwise an app with a command is absent without it.
-fn absent(app: App, lacking: Option<&str>, command_found: bool) -> Option<Absence<'_>> {
-    match lacking {
-        Some(problem) => Some(Absence::Setup(problem)),
-        None => app.command().filter(|_| !command_found).map(Absence::NoCommand),
-    }
+fn absent(app: App, lacking: Option<Absence<'_>>, command_found: bool) -> Option<Absence<'_>> {
+    lacking.or_else(|| app.command().filter(|_| !command_found).map(Absence::NoCommand))
 }
 
 /// What a command that runs the app's own command says when that command isn't there, as signing in does:
@@ -106,8 +105,7 @@ mod tests {
     #[test]
     fn codex_without_its_command_is_absent_and_says_what_to_do() {
         let absent = absence(App::Codex, None, false).map(|absence| absence.line(App::Codex));
-        let expected = "codex isn't installed: there's no codex command on your PATH; install it to use codex with \
-                        hotswap";
+        let expected = "codex isn't installed (no codex command on your PATH)";
         assert_eq!(absent.as_deref(), Some(expected));
         assert_eq!(command_not_installed(App::Codex).as_deref(), Some(expected));
         assert_eq!(absence(App::Codex, None, true), None);
@@ -116,8 +114,7 @@ mod tests {
     #[test]
     fn claude_code_without_claude_is_absent_and_says_what_to_do() {
         let absent = absence(App::ClaudeCode, None, false).map(|absence| absence.line(App::ClaudeCode));
-        let expected = "claude-code isn't installed: there's no claude command on your PATH; install it to use \
-                        claude-code with hotswap";
+        let expected = "claude-code isn't installed (no claude command on your PATH)";
         assert_eq!(absent.as_deref(), Some(expected));
         assert_eq!(command_not_installed(App::ClaudeCode).as_deref(), Some(expected));
         assert_eq!(absence(App::ClaudeCode, None, true), None);
@@ -161,7 +158,7 @@ mod tests {
         assert_eq!(absence_here(App::ClaudeDesktop, None, true), None);
         assert_eq!(
             absence_here(App::Codex, None, false).as_deref(),
-            Some("codex isn't installed: there's no codex command on your PATH; install it to use codex with hotswap")
+            Some("codex isn't installed (no codex command on your PATH)")
         );
         assert_eq!(absence_here(App::Codex, None, true), None);
     }

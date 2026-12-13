@@ -76,6 +76,7 @@ impl<P: Ports> Engine<P> {
                 "{app}: the request to spend {reset_id} on {name} failed: {error}"
             ));
             Refusal::ResetFailed {
+                app,
                 name: name.clone(),
                 failure: spend_failure(&error),
             }

@@ -89,10 +89,10 @@ impl fmt::Display for Reason {
             Reason::ActiveOut(usage) => write!(f, "the active account is out ({usage})"),
             Reason::ActiveSignedOut => f.write_str("the active account is signed out"),
             Reason::ActiveUnknown => f.write_str("the active account is unknown"),
-            Reason::SwitchNotSafe => f.write_str("the active login isn't saved, so a switch would lose it"),
+            Reason::SwitchNotSafe => f.write_str("the login in use isn't saved, so a switch would lose it"),
             Reason::EveryAccountOut => f.write_str("every account is out"),
             Reason::EveryAccountOutTooLong => {
-                f.write_str("every account is out, and none is back before the hook times out")
+                f.write_str("every account is out, and none is back soon enough to wait for")
             }
             Reason::StillOnPreviousLogin => f.write_str("the session was still on the previous login"),
             Reason::FailedTwice => f.write_str("the session failed twice on an account with room"),

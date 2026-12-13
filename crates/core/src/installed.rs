@@ -29,7 +29,8 @@ impl Reach {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Guarded {
     pub apps: Vec<App>,
-    /// Each absent app left out, as its absence line, which the command prints as a note and goes on.
+    /// Each absent app left out, as its absence line. The command goes on without a word about them: it
+    /// didn't ask about those apps.
     pub skipped: Vec<String>,
 }
 

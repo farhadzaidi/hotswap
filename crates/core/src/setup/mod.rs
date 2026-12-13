@@ -88,21 +88,30 @@ pub fn problem(setup: &Result<Setup, String>, set_variables: &[String]) -> Optio
     }
 }
 
-/// The problem in the words `list`, `doctor`, and the refusals use.
+/// The problem in the words `list`, `doctor`, and the refusals use, with what fixes it where something can.
 impl fmt::Display for SetupProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SetupProblem::Environment(variables) => match variables.as_slice() {
-                [one] => write!(f, "{one} is set, so Claude Code bypasses the saved login"),
+                [one] => write!(
+                    f,
+                    "{one} is set, so Claude Code ignores your saved accounts; unset it to let hotswap switch \
+                     Claude Code"
+                ),
                 many => write!(
                     f,
-                    "{} are set, so Claude Code bypasses the saved login",
+                    "{} are set, so Claude Code ignores your saved accounts; unset them to let hotswap switch \
+                     Claude Code",
                     many.join(", ")
                 ),
             },
             SetupProblem::NotInstalled { path } => write!(f, "not installed at {path}"),
             SetupProblem::NotAvailable => f.write_str("not available on this OS"),
-            SetupProblem::Keyring => f.write_str("CODEX_HOME stores logins in the keyring"),
+            SetupProblem::Keyring => write!(
+                f,
+                "Codex keeps its login in the system keyring, which hotswap can't switch; remove \
+                 cli_auth_credentials_store = \"keyring\" from Codex's config.toml"
+            ),
             SetupProblem::Unreadable(reason) => f.write_str(reason),
         }
     }
@@ -157,11 +166,17 @@ mod tests {
         let code = Ok(Setup::ClaudeCode);
         assert_eq!(
             problem_text(&code, &["HOME", "ANTHROPIC_API_KEY"]).as_deref(),
-            Some("ANTHROPIC_API_KEY is set, so Claude Code bypasses the saved login")
+            Some(
+                "ANTHROPIC_API_KEY is set, so Claude Code ignores your saved accounts; unset it to let hotswap \
+                 switch Claude Code"
+            )
         );
         assert_eq!(
             problem_text(&code, &["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"]).as_deref(),
-            Some("CLAUDE_CONFIG_DIR, ANTHROPIC_API_KEY are set, so Claude Code bypasses the saved login")
+            Some(
+                "CLAUDE_CONFIG_DIR, ANTHROPIC_API_KEY are set, so Claude Code ignores your saved accounts; unset \
+                 them to let hotswap switch Claude Code"
+            )
         );
         assert_eq!(problem(&code, &names(&["HOME", "PATH"])), None);
         assert_eq!(problem(&code, &[]), None);
@@ -185,7 +200,8 @@ mod tests {
         assert_eq!(problem(&store(Some("keyring")), &[]), Some(SetupProblem::Keyring));
         assert_eq!(
             SetupProblem::Keyring.to_string(),
-            "CODEX_HOME stores logins in the keyring"
+            "Codex keeps its login in the system keyring, which hotswap can't switch; remove \
+             cli_auth_credentials_store = \"keyring\" from Codex's config.toml"
         );
         assert_eq!(problem(&store(Some("file")), &[]), None);
         assert_eq!(problem(&store(None), &[]), None);

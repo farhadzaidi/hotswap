@@ -89,8 +89,7 @@ async fn use_refuses_a_signed_out_account_and_says_how_to_sign_in() {
     let message = refusal(reply);
     assert_eq!(
         message,
-        "claude-code: work is signed out (the service rejected it). Run hotswap claude-code login and sign in as \
-         work@example.com."
+        "claude-code: work is signed out; sign in again with hotswap claude-code login as work@example.com"
     );
     assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("personal"));
 }
@@ -140,7 +139,7 @@ async fn next_needs_two_saved_accounts() {
     let mut s = Scenario::with_accounts(App::ClaudeCode, &["work"]).await;
     assert_eq!(
         refusal(s.next(App::ClaudeCode).await),
-        "Need at least 2 saved accounts. Log in to another account first."
+        "claude-code: only one saved account; add another with hotswap claude-code login"
     );
 }
 
@@ -159,7 +158,7 @@ async fn next_with_every_other_account_out_says_when_the_first_is_back() {
     );
     assert_eq!(
         refusal(reply),
-        "No other claude-code account can take over: work: out until 1 PM · spare: out until Tue 12 PM."
+        "claude-code: no other account can take over: work is out until 1 PM · spare is out until Tue 12 PM"
     );
     assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("personal"));
 }
@@ -175,7 +174,7 @@ async fn next_skips_signed_out_accounts_and_says_so_when_none_is_left() {
     s.world.set_used(Service::Anthropic, "personal", 100.0, 0.0);
     assert_eq!(
         refusal(s.next(App::ClaudeCode).await),
-        "No other claude-code account can take over: work: signed out · personal: out until 1:01 PM."
+        "claude-code: no other account can take over: work is signed out · personal is out until 1:01 PM"
     );
 }
 
@@ -246,7 +245,7 @@ async fn an_app_that_wont_quit_within_20_seconds_fails_the_switch_and_is_still_b
     );
     assert_eq!(
         refusal(reply),
-        "The Codex app did not quit. Quit it yourself and try again."
+        "the Codex app didn't quit; quit it yourself and try again"
     );
     assert_eq!(s.world.now().duration_since(before), SignedDuration::from_secs(20));
     assert_eq!(
@@ -272,13 +271,13 @@ async fn what_a_switch_cannot_bring_back_comes_back_as_warnings() {
     assert_eq!(codes, [WarningCode::RestartDaemonFailed, WarningCode::ReopenFailed]);
     assert_eq!(
         warnings[0].message,
-        "codex: couldn't restart Codex's background daemon. Run codex app-server daemon restart."
+        "codex: couldn't restart Codex's background process; restart it with codex app-server daemon restart"
     );
     assert!(
         s.world
             .log_lines()
             .iter()
-            .any(|line| line.contains("Run codex app-server daemon restart."))
+            .any(|line| line.contains("restart it with codex app-server daemon restart"))
     );
 }
 
@@ -357,7 +356,7 @@ async fn a_claude_code_switch_renews_the_outgoing_login_so_sessions_still_on_it_
         s.world.token_owner(App::ClaudeCode, &after).as_deref(),
         Some("personal")
     );
-    assert!(s.logged_line("claude-code: renewed personal's login, so sessions still on it move to the active account"));
+    assert!(s.logged_line("claude-code: moved sessions still on personal to the account in use"));
     // The login switched to is the app's own now, which it renews itself.
     let work = s.world.saved_login(App::ClaudeCode, "work").unwrap();
     assert!(World::same_tokens(
@@ -377,8 +376,7 @@ async fn a_renewal_that_fails_is_only_logged_and_the_switch_stands() {
 
     assert!(matches!(reply, Ok(Outcome::Switched { .. })), "{reply:?}");
     assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("work"));
-    assert!(s.logged_text("claude-code: personal's login wasn't renewed after the switch ("));
-    assert!(s.logged_text("), so sessions still on it stay there until they restart"));
+    assert!(s.logged_text("claude-code: sessions still on personal stay on it until they restart ("));
     assert!(!s.logged_text("personal is signed out"));
 }
 
@@ -391,7 +389,7 @@ async fn a_renewal_the_service_rejects_marks_the_outgoing_login_expired() {
     s.use_account(App::ClaudeCode, "work").await.unwrap();
 
     assert!(s.logged_line(
-        "claude-code: personal is signed out (login expired); sign in to it again with hotswap claude-code login"
+        "claude-code: personal is signed out (login expired); sign in again with hotswap claude-code login"
     ));
 }
 
@@ -407,8 +405,8 @@ async fn a_login_switched_back_to_before_its_renewal_runs_is_not_renewed() {
 
     let active = s.world.active_login(App::ClaudeCode).unwrap();
     assert!(World::same_tokens(App::ClaudeCode, &active, &personal));
-    assert!(!s.logged_text("renewed personal's login"));
-    assert!(s.logged_text("renewed work's login"));
+    assert!(!s.logged_text("moved sessions still on personal"));
+    assert!(s.logged_text("moved sessions still on work"));
 }
 
 #[tokio::test]

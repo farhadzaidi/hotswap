@@ -61,9 +61,9 @@ async fn a_renewal_the_token_endpoint_refuses_marks_the_login_expired() {
     let accounts = s.list(Some(CODE)).await;
     let mark = entry(&accounts, CODE, "work").signed_out.clone().unwrap();
     assert_eq!(mark.reason, SignedOutReason::Expired);
-    assert!(s.logged_line(
-        "claude-code: work is signed out (login expired); sign in to it again with hotswap claude-code login"
-    ));
+    assert!(
+        s.logged_line("claude-code: work is signed out (login expired); sign in again with hotswap claude-code login")
+    );
 }
 
 #[tokio::test]

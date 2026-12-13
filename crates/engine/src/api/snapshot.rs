@@ -491,7 +491,9 @@ mod tests {
             setup_problem_value(&SetupProblem::Environment(vec!["ANTHROPIC_API_KEY".into()])),
             api::SetupProblem {
                 code: api::SetupProblemCode::Environment,
-                message: String::from("ANTHROPIC_API_KEY is set, so Claude Code bypasses the saved login"),
+                message: String::from(
+                    "ANTHROPIC_API_KEY is set, so Claude Code ignores your saved accounts; unset it to let hotswap switch Claude Code"
+                ),
             }
         );
     }

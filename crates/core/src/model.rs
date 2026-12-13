@@ -108,6 +108,14 @@ pub enum Service {
 }
 
 impl Service {
+    /// The company's name, as messages say it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Service::Anthropic => "Anthropic",
+            Service::OpenAi => "OpenAI",
+        }
+    }
+
     /// The name files use for the service.
     const fn as_str(self) -> &'static str {
         match self {
@@ -253,7 +261,7 @@ impl From<AccountName> for String {
 pub enum InvalidName {
     #[error("a name can't be empty")]
     Empty,
-    #[error("{0} is not a valid name: use only letters, digits, '.', '_', and '-'")]
+    #[error("{0} isn't a valid account name: use only letters, digits, '.', '_', and '-'")]
     Characters(String),
 }
 

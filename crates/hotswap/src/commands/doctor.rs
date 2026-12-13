@@ -76,7 +76,7 @@ fn ask_daemon(client: &Client, environment: Environment) -> (Daemon, Reports) {
     match report(client, environment) {
         Ok(Some(report)) => report,
         Ok(None) => (Daemon::NotRunning, Reports::new()),
-        Err(ClientError::OtherVersion | ClientError::Lacks(_)) => (Daemon::OtherVersion, Reports::new()),
+        Err(ClientError::OtherVersion) => (Daemon::OtherVersion, Reports::new()),
         Err(error) => (Daemon::Unreachable(error.to_string()), Reports::new()),
     }
 }
@@ -101,10 +101,7 @@ fn report(client: &Client, environment: Environment) -> Result<Option<(Daemon, R
         _ => Vec::new(),
     };
     let Outcome::Accounts { accounts } = listed.outcome else {
-        return Ok(Some((
-            Daemon::Unreachable(String::from("it answered something unexpected")),
-            Reports::new(),
-        )));
+        return Ok(Some((Daemon::OtherVersion, Reports::new())));
     };
     let apps = accounts
         .apps

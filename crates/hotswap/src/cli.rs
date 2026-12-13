@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Parser, Subcommand, ValueEnum};
 use hotswap_core::installed::{self, Guarded, Reach};
-use hotswap_core::model::{AccountName, App};
+use hotswap_core::model::{AccountName, App, InvalidName};
 use hotswap_core::output::reset::kind_named;
 use hotswap_core::settings::{EARLY_SWITCH_RANGE, SettingsError};
 use hotswap_protocol::accounts::ResetKind;
@@ -43,24 +43,6 @@ hotswap <app> alone lists that app.
 ";
 
 const APPS: &str = "claude-code, claude-desktop, or codex";
-
-/// What the binary does for its arguments, and the notes it prints first.
-#[derive(Debug)]
-pub struct Parsed {
-    pub action: Action,
-    /// The absent apps a command that acts on every app left out, each as its absence line.
-    pub notes: Vec<String>,
-}
-
-impl From<Action> for Parsed {
-    /// An action with nothing to note first.
-    fn from(action: Action) -> Self {
-        Self {
-            action,
-            notes: Vec::new(),
-        }
-    }
-}
 
 /// What the binary does for its arguments.
 #[derive(Debug)]
@@ -137,14 +119,14 @@ pub fn parse<I, T>(
     args: I,
     environment: &Environment,
     absence: &dyn Fn(App) -> Option<String>,
-) -> Result<Parsed, Refused>
+) -> Result<Action, Refused>
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
     match Args::try_parse_from(args) {
         Ok(args) => args.action(environment, absence),
-        Err(error) if error.kind() == ErrorKind::DisplayHelp => Ok(Action::Print(error.render().to_string()).into()),
+        Err(error) if error.kind() == ErrorKind::DisplayHelp => Ok(Action::Print(error.render().to_string())),
         Err(error) => Err(UsageError(describe(&error)).into()),
     }
 }
@@ -363,7 +345,7 @@ fn early_value(value: &str) -> Result<EarlyValue, String> {
 }
 
 impl Args {
-    fn action(self, environment: &Environment, absence: &dyn Fn(App) -> Option<String>) -> Result<Parsed, Refused> {
+    fn action(self, environment: &Environment, absence: &dyn Fn(App) -> Option<String>) -> Result<Action, Refused> {
         let app = self.app.and_then(AppArg::app);
         let environment = || Some(environment.clone());
         let send = |request| {
@@ -377,10 +359,10 @@ impl Args {
             view,
         };
         let Some(command) = self.command else {
-            return Ok(Parsed::from(match self.app {
+            return Ok(match self.app {
                 Some(_) => snapshot(View::List { json: false }),
                 None => Action::Print(HELP.to_owned()),
-            }));
+            });
         };
         // The app a command acts on is resolved here, through one guard, before anything reaches the daemon,
         // so each command that needs its app installed (`reach`) refuses, or leaves out, an absent one alike.
@@ -419,9 +401,8 @@ impl Args {
                 environment: environment(),
             }),
             Command::Reset { name, what } => {
-                let (app, notes) = reset_app(app, guard)?;
-                let action = reset(app, &name, what, environment())?;
-                return Ok(Parsed { action, notes });
+                let app = reset_app(app, guard)?;
+                Ok(reset(app, &name, what, environment())?)
             }
             Command::Login => Ok(Action::SignIn(needs_app("login")?)),
             Command::Auto { state } => auto(app, state),
@@ -454,7 +435,7 @@ impl Args {
                 Ok(Action::Endpoint { start })
             }
         }?;
-        Ok(action.into())
+        Ok(action)
     }
 }
 
@@ -501,20 +482,17 @@ fn reset(
     })
 }
 
-/// The app `reset` acts on, and the absent apps the guard left out, as notes. Without an app the daemon picks
+/// The app `reset` acts on. Without an app the daemon picks
 /// among the apps that spend resets, so an absent one is left out here, and the one left is named so the
 /// daemon can't pick the absent one.
-fn reset_app(
-    app: Option<App>,
-    guard: impl Fn(&[App]) -> Result<Guarded, Refused>,
-) -> Result<(Option<App>, Vec<String>), Refused> {
+fn reset_app(app: Option<App>, guard: impl Fn(&[App]) -> Result<Guarded, Refused>) -> Result<Option<App>, Refused> {
     let spenders: Vec<App> = App::ALL.into_iter().filter(|app| app.spends_resets()).collect();
     let guarded = guard(app.as_ref().map_or(spenders.as_slice(), std::slice::from_ref))?;
     let app = match (app, guarded.apps.as_slice()) {
         (None, [only]) if !guarded.skipped.is_empty() => Some(*only),
         (app, _) => app,
     };
-    Ok((app, guarded.skipped))
+    Ok(app)
 }
 
 /// What `reset` spends: the kind named, else the reset with that id, else a full reset. The request always
@@ -531,7 +509,7 @@ fn reset_named(what: Option<String>) -> (Option<ResetKind>, Option<String>) {
 
 /// A name a command was given, checked as a name.
 fn account_name(name: &str) -> Result<AccountName, UsageError> {
-    AccountName::new(name).map_err(|error| UsageError(format!("{error}; run hotswap help")))
+    AccountName::new(name).map_err(|error| UsageError(error.to_string()))
 }
 
 /// A command's usage, for one that needs an app.
@@ -579,6 +557,35 @@ fn debug(log: Option<OnOff>, set: Option<DebugSet>) -> Action {
     }
 }
 
+/// The name a parse error found invalid, as the name's own check said it.
+fn invalid_name(error: &clap::Error) -> Option<&InvalidName> {
+    std::error::Error::source(error)?.downcast_ref::<InvalidName>()
+}
+
+/// The help's usage for the command a parse error is about, as `usage: hotswap <app> rename <old> <new>`.
+fn usage_of(error: &clap::Error) -> Option<String> {
+    let Some(ContextValue::StyledStr(usage)) = error.get(ContextKind::Usage) else {
+        return None;
+    };
+    // clap's usage names the command after the program and any app; the help has the full form.
+    let usage = usage.to_string();
+    let command = usage
+        .split_whitespace()
+        .skip_while(|word| *word != "hotswap")
+        .skip(1)
+        .find(|word| !word.starts_with(['[', '<']))?;
+    HELP.lines()
+        .map(|line| line.trim_start().split("  ").next().unwrap_or_default())
+        .find(|form| {
+            let bare = form
+                .strip_prefix("<app> ")
+                .or_else(|| form.strip_prefix("[app] "))
+                .unwrap_or(form);
+            bare.split_whitespace().next() == Some(command)
+        })
+        .map(|form| format!("usage: hotswap {form}"))
+}
+
 /// One line for a parse error. A word that is neither an app nor a command says to run `hotswap help`.
 fn describe(error: &clap::Error) -> String {
     let context = |kind| match error.get(kind) {
@@ -588,12 +595,16 @@ fn describe(error: &clap::Error) -> String {
     let unknown = |word: Option<&str>| format!("unknown command {}; run hotswap help", word.unwrap_or_default());
     match error.kind() {
         ErrorKind::InvalidSubcommand => unknown(context(ContextKind::InvalidSubcommand)),
-        ErrorKind::UnknownArgument if context(ContextKind::InvalidArg).is_some_and(|word| !word.starts_with('-')) => {
-            unknown(context(ContextKind::InvalidArg))
-        }
+        ErrorKind::UnknownArgument => match context(ContextKind::InvalidArg) {
+            Some(option) if option.starts_with('-') => format!("unknown option {option}; run hotswap help"),
+            word => unknown(word),
+        },
         ErrorKind::InvalidValue if context(ContextKind::InvalidArg) == Some("[APP]") => {
             unknown(context(ContextKind::InvalidValue))
         }
+        // A bad name says what a name may hold, which is all there is to fix.
+        ErrorKind::ValueValidation if let Some(invalid) = invalid_name(error) => invalid.to_string(),
+        ErrorKind::MissingRequiredArgument if let Some(usage) = usage_of(error) => usage,
         _ => {
             // clap's first paragraph says what is wrong; the rest is usage, which `hotswap help` has.
             let rendered = error.render().to_string();
@@ -628,7 +639,7 @@ mod tests {
     }
 
     fn action(line: &str) -> Action {
-        parse(args(line), &Environment::default(), &installed).unwrap().action
+        parse(args(line), &Environment::default(), &installed).unwrap()
     }
 
     fn error(line: &str) -> String {
@@ -805,7 +816,7 @@ mod tests {
     fn showing_the_desktop_apps_auto_swap_is_refused() {
         assert_eq!(
             error("claude-desktop auto"),
-            "claude-desktop can't switch on its own, because it has no usage-limit hook"
+            "claude-desktop has no auto-swap; switch it by hand with hotswap claude-desktop next"
         );
         assert_eq!(
             request("claude-desktop auto off"),
@@ -861,11 +872,7 @@ mod tests {
             "claude-code remove work",
             "reset work",
         ] {
-            let Ok(Parsed {
-                action: Action::Send { request, .. },
-                ..
-            }) = parse(args(line), &environment, &installed)
-            else {
+            let Ok(Action::Send { request, .. }) = parse(args(line), &environment, &installed) else {
                 panic!("expected a request for {line:?}");
             };
             let carried = match request {
@@ -916,8 +923,11 @@ mod tests {
             request("all reset work"),
             Request::AccountsReset { app: None, .. }
         ));
-        assert!(error("reset").ends_with("; run hotswap help"));
-        assert!(error("reset bad/name").ends_with("; run hotswap help"));
+        assert_eq!(error("reset"), "usage: hotswap [app] reset <name> [<kind|id>]");
+        assert_eq!(
+            error("reset bad/name"),
+            "bad/name isn't a valid account name: use only letters, digits, '.', '_', and '-'"
+        );
     }
 
     #[test]
@@ -938,7 +948,10 @@ mod tests {
             (Request::AccountsList { apps: Some(apps), .. }, View::ResetList { name: Some(name) })
                 if apps == [api::App::Codex] && name == "work"
         ));
-        assert!(error("reset list bad/name").ends_with("; run hotswap help"));
+        assert_eq!(
+            error("reset list bad/name"),
+            "bad/name isn't a valid account name: use only letters, digits, '.', '_', and '-'"
+        );
     }
 
     #[test]
@@ -987,7 +1000,7 @@ mod tests {
         }
     }
 
-    fn parsed(line: &str, absence: &dyn Fn(App) -> Option<String>) -> Result<Parsed, Refused> {
+    fn parsed(line: &str, absence: &dyn Fn(App) -> Option<String>) -> Result<Action, Refused> {
         parse(args(line), &Environment::default(), absence)
     }
 
@@ -1013,18 +1026,18 @@ mod tests {
             "codex",
             "codex list",
         ] {
-            let parsed = parsed(line, &without_codex).unwrap();
-            assert!(matches!(parsed.action, Action::Send { .. }), "{line}");
-            assert!(parsed.notes.is_empty(), "{line}");
+            assert!(
+                matches!(parsed(line, &without_codex), Ok(Action::Send { .. })),
+                "{line}"
+            );
         }
     }
 
     #[test]
     fn reset_without_an_app_leaves_out_an_absent_one_and_names_the_one_left() {
-        let parsed = parsed("reset work", &without_codex).unwrap();
-        assert_eq!(parsed.notes, ["codex isn't installed"]);
+        // The absent app goes unmentioned: the command didn't ask about it.
         assert!(matches!(
-            parsed.action,
+            parsed("reset work", &without_codex).unwrap(),
             Action::Send {
                 request: Request::AccountsReset {
                     app: Some(api::App::ClaudeCode),
@@ -1044,10 +1057,8 @@ mod tests {
         );
         // The desktop app spends no resets, so its absence changes nothing here.
         let without_desktop = |app: App| (app == App::ClaudeDesktop).then(|| String::from("not here"));
-        let parsed = parse(args("reset work"), &Environment::default(), &without_desktop).unwrap();
-        assert_eq!(parsed.notes, Vec::<String>::new());
         assert!(matches!(
-            parsed.action,
+            parse(args("reset work"), &Environment::default(), &without_desktop).unwrap(),
             Action::Send {
                 request: Request::AccountsReset { app: None, .. },
                 ..
@@ -1109,21 +1120,22 @@ mod tests {
             error("codex frobnicate"),
             "unknown command frobnicate; run hotswap help"
         );
+        assert_eq!(error("list --bogus"), "unknown option --bogus; run hotswap help");
+    }
+
+    #[test]
+    fn a_missing_argument_shows_the_commands_usage_and_a_bad_name_what_a_name_may_hold() {
+        assert_eq!(error("codex use"), "usage: hotswap <app> use <name>");
+        assert_eq!(error("codex rename a"), "usage: hotswap <app> rename <old> <new>");
         assert_eq!(
-            error("list --bogus"),
-            "unexpected argument '--bogus' found; run hotswap help"
+            error("codex use bad/name"),
+            "bad/name isn't a valid account name: use only letters, digits, '.', '_', and '-'"
         );
     }
 
     #[test]
-    fn other_parse_errors_are_one_line() {
-        for line in [
-            "codex use",
-            "codex use a b",
-            "codex rename a",
-            "codex use bad/name",
-            "codex auto maybe",
-        ] {
+    fn other_parse_errors_are_one_line_that_says_to_run_help() {
+        for line in ["codex use a b", "codex auto maybe"] {
             let message = error(line);
             assert!(!message.contains('\n'), "{line:?}: {message:?}");
             assert!(message.ends_with("; run hotswap help"), "{line:?}: {message:?}");

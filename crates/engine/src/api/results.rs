@@ -119,7 +119,7 @@ impl<P: Ports> Engine<P> {
             AfterOut::Switched { to, .. } => Then::Switched {
                 to: self
                     .account_id(app, &to)
-                    .ok_or_else(|| EngineError::missing("find the account switched to"))?,
+                    .ok_or_else(|| EngineError::missing("find the account to switch to"))?,
             },
             AfterOut::Stayed(StayReason::AutoSwapOff) => Then::AutoSwapOff,
             AfterOut::Stayed(StayReason::NoAccountWithRoom) => Then::NoAccountWithRoom,
@@ -144,7 +144,7 @@ impl<P: Ports> Engine<P> {
     /// What the app's active account did after a spend.
     fn after_reset(&self, app: App, after: AfterSpent) -> Result<api::AfterReset, EngineError> {
         let id = |key: &AccountKey| self.account_id(app, key);
-        let target = |key: &AccountKey| id(key).ok_or_else(|| EngineError::missing("find the account switched to"));
+        let target = |key: &AccountKey| id(key).ok_or_else(|| EngineError::missing("find the account to switch to"));
         Ok(match after {
             AfterSpent::AutoSwapOff { on } => api::AfterReset::AutoSwapOff {
                 on: on.and_then(|on| id(&on)),

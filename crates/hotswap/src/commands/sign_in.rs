@@ -5,11 +5,11 @@
 
 use std::io;
 use std::path::Path;
-use std::process::{Command, ExitStatus};
+use std::process::Command;
 
 use hotswap_adapters::{ProgramSearch, interrupt, program_to_run};
 use hotswap_core::model::App;
-use hotswap_core::output::command_not_installed;
+use hotswap_core::output::{command_not_installed, messages};
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::{Environment, Request};
 use hotswap_protocol::sign_in::{RunCommand, SignInStep};
@@ -21,7 +21,8 @@ use crate::client::{Client, ClientError, Reply};
 pub enum SignInError {
     #[error(transparent)]
     Client(#[from] ClientError),
-    #[error("the daemon asked for a sign-in step this hotswap doesn't know; restart it with hotswap install")]
+    /// The daemon asked for a sign-in step this build doesn't know, so it is another build.
+    #[error("{}", messages::daemon_other_version())]
     UnknownStep,
     /// The app's command isn't there to run, so the app isn't installed here; the app's absence line.
     #[error("{0}")]
@@ -32,8 +33,9 @@ pub enum SignInError {
         #[source]
         source: io::Error,
     },
-    #[error("the {program} sign-in failed ({status})")]
-    Failed { program: String, status: ExitStatus },
+    /// The app's sign-in exited with a failure, so the daemon was told to save nothing.
+    #[error("the {program} sign-in didn't finish, so nothing was saved; try again with hotswap {app} login")]
+    Failed { program: String, app: App },
 }
 
 /// Signs in to another account for `app`, and returns the daemon's last result. `environment` is where
@@ -84,7 +86,7 @@ fn run_interactive(app: App, command: &RunCommand, search: &ProgramSearch) -> Re
     });
     match status {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(SignInError::Failed { program, status }),
+        Ok(_) => Err(SignInError::Failed { program, app }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => match command_not_installed(app) {
             Some(line) => Err(SignInError::NotInstalled(line)),
             None => Err(SignInError::Run { program, source: error }),
