@@ -3,7 +3,9 @@
 
 use std::cmp::Ordering;
 
-use hotswap_protocol::accounts::{AccountEntry, Accounts, AppEntry, KnownUsage, SignedOutReason, Status, Usage};
+use hotswap_protocol::accounts::{
+    AccountEntry, Accounts, AppEntry, KnownUsage, SetupProblemCode, SignedOutReason, Status, Usage,
+};
 use hotswap_protocol::time::Time;
 use jiff::Timestamp;
 
@@ -53,9 +55,26 @@ fn sections(accounts: &Accounts) -> Vec<Section<'_>> {
         }
     }
     for section in &mut sections {
-        section.kind = SectionKind::of(section.entries.iter().map(|(app, _)| *app));
+        let all: Vec<App> = section.entries.iter().map(|(app, _)| *app).collect();
+        let here: Vec<App> = section
+            .entries
+            .iter()
+            .filter(|(_, entry)| available(entry))
+            .map(|(app, _)| *app)
+            .collect();
+        // An app this OS can't have still heads its section when the command names it alone.
+        section.kind = SectionKind::of(if here.is_empty() { all } else { here }.into_iter());
     }
     sections
+}
+
+/// Whether this OS can have the app at all. One it can't stays out of its section's heading and tags, and
+/// shows only its absence line.
+fn available(entry: &AppEntry) -> bool {
+    entry
+        .setup_problem
+        .as_ref()
+        .is_none_or(|problem| problem.code != SetupProblemCode::NotAvailable)
 }
 
 /// One section: the Claude apps together or alone, or Codex.

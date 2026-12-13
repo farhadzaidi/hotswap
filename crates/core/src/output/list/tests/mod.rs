@@ -753,7 +753,10 @@ fn a_setup_problem_replaces_the_apps_other_notes() {
     };
     let desktop = AppEntry {
         active: ActiveAccount::None,
-        setup_problem: Some(problem(SetupProblemCode::NotAvailable, "not available on this OS")),
+        setup_problem: Some(problem(
+            SetupProblemCode::NotInstalled,
+            "not installed at /Applications/Claude.app",
+        )),
         ..entry(api::App::ClaudeDesktop, vec![])
     };
     let codex = AppEntry {
@@ -767,7 +770,7 @@ fn a_setup_problem_replaces_the_apps_other_notes() {
             "CLAUDE   ● code  ○ desktop",
             "",
             "  ! code: not logged in",
-            "  ! claude-desktop: not available on this OS",
+            "  ! claude-desktop: not installed at /Applications/Claude.app",
             "",
             "    work (code)                    usage unknown",
             "",
@@ -775,6 +778,51 @@ fn a_setup_problem_replaces_the_apps_other_notes() {
             "",
             "  ! config.toml isn't valid TOML",
             "",
+        ]
+    );
+}
+
+#[test]
+fn a_desktop_app_this_os_cant_have_leaves_claude_code_alone_with_one_line_about_it() {
+    let code = AppEntry {
+        active: ActiveAccount::None,
+        ..entry(api::App::ClaudeCode, vec![account("work", unknown())])
+    };
+    let desktop = AppEntry {
+        active: ActiveAccount::None,
+        setup_problem: Some(problem(SetupProblemCode::NotAvailable, "not available on this OS")),
+        ..entry(api::App::ClaudeDesktop, vec![])
+    };
+    assert_eq!(
+        lines(vec![code, desktop]),
+        [
+            "",
+            "CLAUDE CODE",
+            "",
+            "  ! not logged in",
+            "  ! claude-desktop: not available on this OS",
+            "",
+            "    work                    usage unknown",
+            "",
+        ]
+    );
+}
+
+#[test]
+fn the_desktop_app_named_alone_heads_its_section_even_where_this_os_cant_have_it() {
+    let desktop = AppEntry {
+        active: ActiveAccount::None,
+        setup_problem: Some(problem(SetupProblemCode::NotAvailable, "not available on this OS")),
+        ..entry(api::App::ClaudeDesktop, vec![])
+    };
+    assert_eq!(
+        lines(vec![desktop]),
+        [
+            "",
+            "CLAUDE DESKTOP",
+            "",
+            "  ! claude-desktop: not available on this OS",
+            ""
         ]
     );
 }

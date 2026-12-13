@@ -1100,8 +1100,10 @@ session until you answer it. So hotswap switches before the active account reach
 - **LIST-01** The list has a blank line above and below it. The Anthropic apps share one section,
   headed `CLAUDE   ● code  ○ desktop`. Codex has its own section, headed `CODEX`. When the command
   names a single Claude app, that section is headed with the app's title, `CLAUDE CODE` or
-  `CLAUDE DESKTOP`. A blank line follows each heading, and one separates sections. Headings carry no
-  totals.
+  `CLAUDE DESKTOP`. On an OS that can't have the desktop app (`PLAT-03`), the section is Claude Code's
+  alone, as when the command names it: headed `CLAUDE CODE`, with no app tags or app names in its notes,
+  and the desktop app shows only its absence line (`LIST-08`). A blank line follows each heading, and
+  one separates sections. Headings carry no totals.
 - **LIST-02** Each account takes two lines, a third for its Fable bar, and the resets line. Two blank
   lines separate accounts. For example:
 

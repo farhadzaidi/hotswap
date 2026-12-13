@@ -107,7 +107,7 @@ impl Context<'_> {
     /// that: the other notes would only follow from it, such as "not logged in" for an app that isn't
     /// installed.
     pub(super) fn notes(&self, section: &Section<'_>) -> Vec<String> {
-        let shared = section.entries.len() > 1;
+        let shared = section.kind == SectionKind::Claude;
         let mut lines = Vec::new();
         for &(app, entry) in &section.entries {
             let scope = if shared {
