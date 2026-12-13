@@ -457,12 +457,14 @@ Switches the app to the account.
       "expires_at": null, "signed_out": null, "renewal_failed": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
+    "picked": null,
     "warnings": []
   }
 }
 ```
 
 - `already_on` has `app` and `account`, and means nothing changed.
+- `picked` is `null` here; `accounts.next` sets it.
 - `warnings` lists what the switch stopped and couldn't bring back, each `{code, message}`:
   `reopen_failed` (the app was open and didn't reopen) or `restart_daemon_failed` (Codex's background
   daemon). Show the message; it says what to do.
@@ -476,7 +478,10 @@ Errors: `no_such_account`, `signed_out`, `setup_problem`, `app_did_not_quit`, `n
 {"type": "accounts.next", "app": "codex", "environment": null}
 ```
 
-Switches to the account with the most room. Answers `switched`. Errors: `too_few_accounts`;
+Switches to the account with the most room. Answers `switched`, whose `picked` says why it chose the
+account: `most_room` (the lowest peak usage), `only_one_with_room` (no other account had room),
+`weekly_resets_first` (a near tie, won by the weekly window that resets first), or `next_in_line` (no
+usage was known, so the next in saved order). Errors: `too_few_accounts`;
 `no_account_with_room`, whose details say when the first account is back; and `setup_problem`,
 `signed_out`, and `app_did_not_quit`, as for `accounts.use`.
 

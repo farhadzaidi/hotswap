@@ -621,9 +621,16 @@ hotswap shows them in the list and spends one on request. It never spends one on
   account (`CODEX-04`). When a step 5 action fails, hotswap prints a warning
   that says what to run, such as `codex app-server daemon restart`.
 - **SWITCH-06** hotswap makes one switch at a time, across every command and hook.
-- **SWITCH-07** `hotswap <app> next` switches to the account that `PICK-01` chooses. When no other
-  account has room, it switches nothing and says why, account by account (`SWITCH-09`): "No other <app>
-  account can take over: <reasons>."
+- **SWITCH-07** `hotswap <app> next` switches to the account that `PICK-01` chooses, and its success
+  message (`SWITCH-05`) says why, first in the parenthesis: `switched to work (most room · <email> · 5h
+  18%, 7d 40%)`. The reasons:
+  - `most room`: the lowest peak usage (`PICK-01`, `PICK-05`);
+  - `only one with room`: no other account has room;
+  - `its week resets first`: a near tie, won by the weekly reset (`PICK-06`);
+  - `next in line`: no account's usage is known, so the next in saved order.
+
+  When no other account has room, it switches nothing and says why, account by account (`SWITCH-09`):
+  "No other <app> account can take over: <reasons>."
 - **SWITCH-08** A running Claude Code session keeps its access token in memory. It reads the login again
   only after a `401`, near the token's expiry, or when it has no token, and a usage limit is none of
   these. So after every `claude-code` switch, hotswap renews the outgoing account's saved login and saves

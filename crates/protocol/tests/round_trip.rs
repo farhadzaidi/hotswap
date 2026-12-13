@@ -10,9 +10,9 @@ use std::io::Cursor;
 
 use hotswap_protocol::accounts::{
     AccountEntry, AccountId, Accounts, ActiveAccount, AfterReset, App, AppEntry, AutoSwap, FableUsage, KnownUsage,
-    LastSwitch, Misfiled, Period, Plan, RenewalFailed, Reset, ResetGroup, ResetKind, Resets, Service, SetupProblem,
-    SetupProblemCode, SignedOut, SignedOutReason, SpentReset, Status, UnusableReason, Usage, UsageSource, Warning,
-    WarningCode, Window,
+    LastSwitch, Misfiled, Period, Picked, Plan, RenewalFailed, Reset, ResetGroup, ResetKind, Resets, Service,
+    SetupProblem, SetupProblemCode, SignedOut, SignedOutReason, SpentReset, Status, UnusableReason, Usage, UsageSource,
+    Warning, WarningCode, Window,
 };
 use hotswap_protocol::error::{ApiError, ErrorCode, ErrorDetails};
 use hotswap_protocol::event::{Event, EventEnvelope, LimitDecision, SwitchTrigger};
@@ -344,6 +344,7 @@ fn outcomes() -> Vec<Outcome> {
             app: App::ClaudeCode,
             from: Some(id("user-2/org-1", "personal")),
             account: account(known_usage()),
+            picked: Some(Picked::MostRoom),
             warnings: warnings(),
         },
         Outcome::AlreadyOn {
@@ -799,12 +800,14 @@ fn every_option_is_written_even_when_empty() {
                     rate_limited_until: None,
                 })
             },
+            picked: None,
             warnings: vec![],
         },
     };
     let written = json(&switched);
     for field in [
         "/result/from",
+        "/result/picked",
         "/result/account/email",
         "/result/account/expires_at",
         "/result/account/signed_out",

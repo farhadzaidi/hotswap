@@ -91,10 +91,44 @@ pub fn next<'a>(
     threshold: Option<u8>,
     now: Timestamp,
 ) -> Result<Option<&'a Candidate>, TooFewAccounts> {
+    Ok(choose(logins, current, threshold, now)?.map(|choice| choice.login))
+}
+
+/// As [`next`], with why the ranking chose the account, which a switch by hand says.
+///
+/// # Errors
+///
+/// Returns [`TooFewAccounts`] when fewer than two logins are saved.
+pub fn choose<'a>(
+    logins: &'a [Candidate],
+    current: Option<&AccountKey>,
+    threshold: Option<u8>,
+    now: Timestamp,
+) -> Result<Option<Choice<'a>>, TooFewAccounts> {
     if logins.len() < 2 {
         return Err(TooFewAccounts);
     }
     Ok(ranked(logins, current, threshold, now, |login| login.has_room(now)))
+}
+
+/// An account the ranking chose, and why.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Choice<'a> {
+    pub login: &'a Candidate,
+    pub why: Why,
+}
+
+/// Why the ranking chose an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// No other account has room.
+    OnlyOneWithRoom,
+    /// The lowest peak usage, with the other Claude app's account counted as fuller.
+    MostRoom,
+    /// A near tie on room, won by the weekly window that resets first.
+    WeeklyResetsFirst,
+    /// No account's usage is known, so the next in saved order.
+    NextInLine,
 }
 
 /// Why an early check switches.
@@ -209,7 +243,8 @@ pub fn early<'a>(
     }
     let to = ranked(logins, Some(current), threshold, now, |login| {
         login.has_room(now) && login.usage.is_some_and(|usage| usage.peak(now) < percent)
-    })?;
+    })?
+    .login;
     Some(EarlySwitch {
         to,
         reason: EarlyReason::NearLimit,
@@ -237,7 +272,7 @@ fn ranked<'a>(
     threshold: Option<u8>,
     now: Timestamp,
     eligible: impl Fn(&Candidate) -> bool,
-) -> Option<&'a Candidate> {
+) -> Option<Choice<'a>> {
     let count = logins.len();
     let start = current
         .and_then(|key| logins.iter().position(|login| &login.key == key))
@@ -250,11 +285,22 @@ fn ranked<'a>(
         .collect();
     ranked.sort_by(Ranked::compare);
     let (best, rest) = ranked.split_first()?;
+    let choice = |chosen: &Ranked<'a>, why: Why| {
+        let why = match (rest.is_empty(), chosen.peak) {
+            (true, _) => Why::OnlyOneWithRoom,
+            (false, None) => Why::NextInLine,
+            (false, Some(_)) => why,
+        };
+        Some(Choice {
+            login: chosen.login,
+            why,
+        })
+    };
     let Some(best_peak) = best
         .peak
         .filter(|&peak| !best.login.other_app && peak <= NEAR_TIE_MAX_PERCENT)
     else {
-        return Some(best.login);
+        return choice(best, Why::MostRoom);
     };
     let near_tie = |rival: &&Ranked<'_>| {
         rival.tier == best.tier
@@ -270,7 +316,12 @@ fn ranked<'a>(
             chosen
         }
     });
-    Some(chosen.login)
+    let why = if std::ptr::eq(chosen, best) {
+        Why::MostRoom
+    } else {
+        Why::WeeklyResetsFirst
+    };
+    choice(chosen, why)
 }
 
 /// Whether a weekly reset in step `a` comes before one in step `b`; no reset comes last.
@@ -470,6 +521,24 @@ mod tests {
         );
         let unknown_last = [login("a", 100.0, 0.0), unknown("b"), login("c", 95.0, 0.0)];
         assert_eq!(chosen(&unknown_last, "a", Some(90)).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn a_choice_says_why_the_ranking_made_it() {
+        let why = |b: Candidate, c: Candidate| {
+            let logins = [login("a", 100.0, 0.0), b, c];
+            choose(&logins, Some(&key("a")), Some(90), now()).unwrap().unwrap().why
+        };
+        assert_eq!(why(login("b", 30.0, 0.0), login("c", 10.0, 0.0)), Why::MostRoom);
+        assert_eq!(why(login("b", 100.0, 0.0), login("c", 60.0, 0.0)), Why::OnlyOneWithRoom);
+        assert_eq!(why(login("b", 100.0, 0.0), unknown("c")), Why::OnlyOneWithRoom);
+        assert_eq!(
+            why(resetting("b", 10.0, 140), resetting("c", 18.0, 30)),
+            Why::WeeklyResetsFirst
+        );
+        assert_eq!(why(resetting("b", 10.0, 30), resetting("c", 18.0, 140)), Why::MostRoom);
+        assert_eq!(why(unknown("b"), unknown("c")), Why::NextInLine);
+        assert_eq!(why(unknown("b"), login("c", 95.0, 0.0)), Why::MostRoom);
     }
 
     #[test]

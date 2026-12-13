@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::accounts::{AccountEntry, AccountId, Accounts, AfterReset, App, Misfiled, SpentReset, Warning};
+use crate::accounts::{AccountEntry, AccountId, Accounts, AfterReset, App, Misfiled, Picked, SpentReset, Warning};
 use crate::error::ApiError;
 use crate::event::EventEnvelope;
 use crate::hello::DaemonHello;
@@ -66,6 +66,9 @@ pub enum Outcome {
         app: App,
         from: Option<AccountId>,
         account: AccountEntry,
+        /// Why `accounts.next` chose the account; `None` for `accounts.use`.
+        #[serde(default)]
+        picked: Option<Picked>,
         warnings: Vec<Warning>,
     },
     /// The app already used the account; nothing changed.

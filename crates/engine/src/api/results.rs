@@ -5,6 +5,7 @@ use hotswap_core::output::messages::{self, OutFollowUp};
 use hotswap_core::settings::EarlySwitch;
 use hotswap_core::switching::Restore;
 use hotswap_core::switching::new_login::StayReason;
+use hotswap_core::switching::pick::Why;
 use hotswap_protocol::accounts as api;
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::session as api_session;
@@ -180,11 +181,13 @@ impl<P: Ports> Engine<P> {
                 app,
                 from,
                 to,
+                picked,
                 warnings,
             } => Outcome::Switched {
                 app: app.into(),
                 from: from.and_then(|from| self.account_id(app, &from)),
                 account: self.entry(app, &to)?,
+                picked: picked.map(api_picked),
                 warnings: api_warnings(app, &warnings),
             },
             Used::AlreadyOn { app, key } => Outcome::AlreadyOn {
@@ -232,6 +235,15 @@ impl<P: Ports> Engine<P> {
 /// A count as the API carries it. No count of sessions or threads comes near `u32::MAX`.
 fn count(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+fn api_picked(why: Why) -> api::Picked {
+    match why {
+        Why::MostRoom => api::Picked::MostRoom,
+        Why::OnlyOneWithRoom => api::Picked::OnlyOneWithRoom,
+        Why::WeeklyResetsFirst => api::Picked::WeeklyResetsFirst,
+        Why::NextInLine => api::Picked::NextInLine,
+    }
 }
 
 fn api_warnings(app: App, restores: &[Restore]) -> Vec<api::Warning> {

@@ -18,6 +18,7 @@ async fn use_makes_the_saved_login_active_and_names_its_email() {
         app,
         from,
         account,
+        picked,
         warnings,
     }) = reply
     else {
@@ -28,6 +29,7 @@ async fn use_makes_the_saved_login_active_and_names_its_email() {
     assert_eq!(account.name, "work");
     assert!(account.in_use);
     assert_eq!(account.email.as_deref(), Some("work@example.com"));
+    assert_eq!(picked, None, "a switch by name chooses nothing");
     assert_eq!(warnings, []);
     assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("work"));
 }
@@ -115,7 +117,18 @@ async fn next_switches_to_the_account_with_the_most_room() {
     s.world.set_used(Service::Anthropic, "work", 50.0, 10.0);
     s.world.set_used(Service::Anthropic, "spare", 5.0, 30.0);
     s.world.set_used(Service::Anthropic, "personal", 90.0, 10.0);
-    assert_eq!(switched_to(&s.next(App::ClaudeCode).await), "spare");
+    let reply = s.next(App::ClaudeCode).await;
+    assert_eq!(switched_to(&reply), "spare");
+    assert!(
+        matches!(
+            reply,
+            Ok(Outcome::Switched {
+                picked: Some(api::Picked::MostRoom),
+                ..
+            })
+        ),
+        "{reply:?}"
+    );
     assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("spare"));
 }
 

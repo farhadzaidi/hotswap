@@ -1,6 +1,6 @@
 //! The API's results as the text a command prints.
 
-use hotswap_protocol::accounts::{self as api, AccountEntry, AfterReset, Usage, Warning};
+use hotswap_protocol::accounts::{self as api, AccountEntry, AfterReset, Picked, Usage, Warning};
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::settings::AutoSwapSettings;
 use hotswap_protocol::sign_in::SignInStep;
@@ -46,8 +46,12 @@ impl Text {
 pub fn text(outcome: &Outcome) -> Text {
     match outcome {
         Outcome::Switched {
-            app, account, warnings, ..
-        } => Text::warned(switched(*app, account), warnings),
+            app,
+            account,
+            picked,
+            warnings,
+            ..
+        } => Text::warned(switched(*app, account, *picked), warnings),
         Outcome::AlreadyOn { app, account } => Text::line(format!("{}: already on {}", app_name(*app), account.name)),
         Outcome::Renamed { old_name, account, .. } => Text::line(messages::renamed(old_name, &account.name)),
         Outcome::Removed { app, account } => Text::line(messages::removed(app_name(*app), &account.name)),
@@ -98,13 +102,19 @@ pub fn text(outcome: &Outcome) -> Text {
     }
 }
 
-/// The result of a switch, with the email and the known windows, when there are any, in one parenthesis.
-fn switched(app: api::App, account: &AccountEntry) -> String {
+/// The result of a switch, with why `next` chose the account, the email, and the known windows, when there
+/// are any, in one parenthesis.
+fn switched(app: api::App, account: &AccountEntry, picked: Option<Picked>) -> String {
     let usage = match &account.usage {
         Usage::Known(usage) if !usage.windows.is_empty() => Some(short_usage(usage)),
         _ => None,
     };
-    let details: Vec<String> = account.email.iter().cloned().chain(usage).collect();
+    let why = picked.and_then(picked_words).map(str::to_owned);
+    let details: Vec<String> = why
+        .into_iter()
+        .chain(account.email.iter().cloned())
+        .chain(usage)
+        .collect();
     let details = if details.is_empty() {
         String::new()
     } else {
@@ -116,6 +126,17 @@ fn switched(app: api::App, account: &AccountEntry) -> String {
         ""
     };
     format!("{}: switched to {}{details}{codex}", app_name(app), account.name)
+}
+
+/// Why `next` chose the account, in a few words.
+fn picked_words(picked: Picked) -> Option<&'static str> {
+    match picked {
+        Picked::MostRoom => Some("most room"),
+        Picked::OnlyOneWithRoom => Some("only one with room"),
+        Picked::WeeklyResetsFirst => Some("its week resets first"),
+        Picked::NextInLine => Some("next in line"),
+        Picked::Other => None,
+    }
 }
 
 /// What to do once the desktop app is open at its sign-in screen.
@@ -160,8 +181,44 @@ mod tests {
             app,
             from: None,
             account,
+            picked: None,
             warnings: vec![],
         }
+    }
+
+    #[test]
+    fn next_says_why_it_chose_the_account_first_in_the_parenthesis() {
+        let work = AccountEntry {
+            email: Some("w@x.com".into()),
+            ..account("work", usage(18.0, 40.0))
+        };
+        let next = |picked: Picked| Outcome::Switched {
+            app: api::App::ClaudeCode,
+            from: None,
+            account: work.clone(),
+            picked: Some(picked),
+            warnings: vec![],
+        };
+        assert_eq!(
+            text(&next(Picked::MostRoom)).lines,
+            ["claude-code: switched to work (most room · w@x.com · 5h 18%, 7d 40%)"]
+        );
+        assert_eq!(
+            text(&next(Picked::OnlyOneWithRoom)).lines,
+            ["claude-code: switched to work (only one with room · w@x.com · 5h 18%, 7d 40%)"]
+        );
+        assert_eq!(
+            text(&next(Picked::WeeklyResetsFirst)).lines,
+            ["claude-code: switched to work (its week resets first · w@x.com · 5h 18%, 7d 40%)"]
+        );
+        assert_eq!(
+            text(&next(Picked::NextInLine)).lines,
+            ["claude-code: switched to work (next in line · w@x.com · 5h 18%, 7d 40%)"]
+        );
+        assert_eq!(
+            text(&next(Picked::Other)).lines,
+            ["claude-code: switched to work (w@x.com · 5h 18%, 7d 40%)"]
+        );
     }
 
     #[test]
@@ -206,6 +263,7 @@ mod tests {
             app: api::App::Codex,
             from: Some(id("home")),
             account: account("work", usage(1.0, 1.0)),
+            picked: None,
             warnings: vec![Warning {
                 code: WarningCode::RestartDaemonFailed,
                 message: "codex: couldn't restart Codex's background daemon.".into(),

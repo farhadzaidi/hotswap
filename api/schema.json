@@ -1785,6 +1785,18 @@
                 }
               ]
             },
+            "picked": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Picked"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Why `accounts.next` chose the account; `None` for `accounts.use`."
+            },
             "type": {
               "const": "switched",
               "type": "string"
@@ -1801,6 +1813,7 @@
             "app",
             "from",
             "account",
+            "picked",
             "warnings"
           ],
           "type": "object"
@@ -2195,6 +2208,31 @@
             "five_hour",
             "weekly"
           ],
+          "type": "string"
+        }
+      ]
+    },
+    "Picked": {
+      "description": "Why `accounts.next` chose the account it switched to.",
+      "oneOf": [
+        {
+          "const": "most_room",
+          "description": "The lowest peak usage, counting the other Claude app's account as fuller.",
+          "type": "string"
+        },
+        {
+          "const": "only_one_with_room",
+          "description": "No other account had room.",
+          "type": "string"
+        },
+        {
+          "const": "weekly_resets_first",
+          "description": "A near tie on room, won by the weekly window that resets first.",
+          "type": "string"
+        },
+        {
+          "const": "next_in_line",
+          "description": "No account's usage was known, so the next in saved order.",
           "type": "string"
         }
       ]

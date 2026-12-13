@@ -431,6 +431,24 @@ pub enum Period {
     Other,
 }
 
+/// Why `accounts.next` chose the account it switched to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Picked {
+    /// The lowest peak usage, counting the other Claude app's account as fuller.
+    MostRoom,
+    /// No other account had room.
+    OnlyOneWithRoom,
+    /// A near tie on room, won by the weekly window that resets first.
+    WeeklyResetsFirst,
+    /// No account's usage was known, so the next in saved order.
+    NextInLine,
+    /// A reason from a newer daemon that this build doesn't know.
+    #[serde(other)]
+    #[schemars(skip)]
+    Other,
+}
+
 /// What a switch stopped and couldn't bring back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Warning {
@@ -492,6 +510,10 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<Usage>(json!({"type": "estimated", "percent": 3})).unwrap(),
             Usage::Other
+        );
+        assert_eq!(
+            serde_json::from_value::<Picked>(json!("cheapest")).unwrap(),
+            Picked::Other
         );
     }
 

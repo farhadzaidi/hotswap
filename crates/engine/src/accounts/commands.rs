@@ -7,7 +7,7 @@ use hotswap_core::login::SaveReason;
 use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::output::messages;
 use hotswap_core::refusal::Refusal;
-use hotswap_core::switching::pick::{self, Candidate, Skip};
+use hotswap_core::switching::pick::{self, Candidate, Skip, Why};
 use hotswap_core::usage::cache::Read;
 
 use crate::accounts::switch::{Switched, Target};
@@ -33,7 +33,7 @@ impl<P: Ports> Engine<P> {
         let switched = self
             .switch(app, Target::Saved(key.clone()), Trigger::Command, "use")
             .await?;
-        Ok(used(app, switched))
+        Ok(used(app, switched, None))
     }
 
     pub(crate) async fn next(&mut self, app: App) -> Result<Used, EngineError> {
@@ -53,13 +53,13 @@ impl<P: Ports> Engine<P> {
             .await;
         let candidates = self.candidates(app, &reads);
         let now = self.now();
-        let chosen = pick::next(&candidates, current.as_ref(), self.settings.early_switch(), now)
+        let chosen = pick::choose(&candidates, current.as_ref(), self.settings.early_switch(), now)
             .map_err(|pick::TooFewAccounts| Refusal::TooFewAccounts {
                 app,
                 saved: candidates.len(),
             })?
-            .map(|candidate| candidate.key.clone());
-        let Some(key) = chosen else {
+            .map(|choice| (choice.login.key.clone(), choice.why));
+        let Some((key, why)) = chosen else {
             let others: Vec<Candidate> = candidates
                 .iter()
                 .filter(|candidate| Some(&candidate.key) != current.as_ref())
@@ -73,7 +73,7 @@ impl<P: Ports> Engine<P> {
             .into());
         };
         let switched = self.switch(app, Target::Saved(key), Trigger::Command, "next").await?;
-        Ok(used(app, switched))
+        Ok(used(app, switched, Some(why)))
     }
 
     /// Renames the account for every app of its service. Everything else is keyed by the account, so it
@@ -170,11 +170,12 @@ impl<P: Ports> Engine<P> {
     }
 }
 
-fn used(app: App, switched: Switched) -> Used {
+fn used(app: App, switched: Switched, picked: Option<Why>) -> Used {
     Used::Switched {
         app,
         from: switched.from,
         to: switched.key,
+        picked,
         warnings: switched.warnings,
     }
 }

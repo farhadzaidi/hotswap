@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::switching::Restore;
 use hotswap_core::switching::new_login::StayReason;
+use hotswap_core::switching::pick::Why;
 use hotswap_core::usage::resets::Kind;
 use jiff::Timestamp;
 
@@ -169,6 +170,8 @@ pub(crate) enum Used {
         app: App,
         from: Option<AccountKey>,
         to: AccountKey,
+        /// Why `next` chose the account; `None` for `use`.
+        picked: Option<Why>,
         /// What the switch stopped and couldn't bring back.
         warnings: Vec<Restore>,
     },

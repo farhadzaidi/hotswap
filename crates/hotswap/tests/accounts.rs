@@ -144,7 +144,11 @@ fn next_switches_to_the_account_with_the_most_room() {
     let run = machine.run("claude-code next");
 
     assert!(run.succeeded(), "{run:?}");
-    assert!(run.stdout.starts_with("claude-code: switched to work"), "{run:?}");
+    assert!(
+        run.stdout
+            .starts_with("claude-code: switched to work (only one with room · work@example.com"),
+        "{run:?}"
+    );
     assert_eq!(machine.claude_code_active().as_deref(), Some("work"));
 }
 
