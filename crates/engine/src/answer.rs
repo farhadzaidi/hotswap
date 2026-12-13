@@ -172,6 +172,8 @@ pub(crate) enum Used {
         to: AccountKey,
         /// Why `next` chose the account; `None` for `use`.
         picked: Option<Why>,
+        /// Sessions already running keep the account they started with.
+        sessions_stay: bool,
         /// What the switch stopped and couldn't bring back.
         warnings: Vec<Restore>,
     },

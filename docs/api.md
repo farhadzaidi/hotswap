@@ -458,6 +458,7 @@ Switches the app to the account.
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
     "picked": null,
+    "sessions_stay": false,
     "warnings": []
   }
 }
@@ -468,7 +469,8 @@ Switches the app to the account.
 - `warnings` lists what the switch stopped and couldn't bring back, each `{code, message}`:
   `reopen_failed` (the app was open and didn't reopen) or `restart_daemon_failed` (Codex's background
   daemon). Show the message; it says what to do.
-- For Codex, already running Codex sessions keep the account they started with.
+- `sessions_stay` is `true` when sessions already running keep the account they started with: for Codex,
+  while a Codex session runs in a terminal.
 
 Errors: `no_such_account`, `signed_out`, `setup_problem`, `app_did_not_quit`, `not_supported`.
 

@@ -69,6 +69,10 @@ pub enum Outcome {
         /// Why `accounts.next` chose the account; `None` for `accounts.use`.
         #[serde(default)]
         picked: Option<Picked>,
+        /// Sessions already running keep the account they started with: Codex sessions in a terminal, when
+        /// any runs.
+        #[serde(default)]
+        sessions_stay: bool,
         warnings: Vec<Warning>,
     },
     /// The app already used the account; nothing changed.

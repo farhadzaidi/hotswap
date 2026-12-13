@@ -80,6 +80,8 @@ pub struct World {
     pub(crate) transcript_watch: RefCell<Option<(BTreeSet<PathBuf>, EventSender)>>,
     /// The processes the fake OS reports, by pid, each with the environment it started with.
     pub(crate) processes: RefCell<BTreeMap<u32, BTreeMap<String, String>>>,
+    /// The command lines of the processes the fake OS reports, by pid.
+    pub(crate) command_lines: RefCell<BTreeMap<u32, Vec<String>>>,
     pub(crate) transcripts: RefCell<BTreeMap<PathBuf, Vec<u8>>>,
     /// Whether the desktop app's cookies hold a claude.ai session; `None` until a test says.
     pub(crate) chat_session: Cell<Option<bool>>,
@@ -180,6 +182,7 @@ impl World {
             rollout_watchers: RefCell::default(),
             transcript_watch: RefCell::default(),
             processes: RefCell::default(),
+            command_lines: RefCell::default(),
             transcripts: RefCell::default(),
             chat_session: Cell::new(None),
             continue_fails: Cell::new(false),
@@ -655,6 +658,17 @@ impl World {
     /// Adds a process the fake OS reports, with the environment it started with.
     pub fn add_process(&self, pid: u32, env: impl IntoIterator<Item = (String, String)>) {
         self.processes.borrow_mut().insert(pid, env.into_iter().collect());
+    }
+
+    /// Starts a process the fake OS reports, with this command line.
+    pub fn start_process(&self, pid: u32, command_line: &[&str]) {
+        let args = command_line.iter().map(|&arg| arg.to_owned()).collect();
+        self.command_lines.borrow_mut().insert(pid, args);
+    }
+
+    /// Ends a process started with [`World::start_process`].
+    pub fn end_process(&self, pid: u32) {
+        self.command_lines.borrow_mut().remove(&pid);
     }
 
     /// Where a session's transcript is.

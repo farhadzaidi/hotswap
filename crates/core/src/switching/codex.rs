@@ -1,8 +1,11 @@
 //! Continuing a Codex thread that stopped at a usage limit, once an account becomes usable: hotswap switched,
 //! a banked reset was spent, a new login has room, or an account's windows reset.
 
+use std::path::Path;
+
 use jiff::{SignedDuration, Timestamp};
 
+use crate::paths::CODEX_PROGRAM;
 use crate::switching::pick::Candidate;
 use crate::switching::wait::AFTER_RESET;
 use crate::time::shift;
@@ -83,10 +86,54 @@ pub fn recheck_at(logins: &[Candidate], now: Timestamp) -> Option<Timestamp> {
         .min()
 }
 
+/// The `codex` subcommand that runs Codex's server: its background daemon, and the Codex app's own server.
+pub const APP_SERVER: &str = "app-server";
+
+/// Whether a process, by its command line, is a Codex session that keeps the account it started with
+/// across a switch: the `codex` program, run as anything but its server. A switch restarts the daemon and
+/// reopens the app, so those move to the new account.
+pub fn keeps_its_account(args: &[String]) -> bool {
+    let Some((program, rest)) = args.split_first() else {
+        return false;
+    };
+    let is_codex = Path::new(program)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case(CODEX_PROGRAM));
+    is_codex && !rest.iter().any(|arg| arg == APP_SERVER)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::{in_minutes, login, now, signed_out, unknown};
+
+    fn args(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_codex_session_keeps_its_account_and_its_server_does_not() {
+        for line in [
+            "codex",
+            "/usr/local/bin/codex resume 0199",
+            "/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex exec hi",
+            "codex.exe",
+        ] {
+            assert!(keeps_its_account(&args(line)), "{line}");
+        }
+        for line in [
+            "codex app-server --listen unix:///tmp/codex.sock --managed-daemon",
+            "/Applications/ChatGPT.app/Contents/Resources/codex app-server",
+            "node /usr/lib/node_modules/@openai/codex/bin/codex.js",
+            "hotswap codex use work",
+            "codex-helper",
+            "",
+        ] {
+            assert!(!keeps_its_account(&args(line)), "{line}");
+        }
+        assert!(!keeps_its_account(&[]));
+    }
 
     fn input(last_switch: Option<i64>, last_continued: Option<i64>) -> ContinueInput {
         ContinueInput {

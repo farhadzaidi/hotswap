@@ -26,6 +26,24 @@ impl Processes for OsProcesses {
         })
         .await
     }
+
+    async fn any_running(&self, matches: fn(&[String]) -> bool) -> Result<bool, PortError> {
+        blocking(move || {
+            any(ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always), |process| {
+                matches(&command_line(process))
+            })
+        })
+        .await
+    }
+}
+
+/// The process's command line, its program first.
+pub(crate) fn command_line(process: &Process) -> Vec<String> {
+    process
+        .cmd()
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Whether any process matches.
@@ -84,6 +102,19 @@ mod tests {
             None
         );
         assert_eq!(OsProcesses.starting_env_var(u32::MAX - 1, "PATH").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_running_process_is_found_by_its_command_line() {
+        // Cargo names the test program after the crate.
+        fn this_test(args: &[String]) -> bool {
+            args.first().is_some_and(|program| program.contains("hotswap_adapters"))
+        }
+        fn nothing(args: &[String]) -> bool {
+            args.iter().any(|arg| arg == "--surely-no-process-has-this-flag")
+        }
+        assert!(OsProcesses.any_running(this_test).await.unwrap());
+        assert!(!OsProcesses.any_running(nothing).await.unwrap());
     }
 
     #[test]

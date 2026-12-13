@@ -417,6 +417,13 @@ pub trait Processes {
     ///
     /// Returns an error when the process's environment can't be read.
     async fn starting_env_var(&self, pid: u32, name: &str) -> Result<Option<String>, PortError>;
+
+    /// Whether any process of the user hotswap runs as has a command line that `matches`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the processes can't be listed.
+    async fn any_running(&self, matches: fn(&[String]) -> bool) -> Result<bool, PortError>;
 }
 
 /// The end of a transcript, and where the transcript ended when it was read.

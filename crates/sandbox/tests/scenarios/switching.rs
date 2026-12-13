@@ -5,7 +5,7 @@ use hotswap_core::service::CallError;
 use hotswap_protocol::accounts::{self as api, Usage, WarningCode};
 use hotswap_protocol::error::{ErrorCode, ErrorDetails};
 use hotswap_protocol::reply::Outcome;
-use hotswap_sandbox::{Action, Scenario, World, use_request};
+use hotswap_sandbox::{Action, Reply, Scenario, World, use_request};
 use jiff::SignedDuration;
 
 use crate::{refusal, switched_to};
@@ -19,6 +19,7 @@ async fn use_makes_the_saved_login_active_and_names_its_email() {
         from,
         account,
         picked,
+        sessions_stay,
         warnings,
     }) = reply
     else {
@@ -30,6 +31,7 @@ async fn use_makes_the_saved_login_active_and_names_its_email() {
     assert!(account.in_use);
     assert_eq!(account.email.as_deref(), Some("work@example.com"));
     assert_eq!(picked, None, "a switch by name chooses nothing");
+    assert!(!sessions_stay, "Claude Code's sessions move with the switch");
     assert_eq!(warnings, []);
     assert_eq!(s.world.active_handle(App::ClaudeCode).as_deref(), Some("work"));
 }
@@ -270,6 +272,27 @@ async fn an_app_that_wont_quit_within_20_seconds_fails_the_switch_and_is_still_b
         ]
     );
     assert_eq!(s.world.active_handle(App::Codex).as_deref(), Some("personal"));
+}
+
+#[tokio::test]
+async fn a_codex_switch_says_running_sessions_keep_their_account_only_while_a_codex_session_runs() {
+    let sessions_stay = |reply: &Reply| match reply {
+        Ok(Outcome::Switched { sessions_stay, .. }) => *sessions_stay,
+        other => panic!("expected a switch, got {other:?}"),
+    };
+    let mut s = Scenario::two(App::Codex).await;
+    // Codex's daemon moves to the new account when the switch restarts it.
+    s.world.start_process(
+        10,
+        &["codex", "app-server", "--listen", "unix:///s", "--managed-daemon"],
+    );
+    assert!(!sessions_stay(&s.use_account(App::Codex, "work").await));
+
+    s.world.start_process(11, &["/usr/local/bin/codex", "resume"]);
+    assert!(sessions_stay(&s.use_account(App::Codex, "personal").await));
+
+    s.world.end_process(11);
+    assert!(!sessions_stay(&s.next(App::Codex).await));
 }
 
 #[tokio::test]

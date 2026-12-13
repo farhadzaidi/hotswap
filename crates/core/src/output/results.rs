@@ -49,9 +49,10 @@ pub fn text(outcome: &Outcome) -> Text {
             app,
             account,
             picked,
+            sessions_stay,
             warnings,
             ..
-        } => Text::warned(switched(*app, account, *picked), warnings),
+        } => Text::warned(switched(*app, account, *picked, *sessions_stay), warnings),
         Outcome::AlreadyOn { app, account } => Text::line(format!("{}: already on {}", app_name(*app), account.name)),
         Outcome::Renamed { old_name, account, .. } => Text::line(messages::renamed(old_name, &account.name)),
         Outcome::Removed { app, account } => Text::line(messages::removed(app_name(*app), &account.name)),
@@ -103,8 +104,9 @@ pub fn text(outcome: &Outcome) -> Text {
 }
 
 /// The result of a switch, with why `next` chose the account, the email, and the known windows, when there
-/// are any, in one parenthesis.
-fn switched(app: api::App, account: &AccountEntry, picked: Option<Picked>) -> String {
+/// are any, in one parenthesis. Under it, when sessions already running keep their account, a line that
+/// says so.
+fn switched(app: api::App, account: &AccountEntry, picked: Option<Picked>, sessions_stay: bool) -> String {
     let usage = match &account.usage {
         Usage::Known(usage) if !usage.windows.is_empty() => Some(short_usage(usage)),
         _ => None,
@@ -120,7 +122,7 @@ fn switched(app: api::App, account: &AccountEntry, picked: Option<Picked>) -> St
     } else {
         format!(" ({})", details.join(" · "))
     };
-    let codex = if app == api::App::Codex {
+    let codex = if sessions_stay {
         "\nRunning codex sessions keep their account until you restart them."
     } else {
         ""
@@ -182,6 +184,7 @@ mod tests {
             from: None,
             account,
             picked: None,
+            sessions_stay: false,
             warnings: vec![],
         }
     }
@@ -197,6 +200,7 @@ mod tests {
             from: None,
             account: work.clone(),
             picked: Some(picked),
+            sessions_stay: false,
             warnings: vec![],
         };
         assert_eq!(
@@ -244,17 +248,26 @@ mod tests {
     }
 
     #[test]
-    fn a_codex_switch_says_running_terminal_sessions_keep_their_account() {
+    fn a_codex_switch_says_running_sessions_keep_their_account_only_while_one_runs() {
         let work = account(
             "work",
             Usage::Unknown {
                 rate_limited_until: None,
             },
         );
+        let codex = |sessions_stay: bool| Outcome::Switched {
+            app: api::App::Codex,
+            from: None,
+            account: work.clone(),
+            picked: None,
+            sessions_stay,
+            warnings: vec![],
+        };
         assert_eq!(
-            text(&switch(api::App::Codex, work)).lines,
+            text(&codex(true)).lines,
             ["codex: switched to work\nRunning codex sessions keep their account until you restart them."]
         );
+        assert_eq!(text(&codex(false)).lines, ["codex: switched to work"]);
     }
 
     #[test]
@@ -264,6 +277,7 @@ mod tests {
             from: Some(id("home")),
             account: account("work", usage(1.0, 1.0)),
             picked: None,
+            sessions_stay: false,
             warnings: vec![Warning {
                 code: WarningCode::RestartDaemonFailed,
                 message: "codex: couldn't restart Codex's background daemon.".into(),

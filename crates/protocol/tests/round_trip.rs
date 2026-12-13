@@ -345,6 +345,7 @@ fn outcomes() -> Vec<Outcome> {
             from: Some(id("user-2/org-1", "personal")),
             account: account(known_usage()),
             picked: Some(Picked::MostRoom),
+            sessions_stay: true,
             warnings: warnings(),
         },
         Outcome::AlreadyOn {
@@ -801,6 +802,7 @@ fn every_option_is_written_even_when_empty() {
                 })
             },
             picked: None,
+            sessions_stay: false,
             warnings: vec![],
         },
     };

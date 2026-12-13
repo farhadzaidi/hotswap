@@ -1797,6 +1797,11 @@
               "default": null,
               "description": "Why `accounts.next` chose the account; `None` for `accounts.use`."
             },
+            "sessions_stay": {
+              "default": false,
+              "description": "Sessions already running keep the account they started with: Codex sessions in a terminal, when\nany runs.",
+              "type": "boolean"
+            },
             "type": {
               "const": "switched",
               "type": "string"
@@ -1814,6 +1819,7 @@
             "from",
             "account",
             "picked",
+            "sessions_stay",
             "warnings"
           ],
           "type": "object"

@@ -618,8 +618,8 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **SWITCH-04** hotswap waits up to 20 seconds for an app to quit. If the app is still running, the
   switch fails with "The <app> did not quit. Quit it yourself and try again."
 - **SWITCH-05** The success message is `<app>: switched to <name> (<email> · 5h 18%, 7d 40%)`,
-  including the windows that are known. For `codex`, it adds that running Codex sessions keep their
-  account (`CODEX-04`). When a step 5 action fails, hotswap prints a warning
+  including the windows that are known. For `codex`, while a Codex session runs, it adds that running
+  Codex sessions keep their account (`CODEX-04`). When a step 5 action fails, hotswap prints a warning
   that says what to run, such as `codex app-server daemon restart`.
 - **SWITCH-06** hotswap makes one switch at a time, across every command and hook.
 - **SWITCH-07** `hotswap <app> next` switches to the account that `PICK-01` chooses, and its success
@@ -958,8 +958,11 @@ session until you answer it. So hotswap switches before the active account reach
   The Codex app and its daemon read the login once, when they start. In testing, the daemon kept a
   revoked login for an hour until it restarted.
 - **CODEX-04** Codex sessions already running in a terminal keep the account they started with. New
-  Codex runs and the app use the new account. A Codex switch says so under its line: `Running codex
-  sessions keep their account until you restart them.`
+  Codex runs and the app use the new account. A Codex switch by hand (`use`, `next`) says so under its
+  line, but only while such a session runs: `Running codex sessions keep their account until you restart
+  them.` A session is any process of the user hotswap runs as whose program is `codex`, run as anything
+  but `app-server`: the switch restarts Codex's daemon and reopens the app, so those move. When the
+  processes can't be listed, the line shows.
 - **CODEX-05** hotswap continues a Codex thread that stopped at a usage limit. It does so when the
   transcript shows the limit, and an account became usable (`CODEX-10`) since it last continued that
   thread:

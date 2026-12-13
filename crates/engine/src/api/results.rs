@@ -182,12 +182,14 @@ impl<P: Ports> Engine<P> {
                 from,
                 to,
                 picked,
+                sessions_stay,
                 warnings,
             } => Outcome::Switched {
                 app: app.into(),
                 from: from.and_then(|from| self.account_id(app, &from)),
                 account: self.entry(app, &to)?,
                 picked: picked.map(api_picked),
+                sessions_stay,
                 warnings: api_warnings(app, &warnings),
             },
             Used::AlreadyOn { app, key } => Outcome::AlreadyOn {

@@ -7,6 +7,7 @@ use hotswap_core::login::SaveReason;
 use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::output::messages;
 use hotswap_core::refusal::Refusal;
+use hotswap_core::switching::codex;
 use hotswap_core::switching::pick::{self, Candidate, Skip, Why};
 use hotswap_core::usage::cache::Read;
 
@@ -15,7 +16,7 @@ use crate::accounts::usage::Reads;
 use crate::answer::{Answer, Used};
 use crate::engine::{Engine, EngineError};
 use crate::notice::Trigger;
-use crate::ports::{Ports, Vault};
+use crate::ports::{Ports, Processes, Vault};
 
 impl<P: Ports> Engine<P> {
     pub(crate) async fn use_account(&mut self, app: App, key: &AccountKey) -> Result<Used, EngineError> {
@@ -33,7 +34,7 @@ impl<P: Ports> Engine<P> {
         let switched = self
             .switch(app, Target::Saved(key.clone()), Trigger::Command, "use")
             .await?;
-        Ok(used(app, switched, None))
+        Ok(self.switched_by_hand(app, switched, None).await)
     }
 
     pub(crate) async fn next(&mut self, app: App) -> Result<Used, EngineError> {
@@ -73,7 +74,27 @@ impl<P: Ports> Engine<P> {
             .into());
         };
         let switched = self.switch(app, Target::Saved(key), Trigger::Command, "next").await?;
-        Ok(used(app, switched, Some(why)))
+        Ok(self.switched_by_hand(app, switched, Some(why)).await)
+    }
+
+    /// What a switch by hand did. Codex sessions already running in a terminal keep the account they started
+    /// with, which the switch says only while one runs; when that can't be told, it says so anyway.
+    async fn switched_by_hand(&self, app: App, switched: Switched, picked: Option<Why>) -> Used {
+        let sessions_stay = app == App::Codex
+            && self
+                .ports
+                .processes()
+                .any_running(codex::keeps_its_account)
+                .await
+                .unwrap_or(true);
+        Used::Switched {
+            app,
+            from: switched.from,
+            to: switched.key,
+            picked,
+            sessions_stay,
+            warnings: switched.warnings,
+        }
     }
 
     /// Renames the account for every app of its service. Everything else is keyed by the account, so it
@@ -167,15 +188,5 @@ impl<P: Ports> Engine<P> {
                 }
             })
             .collect()
-    }
-}
-
-fn used(app: App, switched: Switched, picked: Option<Why>) -> Used {
-    Used::Switched {
-        app,
-        from: switched.from,
-        to: switched.key,
-        picked,
-        warnings: switched.warnings,
     }
 }

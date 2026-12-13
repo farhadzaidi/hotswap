@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use hotswap_core::paths::{CODEX_HOME_VAR, CODEX_PROGRAM};
+use hotswap_core::switching::codex::APP_SERVER;
 use hotswap_engine::ports::PortError;
 use sysinfo::{ProcessRefreshKind, UpdateKind};
 
@@ -17,8 +18,6 @@ use crate::system::processes;
 /// The CLI inside the Codex app.
 const BUNDLED_CLI: &str = "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
 
-/// The subcommand that runs Codex's server, which its daemon is.
-const APP_SERVER: &str = "app-server";
 /// The server's flag for where it listens, as `--listen <address>` or `--listen=<address>`.
 const LISTEN: &str = "--listen";
 /// The scheme of a Unix socket's address.
@@ -144,12 +143,7 @@ impl Cli {
 /// Whether Codex's background daemon runs.
 fn codex_daemon_runs() -> Result<bool, PortError> {
     processes::any(ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always), |process| {
-        let args: Vec<String> = process
-            .cmd()
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        is_codex_daemon(&args)
+        is_codex_daemon(&processes::command_line(process))
     })
 }
 

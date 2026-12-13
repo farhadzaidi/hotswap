@@ -196,7 +196,7 @@ real, and the sandbox implements each one with a fake.
 | `SignInHomes` | Creates, reads, and removes the private folders `codex login` signs in to. | folders in `<data>/sign-in/` |
 | `Anthropic` | Profile, usage with the banked resets, spending a reset, and token renewal. | HTTPS |
 | `OpenAi` | Usage with the reset credits (two calls when the account holds any), spending a credit, and token renewal. | HTTPS |
-| `Processes` | A process's starting environment. | per-OS |
+| `Processes` | A process's starting environment, and whether any process runs with a matching command line. | per-OS |
 | `Watcher` | Reports changes to the watched files as events. All watches share one OS watcher, since Linux allows each user few inotify instances (128 by default) across all their programs; the thread that owns it routes each event to the watches it concerns and moves them as folders come and go. A login watch covers, on macOS, the login files themselves, on Linux their folders, and on Windows their folders and the folders above them, since a removed folder's watch ends there without an event; a missing folder is watched from its nearest existing parent until it appears. A second kind of watch covers a whole folder tree, Codex's rollouts, and reports the files written in it, gathered for a second. A third covers the transcripts of held wakes, a set each call replaces, and reports them the same way, by the paths the engine named. | file watching |
 | `Transcripts` | Reads the last bytes of a session's transcript with the length it has, or the transcript from a point on, and names the folder Codex writes its rollouts in. | file reads |
 | `ClaudeConfig` | Applies a change the engine gives, as a function from the config to the config, to Claude Code's `~/.claude.json` under Claude Code's own lock (`LOGIN-14`). | `apps::claude_code::config` |
@@ -676,9 +676,9 @@ adapters/src/
                        sign-in folders (SignInHomes, API-60)
 ```
 
-- **Processes** that hotswap looks for, an app's or Codex's daemon, count only when they run as this user:
-  another user's hold that user's login, and on a shared Linux machine one user's Codex daemon would
-  otherwise have another user's thread continued with no daemon of their own.
+- **Processes** that hotswap looks for, an app, Codex's daemon, or a Codex session in a terminal, count only
+  when they run as this user: another user's hold that user's login, and on a shared Linux machine one
+  user's Codex daemon would otherwise have another user's thread continued with no daemon of their own.
 - **Lingering** on Linux is read with `loginctl show-user`, through `BackgroundService::stops_at_logout`, which
   the other backends leave at "never". `install` words it as an optional step; reading it needs no root, only
   enabling it does, so hotswap names the command rather than run it.

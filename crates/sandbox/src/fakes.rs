@@ -537,6 +537,10 @@ impl Processes for FakeProcesses {
             .get(&pid)
             .and_then(|env| env.get(name).cloned()))
     }
+
+    async fn any_running(&self, matches: fn(&[String]) -> bool) -> Result<bool, PortError> {
+        Ok(self.0.command_lines.borrow().values().any(|args| matches(args)))
+    }
 }
 
 /// Session transcripts the test wrote.
