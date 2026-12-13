@@ -101,31 +101,30 @@ on Linux, and `%LOCALAPPDATA%\hotswap\hotswap.log` on Windows.
 `hotswap help` prints:
 
 ```
-hotswap keeps several logins for Claude Code, the Claude desktop app, and Codex, and switches between them.
+hotswap keeps several accounts for Claude Code, the Claude desktop app, and Codex, and switches between them.
 
 Usage: hotswap [app] <command>
 
-  list [--json]                   Saved accounts, usage, and banked resets. --json adds full emails,
-                                  login expiry, and the plan.
+  list [--json]                   Show your saved accounts, their usage, and banked resets.
   <app> use <name>                Switch to <name>.
-  <app> next                      Switch to the account with the most room, sparing the other Claude
-                                  app's account, or say why no account can take over.
+  <app> next                      Switch to the account with the most room.
   <app> rename <old> <new>        Rename an account.
-  <app> remove <name>             Forget a saved login.
-  [app] reset <name> [<kind|id>]  Spend a full banked reset on <name>, or the kind (fable, 5-hour,
-                                  weekly) or the reset named. claude-code and codex only.
-  [app] reset list [<name>]       Each account's banked resets by kind, with its plan.
+  <app> remove <name>             Remove a saved account.
+  [app] reset <name> [<kind|id>]  Spend one of <name>'s banked resets: a full one, or the kind
+                                  (5-hour, weekly, fable) or id given.
+  [app] reset list [<name>]       Show each account's banked resets.
   <app> login                     Sign in to another account and save it.
-  auto [on|off]                   Show or set the auto-swap default.
-  <app> auto [on|off|default]     Show or set one app's auto-swap setting.
+  auto [on|off]                   Show or set auto-swap: switching on its own near a usage limit.
+  <app> auto [on|off|default]     The same for one app; default follows the setting above.
   debug [on|off]                  Show or set detailed logging.
-  install [--no-auto] [--no-service]
-                                  Set up the hooks and the background service.
-  uninstall [--purge]             Remove the hooks and the service. --purge also deletes saved logins.
+  install [--no-auto]             Set up the hooks and the background service. --no-auto starts
+                                  with auto-swap off.
+  uninstall [--purge]             Remove the hooks and the background service. --purge also
+                                  deletes your saved accounts.
   doctor                          Check the setup.
   help                            Show the commands.
 
-Apps: claude-code, claude-desktop, codex. Without an app, a command acts on every app, and so does all.
+Apps: claude-code, claude-desktop, codex. Without an app, a command acts on every app.
 hotswap <app> alone lists that app.
 ```
 

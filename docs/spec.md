@@ -1051,7 +1051,7 @@ session until you answer it. So hotswap switches before the active account reach
 
 - **CLI-01** The usage is `hotswap [app] <command>`. Without an app, a command acts on every app
   where that makes sense. `hotswap <app>` alone lists that app. `all` in the app position means every
-  app.
+  app; `help` doesn't mention it.
 
   | Command | What it does |
   | --- | --- |
@@ -1059,21 +1059,22 @@ session until you answer it. So hotswap switches before the active account reach
   | `<app> use <name>` | Switch to `<name>` (`SWITCH`). |
   | `<app> next` | Switch to the account with the most room (`SWITCH-07`). |
   | `<app> rename <old> <new>` | Rename an account (`ACCT-06`). |
-  | `<app> remove <name>` | Forget a saved login (`ACCT-07`). |
+  | `<app> remove <name>` | Remove a saved account (`ACCT-07`). |
   | `[app] reset <name> [<kind\|id>]` | Spend one of the account's banked resets: a full one, or the kind or the reset named (`RESET-08`–`RESET-16`). |
   | `[app] reset list [<name>]` | Each account's banked resets by kind, with its plan (`RESET-17`). |
   | `<app> login` | Sign in to another account and save it (`SIGNIN`). |
-  | `auto [on\|off]` | Show or set the auto-swap default. |
-  | `<app> auto [on\|off\|default]` | Show or set one app's auto-swap setting. |
+  | `auto [on\|off]` | Show or set auto-swap: switching on its own near a usage limit. |
+  | `<app> auto [on\|off\|default]` | The same for one app; `default` follows the setting above. |
   | `debug [on\|off]` | Show or set detailed logging, and show the debug overrides (`SET-04`). |
-  | `install [--no-auto] [--no-service]` | Set up hooks and the background service (`INST-01`). |
-  | `uninstall [--purge]` | Remove hooks and the service (`INST-04`). |
+  | `install [--no-auto]` | Set up hooks and the background service (`INST-01`). `--no-auto` starts with auto-swap off. |
+  | `uninstall [--purge]` | Remove hooks and the background service (`INST-04`). `--purge` also deletes the saved accounts. |
   | `doctor` | Check the setup (`INST-05`). |
   | `help` | Show the commands. |
 
   `hotswap daemon` runs the daemon in the foreground, `hotswap hook <app> <event>` is the hook client,
   and `hotswap api endpoint [--start]` tells hosts where the daemon listens (`API-02`). `help` lists none
-  of the hidden commands, and none of the `debug` overrides.
+  of the hidden commands, none of the `debug` overrides, and not `install --no-service`, which the
+  sandbox and tests use.
 - **CLI-02** An error prints one line, `hotswap: <message>`, and exits 1. An unknown command says to run
   `hotswap help`. A command that needs an app and has none prints its usage and the list of apps.
 - **CLI-03** `help` works on any machine and needs no daemon. `hotswap` with no arguments prints the help.
