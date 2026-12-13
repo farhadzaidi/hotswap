@@ -73,10 +73,8 @@ async fn a_renewal_that_fails_on_the_server_is_tried_again_a_day_later() {
 
     let due = until_work_is_due(&mut s, SignedDuration::ZERO).await;
 
-    assert!(s.logged_line(
-        "claude-code: couldn't renew work's login (couldn't renew the login: the service answered 503); hotswap \
-         tries again tomorrow"
-    ));
+    // Only the expiry, once near, is the user's concern: doctor's warning about it gives the reason.
+    assert!(!s.logged_text("couldn't renew"));
     let failed = meta(&s, "work").renewal_failed.unwrap();
     assert_eq!(failed.at, due);
     assert_eq!(meta(&s, "work").signed_out, None);

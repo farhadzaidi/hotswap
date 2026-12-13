@@ -263,9 +263,10 @@ code or test names. A retired ID is never used again, and neither are the retire
     <name>'s login before it expires`.
   - A renewal that the token endpoint rejects marks the login expired (`LOGIN-08`), and `list` shows
     `login expired`.
-  - Any other failure is tried again a day later. It logs `claude-code: couldn't renew <name>'s login
-    (<reason>); hotswap tries again tomorrow`. Once the login is within 3 days of expiry, `doctor`'s warning
-    about it adds the reason (`INST-05`).
+  - Any other failure is tried again a day later. Only detailed logging (`LOG-02`) logs it:
+    `claude-code: couldn't renew <name>'s login before it expires (<reason>)`. The user sees the failure
+    only as the expiry nears: once the login is within 3 days of expiry, `doctor`'s one warning about it
+    adds the reason (`INST-05`), and the retries stay out of sight.
 
   The token endpoint says how long the new refresh token lasts (`refresh_token_expires_in`). Every
   renewal of a `claude-code` login keeps that as the login's expiry, and drops an expiry the endpoint

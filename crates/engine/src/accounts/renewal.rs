@@ -77,11 +77,10 @@ impl<P: Ports> Engine<P> {
         }
     }
 
-    /// Records a renewal that may work later, for `doctor`, and logs it.
+    /// Records a renewal that may work later. Only the expiry, once near, is the user's concern, and
+    /// `doctor`'s warning about it gives this reason, so the log has it only when detailed.
     fn renewal_failed(&mut self, key: &AccountKey, name: &str, reason: String) {
-        self.log(&format!(
-            "{APP}: couldn't renew {name}'s login ({reason}); hotswap tries again tomorrow"
-        ));
+        self.debug(|| format!("{APP}: couldn't renew {name}'s login before it expires ({reason})"));
         let at = self.now();
         if let Some(saved) = self.state.login_mut(APP, key) {
             saved.meta.renewal_failed = Some(RenewalFailed { at, reason });
