@@ -1,7 +1,7 @@
 //! One row laid out in columns: the marks, the name and email, the status, and the bars, then the resets
 //! line, beside the Fable bar when it fits there.
 
-use hotswap_protocol::accounts::{ActiveAccount, KnownUsage, Status};
+use hotswap_protocol::accounts::{AccountEntry, ActiveAccount, KnownUsage, Status};
 use jiff::Timestamp;
 
 use super::bars::{label, short_usage, status_color};
@@ -136,16 +136,20 @@ impl Context<'_> {
             if entry.accounts.is_empty() {
                 lines.extend(quiet("no saved accounts"));
             }
-            let expired: Vec<&str> = entry
+            // An expired login is signed out too, but says the more telling of the two.
+            let (expired, signed_out): (Vec<&AccountEntry>, Vec<&AccountEntry>) = entry
                 .accounts
                 .iter()
-                .filter(|account| login_expired(account, self.now))
-                .map(|account| account.name.as_str())
-                .collect();
-            if !expired.is_empty() {
+                .filter(|account| account.signed_out.is_some() || login_expired(account, self.now))
+                .partition(|account| login_expired(account, self.now));
+            for (state, accounts) in [("login expired", expired), ("signed out", signed_out)] {
+                if accounts.is_empty() {
+                    continue;
+                }
+                let names: Vec<&str> = accounts.iter().map(|account| account.name.as_str()).collect();
                 lines.extend(warning(&format!(
-                    "login expired: {} · {}",
-                    expired.join(", "),
+                    "{state}: {} · {}",
+                    names.join(", "),
                     messages::sign_in_again(app)
                 )));
             }

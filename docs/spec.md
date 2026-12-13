@@ -1198,6 +1198,8 @@ session until you answer it. So hotswap switches before the active account reach
   - `no saved accounts`;
   - `! login expired: <names> · sign in again with hotswap <app> login`, naming the accounts whose saved
     login in that app expired (`LIST-07`), in saved order;
+  - `! signed out: <names> · sign in again with hotswap <app> login`, the same for the other signed-out
+    logins (`LIST-05`);
   - for `claude-code` within the settle time, `switched to <name> 12s ago · sessions catch up within
     65s`, which names the settle time.
 

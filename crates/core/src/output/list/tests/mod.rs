@@ -388,6 +388,7 @@ fn rows_without_a_reading_say_why() {
             "CODEX",
             "",
             "  ! login expired: b · sign in again with hotswap codex login",
+            "  ! signed out: c · sign in again with hotswap codex login",
             "",
             "    a                    usage unknown",
             "",
@@ -463,7 +464,12 @@ fn a_signed_out_mark_wins_over_a_reading_and_its_resets() {
     };
     assert_eq!(
         lines(vec![codex(vec![marked])])[3..],
-        ["    work                    signed out", ""]
+        [
+            "  ! signed out: work · sign in again with hotswap codex login",
+            "",
+            "    work                    signed out",
+            ""
+        ]
     );
 }
 
