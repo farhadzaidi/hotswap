@@ -618,8 +618,12 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **SWITCH-04** hotswap waits up to 20 seconds for an app to quit. If the app is still running, the
   switch fails with "The <app> did not quit. Quit it yourself and try again."
 - **SWITCH-05** The success message is `<app>: switched to <name> (<email> · 5h 18%, 7d 40%)`,
-  including the windows that are known. For `codex`, while a Codex session runs, it adds that running
-  Codex sessions keep their account (`CODEX-04`). When a step 5 action fails, hotswap prints a warning
+  including the windows that are known. Under it:
+  - when the account is out, which `use` allows without asking, a line says so and when it is back, as
+    the list does (`LIST-03`, `LIST-10`): `<name> is out · back 3:40 PM`, or `<name> is out` when that
+    isn't known;
+  - for `codex`, while a Codex session runs, a line says that running Codex sessions keep their account
+    (`CODEX-04`). When a step 5 action fails, hotswap prints a warning
   that says what to run, such as `codex app-server daemon restart`.
 - **SWITCH-06** hotswap makes one switch at a time, across every command and hook.
 - **SWITCH-07** `hotswap <app> next` switches to the account that `PICK-01` chooses, and its success

@@ -71,7 +71,7 @@ fn text(reply: &Reply, view: &View, format: &Format, env: &Env) -> Result<Text, 
         ..Text::default()
     };
     match (view, &reply.outcome) {
-        (View::Result | View::Reset { .. }, outcome) => Ok(results::text(outcome)),
+        (View::Result | View::Reset { .. }, outcome) => Ok(results::text(outcome, SystemClock.now(), &format.tz)),
         (View::List { json: true }, Outcome::Accounts { .. }) => {
             // The snapshot as the daemon sent it, so values this build doesn't know survive.
             let snapshot = reply.raw.get("accounts").unwrap_or(&reply.raw);

@@ -1,15 +1,18 @@
 //! The API's results as the text a command prints.
 
-use hotswap_protocol::accounts::{self as api, AccountEntry, AfterReset, Picked, Usage, Warning};
+use hotswap_protocol::accounts::{self as api, AccountEntry, AfterReset, Picked, Status, Usage, Warning};
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::settings::AutoSwapSettings;
 use hotswap_protocol::sign_in::SignInStep;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::model::App;
 use crate::output::app_name;
 use crate::output::list::short_usage;
 use crate::output::messages::{self, on_off};
 use crate::output::reset::{self, Spent};
+use crate::time::format_time;
 
 /// What a command prints for a result: lines for standard output, warnings for standard error, and a
 /// failure to report after them.
@@ -32,9 +35,9 @@ impl Text {
         }
     }
 
-    fn warned(line: String, warnings: &[Warning]) -> Self {
+    fn warned(lines: Vec<String>, warnings: &[Warning]) -> Self {
         Self {
-            lines: vec![line],
+            lines,
             warnings: warnings.iter().map(|warning| warning.message.clone()).collect(),
             failure: None,
         }
@@ -42,8 +45,8 @@ impl Text {
 }
 
 /// The text for a result that a command prints as it is. The list, the settings, and the steps of a
-/// sign-in have their own views, so they print nothing here.
-pub fn text(outcome: &Outcome) -> Text {
+/// sign-in have their own views, so they print nothing here. Times are local, and relative to `now`.
+pub fn text(outcome: &Outcome, now: Timestamp, tz: &TimeZone) -> Text {
     match outcome {
         Outcome::Switched {
             app,
@@ -52,7 +55,15 @@ pub fn text(outcome: &Outcome) -> Text {
             sessions_stay,
             warnings,
             ..
-        } => Text::warned(switched(*app, account, *picked, *sessions_stay), warnings),
+        } => {
+            let switch = Switch {
+                app: *app,
+                account,
+                picked: *picked,
+                sessions_stay: *sessions_stay,
+            };
+            Text::warned(switched(&switch, now, tz), warnings)
+        }
         Outcome::AlreadyOn { app, account } => Text::line(format!("{}: already on {}", app_name(*app), account.name)),
         Outcome::Renamed { old_name, account, .. } => Text::line(messages::renamed(old_name, &account.name)),
         Outcome::Removed { app, account } => Text::line(messages::removed(app_name(*app), &account.name)),
@@ -71,7 +82,7 @@ pub fn text(outcome: &Outcome) -> Text {
             step: SignInStep::InApp,
             warnings,
             ..
-        } => Text::warned(desktop_sign_in(), warnings),
+        } => Text::warned(vec![desktop_sign_in()], warnings),
         Outcome::SignedIn {
             app,
             account,
@@ -80,7 +91,7 @@ pub fn text(outcome: &Outcome) -> Text {
             out,
         } => {
             let mut text = Text::warned(
-                messages::signed_in(app_name(*app), &account.name, *new_account),
+                vec![messages::signed_in(app_name(*app), &account.name, *new_account)],
                 warnings,
             );
             if let Some(out) = out {
@@ -104,14 +115,15 @@ pub fn text(outcome: &Outcome) -> Text {
 }
 
 /// The result of a switch, with why `next` chose the account, the email, and the known windows, when there
-/// are any, in one parenthesis. Under it, when sessions already running keep their account, a line that
-/// says so.
-fn switched(app: api::App, account: &AccountEntry, picked: Option<Picked>, sessions_stay: bool) -> String {
+/// are any, in one parenthesis. Under it, an account that is out says so, and when it is back, as the list
+/// does; and when sessions already running keep their account, a line says that.
+fn switched(switch: &Switch<'_>, now: Timestamp, tz: &TimeZone) -> Vec<String> {
+    let account = switch.account;
     let usage = match &account.usage {
         Usage::Known(usage) if !usage.windows.is_empty() => Some(short_usage(usage)),
         _ => None,
     };
-    let why = picked.and_then(picked_words).map(str::to_owned);
+    let why = switch.picked.and_then(picked_words).map(str::to_owned);
     let details: Vec<String> = why
         .into_iter()
         .chain(account.email.iter().cloned())
@@ -122,12 +134,34 @@ fn switched(app: api::App, account: &AccountEntry, picked: Option<Picked>, sessi
     } else {
         format!(" ({})", details.join(" · "))
     };
-    let codex = if sessions_stay {
-        "\nRunning codex sessions keep their account until you restart them."
-    } else {
-        ""
-    };
-    format!("{}: switched to {}{details}{codex}", app_name(app), account.name)
+    let mut lines = vec![format!(
+        "{}: switched to {}{details}",
+        app_name(switch.app),
+        account.name
+    )];
+    if let Usage::Known(usage) = &account.usage
+        && usage.status == Status::Out
+    {
+        let back = usage
+            .back_at
+            .map(|at| format!(" · back {}", format_time(at.into(), now, tz)))
+            .unwrap_or_default();
+        lines.push(format!("{} is out{back}", account.name));
+    }
+    if switch.sessions_stay {
+        lines.push(String::from(
+            "Running codex sessions keep their account until you restart them.",
+        ));
+    }
+    lines
+}
+
+/// What a switch result says, as [`switched`] words it.
+struct Switch<'a> {
+    app: api::App,
+    account: &'a AccountEntry,
+    picked: Option<Picked>,
+    sessions_stay: bool,
 }
 
 /// Why `next` chose the account, in a few words.
@@ -170,6 +204,7 @@ mod tests {
 
     use super::*;
     use crate::testing::api::{account, usage};
+    use crate::testing::now;
 
     fn id(name: &str) -> AccountId {
         AccountId {
@@ -204,23 +239,23 @@ mod tests {
             warnings: vec![],
         };
         assert_eq!(
-            text(&next(Picked::MostRoom)).lines,
+            text(&next(Picked::MostRoom), now(), &TimeZone::UTC).lines,
             ["claude-code: switched to work (most room · w@x.com · 5h 18%, 7d 40%)"]
         );
         assert_eq!(
-            text(&next(Picked::OnlyOneWithRoom)).lines,
+            text(&next(Picked::OnlyOneWithRoom), now(), &TimeZone::UTC).lines,
             ["claude-code: switched to work (only one with room · w@x.com · 5h 18%, 7d 40%)"]
         );
         assert_eq!(
-            text(&next(Picked::WeeklyResetsFirst)).lines,
+            text(&next(Picked::WeeklyResetsFirst), now(), &TimeZone::UTC).lines,
             ["claude-code: switched to work (its week resets first · w@x.com · 5h 18%, 7d 40%)"]
         );
         assert_eq!(
-            text(&next(Picked::NextInLine)).lines,
+            text(&next(Picked::NextInLine), now(), &TimeZone::UTC).lines,
             ["claude-code: switched to work (next in line · w@x.com · 5h 18%, 7d 40%)"]
         );
         assert_eq!(
-            text(&next(Picked::Other)).lines,
+            text(&next(Picked::Other), now(), &TimeZone::UTC).lines,
             ["claude-code: switched to work (w@x.com · 5h 18%, 7d 40%)"]
         );
     }
@@ -232,7 +267,7 @@ mod tests {
             ..account("work", usage(18.0, 40.0))
         };
         assert_eq!(
-            text(&switch(api::App::ClaudeCode, work)).lines,
+            text(&switch(api::App::ClaudeCode, work), now(), &TimeZone::UTC).lines,
             ["claude-code: switched to work (w@x.com · 5h 18%, 7d 40%)"]
         );
         let unknown = account(
@@ -242,8 +277,37 @@ mod tests {
             },
         );
         assert_eq!(
-            text(&switch(api::App::ClaudeDesktop, unknown)).lines,
+            text(&switch(api::App::ClaudeDesktop, unknown), now(), &TimeZone::UTC).lines,
             ["claude-desktop: switched to work"]
+        );
+    }
+
+    #[test]
+    fn a_switch_to_an_account_that_is_out_says_so_and_when_it_is_back() {
+        let side = AccountEntry {
+            email: Some("s@x.com".into()),
+            ..account("side", usage(100.0, 40.0))
+        };
+        assert_eq!(
+            text(&switch(api::App::ClaudeCode, side), now(), &TimeZone::UTC).lines,
+            [
+                "claude-code: switched to side (s@x.com · 5h 100%, 7d 40%)",
+                "side is out · back 1 PM"
+            ]
+        );
+        let unknown_back = account(
+            "side",
+            Usage::Known(api::KnownUsage {
+                back_at: None,
+                ..match usage(100.0, 40.0) {
+                    Usage::Known(known) => known,
+                    _ => unreachable!(),
+                }
+            }),
+        );
+        assert_eq!(
+            text(&switch(api::App::ClaudeCode, unknown_back), now(), &TimeZone::UTC).lines[1],
+            "side is out"
         );
     }
 
@@ -264,10 +328,16 @@ mod tests {
             warnings: vec![],
         };
         assert_eq!(
-            text(&codex(true)).lines,
-            ["codex: switched to work\nRunning codex sessions keep their account until you restart them."]
+            text(&codex(true), now(), &TimeZone::UTC).lines,
+            [
+                "codex: switched to work",
+                "Running codex sessions keep their account until you restart them."
+            ]
         );
-        assert_eq!(text(&codex(false)).lines, ["codex: switched to work"]);
+        assert_eq!(
+            text(&codex(false), now(), &TimeZone::UTC).lines,
+            ["codex: switched to work"]
+        );
     }
 
     #[test]
@@ -284,7 +354,7 @@ mod tests {
             }],
         };
         assert_eq!(
-            text(&outcome).warnings,
+            text(&outcome, now(), &TimeZone::UTC).warnings,
             ["codex: couldn't restart Codex's background daemon."]
         );
     }
@@ -292,30 +362,42 @@ mod tests {
     #[test]
     fn account_results_read_as_specified() {
         assert_eq!(
-            text(&Outcome::Renamed {
-                app: api::App::Codex,
-                old_name: "a".into(),
-                account: account("b", usage(1.0, 1.0))
-            })
+            text(
+                &Outcome::Renamed {
+                    app: api::App::Codex,
+                    old_name: "a".into(),
+                    account: account("b", usage(1.0, 1.0))
+                },
+                now(),
+                &TimeZone::UTC
+            )
             .lines,
             ["renamed a to b"]
         );
         assert_eq!(
-            text(&Outcome::Removed {
-                app: api::App::Codex,
-                account: id("a")
-            })
+            text(
+                &Outcome::Removed {
+                    app: api::App::Codex,
+                    account: id("a")
+                },
+                now(),
+                &TimeZone::UTC
+            )
             .lines,
             ["codex: removed a"]
         );
         assert_eq!(
-            text(&Outcome::SignedIn {
-                app: api::App::Codex,
-                account: account("a", usage(1.0, 1.0)),
-                new_account: true,
-                warnings: vec![],
-                out: None,
-            })
+            text(
+                &Outcome::SignedIn {
+                    app: api::App::Codex,
+                    account: account("a", usage(1.0, 1.0)),
+                    new_account: true,
+                    warnings: vec![],
+                    out: None,
+                },
+                now(),
+                &TimeZone::UTC
+            )
             .lines,
             ["codex: saved a"]
         );
@@ -335,7 +417,7 @@ mod tests {
             }),
         };
         assert_eq!(
-            text(&outcome).lines,
+            text(&outcome, now(), &TimeZone::UTC).lines,
             [
                 "claude-code: saved syed3",
                 "claude-code: syed3 is out until 3:40 PM, so hotswap switched to work"
@@ -352,7 +434,10 @@ mod tests {
             step: SignInStep::InApp,
             warnings: vec![],
         };
-        assert!(text(&started).lines[0].starts_with("claude-desktop: sign in to the next account in the app"));
+        assert!(
+            text(&started, now(), &TimeZone::UTC).lines[0]
+                .starts_with("claude-desktop: sign in to the next account in the app")
+        );
     }
 
     #[test]
@@ -378,7 +463,7 @@ mod tests {
             waits_ended: 0,
             threads_continuing: 0,
         };
-        let shown = text(&outcome);
+        let shown = text(&outcome, now(), &TimeZone::UTC);
         assert_eq!(shown.lines[0], "  ✓ Spent a full reset on work: reset 2 windows");
         assert_eq!(shown.lines[2], "  ✓ Switched codex to work: home was out");
         assert_eq!(shown.warnings, ["codex: couldn't restart Codex's background daemon."]);
@@ -386,9 +471,9 @@ mod tests {
 
     #[test]
     fn results_with_views_of_their_own_print_nothing_here() {
-        assert_eq!(text(&Outcome::SignInCancelled), Text::default());
-        assert_eq!(text(&Outcome::ShuttingDown), Text::default());
-        assert_eq!(text(&Outcome::Other), Text::default());
+        assert_eq!(text(&Outcome::SignInCancelled, now(), &TimeZone::UTC), Text::default());
+        assert_eq!(text(&Outcome::ShuttingDown, now(), &TimeZone::UTC), Text::default());
+        assert_eq!(text(&Outcome::Other, now(), &TimeZone::UTC), Text::default());
     }
 
     #[test]
