@@ -680,8 +680,8 @@ adapters/src/
   another user's hold that user's login, and on a shared Linux machine one user's Codex daemon would
   otherwise have another user's thread continued with no daemon of their own.
 - **Lingering** on Linux is read with `loginctl show-user`, through `BackgroundService::stops_at_logout`, which
-  the other backends leave at "never". `install` and `doctor` word it; reading it needs no root, only enabling
-  it does, so hotswap names the command rather than run it.
+  the other backends leave at "never". `install` words it as an optional step; reading it needs no root, only
+  enabling it does, so hotswap names the command rather than run it.
 - **An app's windows** are counted from the processes the bundle check already finds: their IDs go to a
   short `osascript -l JavaScript` script that reads the window server's list. Matching by process keeps one
   definition of "the app" for running, quitting, and windows, where looking the app up by its bundle

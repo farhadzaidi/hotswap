@@ -105,7 +105,7 @@ fn install_writes_the_hooks_and_keeps_every_other_hook_and_setting() {
     assert!(run.stdout.contains("left the background service alone (--no-service)"));
     assert!(
         run.stdout
-            .contains("Left to do, once:\n  1. Codex runs a hook only once you approve it")
+            .contains("Left to do:\n  1. Approve hotswap's hook in Codex: start codex and accept the prompt")
     );
     assert!(machine.socket().exists(), "install starts the daemon");
 }
@@ -134,7 +134,7 @@ fn install_saves_each_apps_active_login() {
     let run = machine.run("install --no-service");
 
     assert!(run.succeeded(), "{run:?}");
-    assert!(run.stdout.contains("claude-code: saved work\n"), "{}", run.stdout);
+    assert!(run.stdout.contains("claude-code: using work\n"), "{}", run.stdout);
     assert!(run.stdout.contains("codex: not logged in\n"), "{}", run.stdout);
     assert!(machine.log().contains("claude-code: saved work"));
 }
@@ -215,10 +215,7 @@ fn uninstall_purge_deletes_saved_logins_and_hotswaps_folder_but_not_the_apps_log
     let run = machine.run("uninstall --purge");
 
     assert!(run.succeeded(), "{run:?}");
-    assert!(
-        run.stdout
-            .contains("deleted the saved logins, the vault key, and hotswap's folders")
-    );
+    assert!(run.stdout.contains("deleted your saved accounts and hotswap's files"));
     // On macOS, Claude Code's tokens are a password-store item, which `file_stores` keeps in hotswap's
     // folder; the folder stays for it.
     let left: Vec<_> = std::fs::read_dir(machine.hotswap_home())
@@ -262,8 +259,8 @@ fn without_codex_install_still_writes_its_hook_but_install_and_doctor_say_nothin
     assert!(!install.stdout.contains("codex:"), "{}", install.stdout);
     assert!(
         install.stdout.ends_with(
-            "Left to do, once:\n  1. Start a new Claude Code session, so it loads the hooks.\n  \
-             2. Sign in to each of your accounts once: hotswap claude-code login.\n"
+            "Left to do:\n  1. Start a new Claude Code session, so it loads the hooks.\n  \
+             2. Add each account you want to switch between: hotswap claude-code login\n"
         ),
         "{}",
         install.stdout

@@ -36,8 +36,12 @@ pub enum InstallError {
     Service(#[source] PortError),
     #[error("couldn't delete hotswap's files: {0}")]
     Purge(#[source] PortError),
-    #[error("couldn't read settings.json to find the vault key, so nothing was deleted: {0}")]
-    Settings(#[source] LoadError),
+    #[error("couldn't read hotswap's settings ({file}), so nothing was deleted: {source}")]
+    Settings {
+        file: String,
+        #[source]
+        source: LoadError,
+    },
     #[error("the daemon answered something unexpected")]
     Unexpected,
 }
@@ -67,13 +71,17 @@ pub fn install(
 ) -> Result<Vec<String>, InstallError> {
     let program = program(env)?;
     let files = hook_files(env);
+    let mut hooks_changed = Vec::new();
     for file in &files {
-        edit_hooks(&file.path, |root| {
+        let changed = edit_hooks(&file.path, |root| {
             let hooks = hook_files::install(root, file.app, Program::new(&program, Platform::CURRENT))?;
             // Claude Code's settings also turn its session-account dialog off in every session.
             let dialog = file.app == App::ClaudeCode && account_moves::turn_dialog_off(root)?;
             Ok(hooks || dialog)
         })?;
+        if changed {
+            hooks_changed.push(file.app);
+        }
     }
 
     // A running daemon may be an older build; the next request starts the new one. One of another
@@ -111,6 +119,7 @@ pub fn install(
     let commands_not_found = commands_not_found(env, &paths);
     Ok(text::installed(&Installed {
         hook_files: files.iter().map(|file| env.tilde(&file.path)).collect(),
+        hooks_changed,
         service: !options.no_service,
         auto_swap_off: options.no_auto,
         apps: &accounts.apps,
@@ -155,7 +164,10 @@ pub fn uninstall(
         Err(error) => return Err(error.into()),
     };
     if purge {
-        let settings = local::settings(env).map_err(InstallError::Settings)?;
+        let settings = local::settings(env).map_err(|source| InstallError::Settings {
+            file: env.tilde(&env.folders.settings()),
+            source,
+        })?;
         env.folders
             .purge(&PasswordStore::new(&env.folders, settings.debug.file_stores))
             .map_err(InstallError::Purge)?;
@@ -165,6 +177,7 @@ pub fn uninstall(
         service_removed,
         daemon,
         purged: purge,
+        os: std::env::consts::OS,
     }))
 }
 

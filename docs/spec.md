@@ -1695,7 +1695,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 
 ## Install, uninstall, doctor (`INST`)
 
-- **INST-01** `hotswap install`:
+- **INST-01** `hotswap install` prints what it did, then under `Left to do:` only the steps not done
+  yet, numbered, and nothing at all when none is left:
   1. writes the Claude Code hooks (`LIMIT-01`) into `~/.claude/settings.json` and the Codex hook
      (`CODEX-01`) into `$CODEX_HOME/hooks.json`. It replaces older hotswap entries and keeps every other
      hook, including other commands in the same group. hotswap recognizes its own entries by the
@@ -1703,17 +1704,24 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
      the apps are installed, so they work once an app is. In `~/.claude/settings.json` it also sets
      `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` to `1` in `env`, keeping the rest of `env`, which turns Claude
      Code's session-account dialog off in every session (`LOGIN-13`);
-  2. registers and starts the background service, unless `--no-service` is given;
-  3. saves each app's active login, and prints it for each app that isn't absent (`INST-06`);
-  4. prints the one-time steps left, in order, leaving out what concerns an absent app:
+  2. registers and starts the background service, unless `--no-service` is given: `started the
+     background service; hotswap now starts at login`;
+  3. saves each app's active login, and prints the account in use for each app that isn't absent
+     (`INST-06`): `<app>: using <name>`, `<app>: not logged in`, or, when it can't tell whose the login
+     is, `<app>: couldn't tell which account is signed in, so it isn't saved yet; check again with
+     hotswap <app> list`;
+  4. prints the steps left, in order, leaving out what concerns an absent app:
      - add the install folder to `PATH`, if it is missing;
-     - approve the Codex hook: run `codex` in a terminal and trust it, or use `/hooks` there;
-     - start a new Claude Code session, so it loads the hooks;
-     - sign in to each account once (`SIGNIN`), naming `hotswap <app> login` for each app that isn't
-       absent;
-     - on Linux, when systemd doesn't keep this user's services running while the user is logged out
-       (lingering is off), have root run `loginctl enable-linger <user>`, so the background service
-       keeps switching then. A lingering state `loginctl` can't report adds no step.
+     - approve hotswap's hook in Codex, if Codex hasn't: `start codex and accept the prompt, or type
+       /hooks`;
+     - start a new Claude Code session, so it loads the hooks, only when `install` changed
+       `~/.claude/settings.json`: a session already running has the hooks otherwise;
+     - add each account to switch between (`SIGNIN`), naming `hotswap <app> login` for each app that
+       isn't absent and has fewer than two saved accounts;
+  5. on Linux, when systemd doesn't keep this user's services running while the user is logged out
+     (lingering is off) and the background service was installed, ends with an unnumbered note:
+     `Optional: to keep switching while you're logged out (over SSH, say), run sudo loginctl
+     enable-linger <user>`. A lingering state `loginctl` can't report adds no note.
 - **INST-02** A hook's command is `<install path> hook <app> <event>`, with the path quoted for the shell
   when it needs quoting. The events are `stop-failure` and `stop` for Claude Code, and `stop` for Codex.
   The install path never changes between builds, so the command stays the same.
@@ -1730,12 +1738,15 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   - removes `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` from `env` in `~/.claude/settings.json`, but only while
     it still holds `1`, the value `install` writes, and drops `env` when nothing is left in it. The
     approvals in `~/.claude.json` stay;
-  - stops and removes the background service, but only when this home installed it.
+  - stops and removes the background service, but only when this home installed it. A daemon of
+    another version can't be asked to stop, so `uninstall` names the command that stops it:
+    `pkill -f 'hotswap daemon'`, or on Windows `taskkill /f /im hotswap.exe`.
 
   `--purge` also deletes the vault key, every saved login, and hotswap's files, in that order: without
   the key a saved login left behind can't be opened, and when the key can't be deleted, nothing is, so
   running it again finishes the job. A folder is removed only when nothing but hotswap's files was in
-  it. The logins the apps use now stay as they are.
+  it. The logins the apps use now stay as they are: `deleted your saved accounts and hotswap's files;
+  each app stays signed in to the account it's using`.
 - **INST-05** `hotswap doctor` prints sections with `✓`, `!`, and `✗` lines, and exits 1 when any check
   fails. It never starts the daemon, which judges each app's setup (`APP-02`), so without a running
   daemon an app's setup and accounts are unknown. An absent app (`INST-06`), a missing service, and fewer
@@ -1747,8 +1758,6 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
       CLI needs (`API-15`), and whether it is this build;
     - whether the background service is installed, and for this home: one installed for another home
       warns;
-    - on Linux, whether lingering is on: off warns, with the `loginctl enable-linger <user>` step of
-      `INST-01`;
     - the last log line;
     - whether debug logging or any debug override is on.
   - **One section per app.** An absent app's section is one warning: its absence line (`INST-06`).

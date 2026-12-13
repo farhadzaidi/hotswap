@@ -43,7 +43,6 @@ pub fn run(env: &Env, client: &Client, service: &impl BackgroundService, environ
         on_path: install_path.parent().is_some_and(on_path),
         daemon,
         service: service.status(),
-        stops_at_logout: service.stops_at_logout(),
         key_in_folder_store: FileVault::key_in_folder_store(&env.folders),
         last_log_line: last_log_line(&env.folders.log()),
         debug: loaded

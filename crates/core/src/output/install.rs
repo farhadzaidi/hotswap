@@ -1,16 +1,19 @@
 //! What `install` and `uninstall` print: what each did, in the order it did it, and after `install` the
-//! one-time steps left.
+//! steps that are still left.
 
 use hotswap_protocol::accounts::{ActiveAccount, AppEntry};
 
 use crate::model::App;
+use crate::output::absence;
 use crate::output::messages::{approve_codex_hook, enable_linger};
-use crate::output::{absence, app_name};
 
 /// What `install` did and found.
 pub struct Installed<'a> {
     /// The hook files it wrote, as shown.
     pub hook_files: Vec<String>,
+    /// The apps whose hook file it changed. A running Claude Code session read its settings when it
+    /// started.
+    pub hooks_changed: Vec<App>,
     /// It installed the background service, rather than leaving it alone.
     pub service: bool,
     /// It turned the auto-swap default off.
@@ -27,17 +30,19 @@ pub struct Installed<'a> {
 }
 
 impl Installed<'_> {
-    /// The apps hotswap can use here, in display order. The others have nothing to set up or sign in to.
-    fn present(&self) -> Vec<App> {
-        App::ALL
-            .into_iter()
-            .filter(|&app| {
-                let problem = self
-                    .apps
-                    .iter()
-                    .find(|entry| App::try_from(entry.app).is_ok_and(|known| known == app))
-                    .and_then(|entry| entry.setup_problem.as_ref());
-                absence(app, problem, !self.commands_not_found.contains(&app)).is_none()
+    /// The apps hotswap can use here, in display order, with their entries. The others have nothing to set
+    /// up or sign in to.
+    fn present(&self) -> Vec<(App, &AppEntry)> {
+        self.apps
+            .iter()
+            .filter_map(|entry| Some((App::try_from(entry.app).ok()?, entry)))
+            .filter(|(app, entry)| {
+                absence(
+                    *app,
+                    entry.setup_problem.as_ref(),
+                    !self.commands_not_found.contains(app),
+                )
+                .is_none()
             })
             .collect()
     }
@@ -51,6 +56,8 @@ pub struct Uninstalled {
     pub daemon: DaemonStop,
     /// It deleted the saved logins, the vault key, and hotswap's folders.
     pub purged: bool,
+    /// The OS, as Rust names it, which says how to stop a daemon by hand.
+    pub os: &'static str,
 }
 
 /// What became of the daemon at `uninstall`.
@@ -62,11 +69,11 @@ pub enum DaemonStop {
     OtherVersion,
 }
 
-/// `install`'s lines.
+/// `install`'s lines: what it did, then the steps left, if any, and the optional one.
 pub fn installed(installed: &Installed) -> Vec<String> {
     let mut lines = vec![format!("installed the hooks in {}", installed.hook_files.join(" and "))];
     lines.push(String::from(if installed.service {
-        "installed the background service, which runs the daemon"
+        "started the background service; hotswap now starts at login"
     } else {
         "left the background service alone (--no-service)"
     }));
@@ -74,16 +81,21 @@ pub fn installed(installed: &Installed) -> Vec<String> {
         lines.push(String::from("auto-swap is off; turn it on with hotswap auto on"));
     }
     let present = installed.present();
-    lines.extend(
-        installed
-            .apps
-            .iter()
-            .filter(|entry| App::try_from(entry.app).ok().is_none_or(|app| present.contains(&app)))
-            .map(|entry| active_login(entry.app, &entry.active)),
-    );
-    lines.push(String::new());
-    lines.push(String::from("Left to do, once:"));
-    lines.extend(steps(installed, &present));
+    lines.extend(present.iter().map(|(app, entry)| active_login(*app, &entry.active)));
+    let steps = steps(installed, &present);
+    if !steps.is_empty() {
+        lines.push(String::new());
+        lines.push(String::from("Left to do:"));
+        lines.extend(steps);
+    }
+    // Without the service, nothing runs while the user is logged out anyway.
+    if let Some(user) = installed.stops_at_logout.as_ref().filter(|_| installed.service) {
+        lines.push(String::new());
+        lines.push(format!(
+            "Optional: to keep switching while you're logged out (over SSH, say), run {}",
+            enable_linger(user)
+        ));
+    }
     lines
 }
 
@@ -103,55 +115,62 @@ pub fn uninstalled(uninstalled: &Uninstalled) -> Vec<String> {
     match uninstalled.daemon {
         DaemonStop::Stopped => lines.push(String::from("stopped the daemon")),
         DaemonStop::NotRunning => {}
-        DaemonStop::OtherVersion => lines.push(String::from(
-            "a daemon of another version still runs and can't be asked to stop",
+        DaemonStop::OtherVersion => lines.push(format!(
+            "a different hotswap version's daemon is still running; stop it with {}",
+            stop_daemon(uninstalled.os)
         )),
     }
     if uninstalled.purged {
         lines.push(String::from(
-            "deleted the saved logins, the vault key, and hotswap's folders; the apps keep the logins they use now",
+            "deleted your saved accounts and hotswap's files; each app stays signed in to the account it's using",
         ));
     }
     lines
 }
 
-/// What `install` found as an app's active login.
-fn active_login(app: hotswap_protocol::accounts::App, active: &ActiveAccount) -> String {
-    let app = app_name(app);
-    match active {
-        ActiveAccount::Saved(account) => format!("{app}: saved {}", account.name),
-        ActiveAccount::None => format!("{app}: not logged in"),
-        ActiveAccount::Unsaved | ActiveAccount::Other => {
-            format!("{app}: couldn't confirm whose the active login is, so it isn't saved")
-        }
+/// The command that stops every hotswap daemon by hand, on the OS Rust names so.
+fn stop_daemon(os: &str) -> &'static str {
+    match os {
+        "windows" => "taskkill /f /im hotswap.exe",
+        _ => "pkill -f 'hotswap daemon'",
     }
 }
 
-/// The one-time steps left after `install`, in order, for the `present` apps only. `missing_from_path`
-/// is the install folder when it isn't on `PATH`.
-fn steps(installed: &Installed<'_>, present: &[App]) -> Vec<String> {
+/// What `install` found as an app's active login.
+fn active_login(app: App, active: &ActiveAccount) -> String {
+    match active {
+        ActiveAccount::Saved(account) => format!("{app}: using {}", account.name),
+        ActiveAccount::None => format!("{app}: not logged in"),
+        ActiveAccount::Unsaved | ActiveAccount::Other => format!(
+            "{app}: couldn't tell which account is signed in, so it isn't saved yet; check again with hotswap {app} \
+             list"
+        ),
+    }
+}
+
+/// The steps left after `install`, in order, for the `present` apps only: only what isn't done yet.
+fn steps(installed: &Installed<'_>, present: &[(App, &AppEntry)]) -> Vec<String> {
+    let has = |wanted: App| present.iter().any(|(app, _)| *app == wanted);
     let mut steps = Vec::new();
     if let Some(folder) = &installed.missing_from_path {
         steps.push(format!("Add {folder} to PATH."));
     }
-    if !installed.codex_hook_approved && present.contains(&App::Codex) {
-        steps.push(format!(
-            "Codex runs a hook only once you approve it; {}.",
-            approve_codex_hook()
-        ));
+    if !installed.codex_hook_approved && has(App::Codex) {
+        steps.push(format!("Approve hotswap's hook in Codex: {}.", approve_codex_hook()));
     }
-    if present.contains(&App::ClaudeCode) {
+    // A session that is already running has the hooks unless they just changed.
+    if installed.hooks_changed.contains(&App::ClaudeCode) && has(App::ClaudeCode) {
         steps.push(String::from("Start a new Claude Code session, so it loads the hooks."));
     }
-    if !present.is_empty() {
-        let logins: Vec<String> = present.iter().map(|app| format!("hotswap {app} login")).collect();
-        steps.push(format!("Sign in to each of your accounts once: {}.", logins.join(", ")));
-    }
-    // Without the service, nothing runs while the user is logged out anyway.
-    if let Some(user) = installed.stops_at_logout.as_ref().filter(|_| installed.service) {
+    let logins: Vec<String> = present
+        .iter()
+        .filter(|(_, entry)| entry.accounts.len() < 2)
+        .map(|(app, _)| format!("hotswap {app} login"))
+        .collect();
+    if !logins.is_empty() {
         steps.push(format!(
-            "Have root run {}, so the background service keeps switching while you are logged out.",
-            enable_linger(user)
+            "Add each account you want to switch between: {}",
+            logins.join(", ")
         ));
     }
     steps
@@ -163,7 +182,7 @@ fn steps(installed: &Installed<'_>, present: &[App]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use hotswap_protocol::accounts::{self as api, AccountId};
+    use hotswap_protocol::accounts::{self as api, AccountEntry, AccountId, Usage};
 
     use super::*;
     use crate::testing::api::entry;
@@ -175,57 +194,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn install_says_what_it_found_as_each_active_login() {
-        let entry: AppEntry = entry(api::App::Codex, vec![]);
-        assert_eq!(
-            active_login(entry.app, &entry.active),
-            "codex: couldn't confirm whose the active login is, so it isn't saved"
-        );
-        assert_eq!(
-            active_login(api::App::ClaudeCode, &ActiveAccount::Saved(id("work"))),
-            "claude-code: saved work"
-        );
-        assert_eq!(
-            active_login(api::App::Codex, &ActiveAccount::None),
-            "codex: not logged in"
-        );
-    }
-
-    /// An install that found the folder missing from `PATH` or not, and Codex's hook approved or not.
-    fn installing(missing_from_path: Option<&str>, codex_hook_approved: bool) -> Installed<'static> {
-        Installed {
-            hook_files: vec![],
-            service: true,
-            auto_swap_off: false,
-            apps: &[],
-            commands_not_found: vec![],
-            missing_from_path: missing_from_path.map(str::to_owned),
-            codex_hook_approved,
-            stops_at_logout: None,
+    fn account(name: &str) -> AccountEntry {
+        AccountEntry {
+            key: format!("key-{name}"),
+            name: name.to_owned(),
+            email: None,
+            in_use: false,
+            expires_at: None,
+            signed_out: None,
+            renewal_failed: None,
+            usage: Usage::Unknown {
+                rate_limited_until: None,
+            },
         }
     }
 
     #[test]
-    fn install_lists_only_the_steps_left_in_order() {
-        let all = steps(&installing(Some("~/.local/bin"), false), &App::ALL);
+    fn install_says_what_it_found_as_each_active_login() {
         assert_eq!(
-            all,
-            [
-                "  1. Add ~/.local/bin to PATH.",
-                "  2. Codex runs a hook only once you approve it; approve it: run codex in a terminal and trust it, \
-                 or use /hooks there.",
-                "  3. Start a new Claude Code session, so it loads the hooks.",
-                "  4. Sign in to each of your accounts once: hotswap claude-code login, hotswap claude-desktop login, \
-                 hotswap codex login.",
-            ]
+            active_login(App::Codex, &ActiveAccount::Unsaved),
+            "codex: couldn't tell which account is signed in, so it isn't saved yet; check again with hotswap \
+             codex list"
         );
-        let left = steps(&installing(None, true), &App::ALL);
-        assert_eq!(left.len(), 2);
-        assert!(left[0].starts_with("  1. Start a new Claude Code session"));
+        assert_eq!(
+            active_login(App::ClaudeCode, &ActiveAccount::Saved(id("work"))),
+            "claude-code: using work"
+        );
+        assert_eq!(active_login(App::Codex, &ActiveAccount::None), "codex: not logged in");
     }
 
-    /// Each app's entry, with this setup problem for the desktop app.
+    /// Each app's entry, with this setup problem for the desktop app, nobody signed in, and nothing saved.
     fn apps(desktop: Option<(api::SetupProblemCode, &str)>) -> Vec<AppEntry> {
         let mut apps = vec![
             entry(api::App::ClaudeCode, vec![]),
@@ -242,10 +240,11 @@ mod tests {
         apps
     }
 
-    /// What is left after `install` with these apps, and Codex's hook not approved yet.
-    fn left(apps: &[AppEntry], commands_not_found: Vec<App>) -> Vec<String> {
-        let lines = installed(&Installed {
+    /// A first install with these apps: the hooks just written, and Codex's hook not approved yet.
+    fn first_install(apps: &[AppEntry], commands_not_found: Vec<App>) -> Installed<'_> {
+        Installed {
             hook_files: vec![],
+            hooks_changed: App::ALL.to_vec(),
             service: true,
             auto_swap_off: false,
             apps,
@@ -253,58 +252,104 @@ mod tests {
             missing_from_path: None,
             codex_hook_approved: false,
             stops_at_logout: None,
-        });
-        lines[1..].to_vec()
+        }
+    }
+
+    /// What `install` printed after its first line.
+    fn after_hooks(installed: &Installed<'_>) -> Vec<String> {
+        super::installed(installed)[1..].to_vec()
     }
 
     #[test]
-    fn install_leaves_out_a_desktop_app_this_os_lacks() {
-        let apps = apps(Some((api::SetupProblemCode::NotAvailable, "not available on this OS")));
+    fn a_first_install_lists_every_step_in_order() {
+        let apps = apps(None);
+        let installed = Installed {
+            missing_from_path: Some(String::from("~/.local/bin")),
+            ..first_install(&apps, vec![])
+        };
         assert_eq!(
-            left(&apps, vec![]),
+            after_hooks(&installed),
             [
-                "installed the background service, which runs the daemon",
+                "started the background service; hotswap now starts at login",
                 "claude-code: not logged in",
+                "claude-desktop: not logged in",
                 "codex: not logged in",
                 "",
-                "Left to do, once:",
-                "  1. Codex runs a hook only once you approve it; approve it: run codex in a terminal and trust it, \
-                 or use /hooks there.",
-                "  2. Start a new Claude Code session, so it loads the hooks.",
-                "  3. Sign in to each of your accounts once: hotswap claude-code login, hotswap codex login.",
+                "Left to do:",
+                "  1. Add ~/.local/bin to PATH.",
+                "  2. Approve hotswap's hook in Codex: start codex and accept the prompt, or type /hooks.",
+                "  3. Start a new Claude Code session, so it loads the hooks.",
+                "  4. Add each account you want to switch between: hotswap claude-code login, hotswap claude-desktop \
+                 login, hotswap codex login",
             ]
         );
     }
 
     #[test]
-    fn install_leaves_out_codex_when_its_command_is_not_installed() {
+    fn a_reinstall_with_everything_done_lists_nothing_left() {
+        let mut apps = apps(Some((api::SetupProblemCode::NotAvailable, "not available on this OS")));
+        apps[0].active = ActiveAccount::Saved(id("work"));
+        apps[0].accounts = vec![account("work"), account("home")];
+        apps[2].active = ActiveAccount::Saved(id("main"));
+        apps[2].accounts = vec![account("main"), account("spare")];
+        let installed = Installed {
+            hooks_changed: vec![],
+            codex_hook_approved: true,
+            ..first_install(&apps, vec![])
+        };
+        assert_eq!(
+            after_hooks(&installed),
+            [
+                "started the background service; hotswap now starts at login",
+                "claude-code: using work",
+                "codex: using main",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_apps_with_fewer_than_two_accounts_are_asked_for_more() {
+        let mut apps = apps(Some((api::SetupProblemCode::NotAvailable, "not available on this OS")));
+        apps[0].accounts = vec![account("work"), account("home")];
+        apps[2].accounts = vec![account("main")];
+        let installed = Installed {
+            hooks_changed: vec![],
+            codex_hook_approved: true,
+            ..first_install(&apps, vec![])
+        };
+        assert_eq!(
+            after_hooks(&installed)[3..],
+            [
+                "",
+                "Left to do:",
+                "  1. Add each account you want to switch between: hotswap codex login",
+            ]
+        );
+    }
+
+    #[test]
+    fn install_leaves_out_a_desktop_app_this_os_lacks_or_an_app_without_its_command() {
         let apps = apps(Some((api::SetupProblemCode::NotAvailable, "not available on this OS")));
         assert_eq!(
-            left(&apps, vec![App::Codex]),
+            after_hooks(&first_install(&apps, vec![App::Codex])),
             [
-                "installed the background service, which runs the daemon",
+                "started the background service; hotswap now starts at login",
                 "claude-code: not logged in",
                 "",
-                "Left to do, once:",
+                "Left to do:",
                 "  1. Start a new Claude Code session, so it loads the hooks.",
-                "  2. Sign in to each of your accounts once: hotswap claude-code login.",
+                "  2. Add each account you want to switch between: hotswap claude-code login",
             ]
         );
-    }
-
-    #[test]
-    fn install_leaves_out_claude_code_when_its_command_is_not_installed() {
-        let apps = apps(Some((api::SetupProblemCode::NotAvailable, "not available on this OS")));
         assert_eq!(
-            left(&apps, vec![App::ClaudeCode]),
+            after_hooks(&first_install(&apps, vec![App::ClaudeCode])),
             [
-                "installed the background service, which runs the daemon",
+                "started the background service; hotswap now starts at login",
                 "codex: not logged in",
                 "",
-                "Left to do, once:",
-                "  1. Codex runs a hook only once you approve it; approve it: run codex in a terminal and trust it, \
-                 or use /hooks there.",
-                "  2. Sign in to each of your accounts once: hotswap codex login.",
+                "Left to do:",
+                "  1. Approve hotswap's hook in Codex: start codex and accept the prompt, or type /hooks.",
+                "  2. Add each account you want to switch between: hotswap codex login",
             ]
         );
     }
@@ -315,8 +360,8 @@ mod tests {
             api::SetupProblemCode::NotInstalled,
             "not installed at /Applications/Claude.app",
         )));
-        let left = left(&apps, vec![]);
-        assert!(!left.iter().any(|line| line.contains("claude-desktop")), "{left:?}");
+        let lines = after_hooks(&first_install(&apps, vec![]));
+        assert!(!lines.iter().any(|line| line.contains("claude-desktop")), "{lines:?}");
     }
 
     #[test]
@@ -324,19 +369,17 @@ mod tests {
         let mut apps = apps(None);
         apps[2].setup_problem = Some(api::SetupProblem {
             code: api::SetupProblemCode::Keyring,
-            message: String::from("CODEX_HOME stores logins in the keyring"),
+            message: String::from("Codex keeps its login in the system keyring"),
         });
-        assert_eq!(
-            left(&apps, vec![]).last().map(String::as_str),
-            Some(
-                "  3. Sign in to each of your accounts once: hotswap claude-code login, hotswap claude-desktop login, \
-                 hotswap codex login."
-            )
+        assert!(
+            after_hooks(&first_install(&apps, vec![]))
+                .last()
+                .is_some_and(|line| line.ends_with("hotswap codex login"))
         );
     }
 
     #[test]
-    fn install_says_what_it_did_then_what_is_left() {
+    fn install_says_what_it_did_and_without_the_service_offers_no_linger() {
         let apps = [entry(api::App::Codex, vec![])];
         let lines = installed(&Installed {
             hook_files: vec![
@@ -345,23 +388,20 @@ mod tests {
             ],
             service: false,
             auto_swap_off: true,
-            apps: &apps,
-            commands_not_found: vec![],
-            missing_from_path: None,
             codex_hook_approved: true,
             stops_at_logout: Some(String::from("syed")),
+            ..first_install(&apps, vec![])
         });
         assert_eq!(
-            lines[..5],
+            lines[..4],
             [
                 "installed the hooks in ~/.claude/settings.json and ~/.codex/hooks.json",
                 "left the background service alone (--no-service)",
                 "auto-swap is off; turn it on with hotswap auto on",
-                "codex: couldn't confirm whose the active login is, so it isn't saved",
-                "",
+                "codex: couldn't tell which account is signed in, so it isn't saved yet; check again with hotswap \
+                 codex list",
             ]
         );
-        assert_eq!(lines[5], "Left to do, once:");
         assert!(
             !lines.iter().any(|line| line.contains("enable-linger")),
             "no service, nothing to keep running: {lines:?}"
@@ -369,17 +409,19 @@ mod tests {
     }
 
     #[test]
-    fn install_says_how_to_keep_the_service_running_while_the_user_is_logged_out() {
-        let installed = Installed {
+    fn keeping_the_service_running_while_logged_out_is_an_optional_note_after_the_steps() {
+        let apps = apps(None);
+        let lines = installed(&Installed {
             stops_at_logout: Some(String::from("syed")),
-            ..installing(None, true)
-        };
+            ..first_install(&apps, vec![])
+        });
         assert_eq!(
-            steps(&installed, &[]).last().map(String::as_str),
-            Some(
-                "  1. Have root run loginctl enable-linger syed, so the background service keeps switching while \
-                 you are logged out."
-            )
+            lines[lines.len() - 2..],
+            [
+                "",
+                "Optional: to keep switching while you're logged out (over SSH, say), run sudo loginctl \
+                 enable-linger syed",
+            ]
         );
     }
 
@@ -390,6 +432,7 @@ mod tests {
             service_removed: false,
             daemon: DaemonStop::NotRunning,
             purged: false,
+            os: "linux",
         };
         assert_eq!(uninstalled(&nothing), ["no hotswap hooks were installed"]);
         let all = Uninstalled {
@@ -397,15 +440,18 @@ mod tests {
             service_removed: true,
             daemon: DaemonStop::OtherVersion,
             purged: true,
+            os: "linux",
         };
         assert_eq!(
             uninstalled(&all),
             [
                 "removed hotswap's hooks from a and b",
                 "removed the background service",
-                "a daemon of another version still runs and can't be asked to stop",
-                "deleted the saved logins, the vault key, and hotswap's folders; the apps keep the logins they use now",
+                "a different hotswap version's daemon is still running; stop it with pkill -f 'hotswap daemon'",
+                "deleted your saved accounts and hotswap's files; each app stays signed in to the account it's using",
             ]
         );
+        let windows = Uninstalled { os: "windows", ..all };
+        assert!(uninstalled(&windows)[2].ends_with("stop it with taskkill /f /im hotswap.exe"));
     }
 }

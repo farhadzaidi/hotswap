@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use hotswap_core::paths::{
     CLAUDE_FOLDER, CLAUDE_JSON_FILE, CLAUDE_SETTINGS_FILE, CODEX_FOLDER, CODEX_HOME_VAR, HOTSWAP_HOME_VAR,
+    SETTINGS_FILE,
 };
 use hotswap_engine::ports::{PortError, SignInHomes};
 use sha2::{Digest, Sha256};
@@ -199,6 +200,11 @@ impl Folders {
     /// The daemon's log.
     pub fn log(&self) -> PathBuf {
         self.data.join("hotswap.log")
+    }
+
+    /// hotswap's `settings.json`.
+    pub fn settings(&self) -> PathBuf {
+        self.config.join(SETTINGS_FILE)
     }
 
     /// For a moved home, a short hash of its path, which tells this home's daemon and vault key apart
