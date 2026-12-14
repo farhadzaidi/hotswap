@@ -1794,7 +1794,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 
   The program must be named `hotswap` (`hotswap.exe` on Windows), the name hotswap knows its own hook
   entries by; `install` refuses another name: `<path> must be named hotswap for hotswap to know its own
-  hooks; rename it, then run it again`. A path that isn't valid UTF-8 is refused too. Running `install`
+  hooks; rename it, then run it again`. Windows' names ignore case, so there the name is read as the file
+  spells it: cmd.exe starts `hotswap` by `PATHEXT`'s spelling, `hotswap.EXE`, and the hooks still name
+  `hotswap.exe`. A path that isn't valid UTF-8 is refused too. Running `install`
   again from another path moves every hook and the service there.
 
   A hook's command is `<program> hook <app> <event>`, with the path quoted for the shell when it needs

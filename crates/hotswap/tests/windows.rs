@@ -273,6 +273,37 @@ fn install_writes_hooks_that_run_the_program_it_ran_as_without_shell_quoting_tro
     );
 }
 
+#[test]
+fn install_run_from_cmd_by_bare_name_names_the_program_as_its_file_is_spelled() {
+    let machine = Machine::new();
+    let program = machine.bin().join("hotswap.exe");
+    fs::copy(Machine::binary(), &program).unwrap();
+    let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    let mut command = Command::new(cmd);
+    command.env_clear();
+    for (name, value) in machine.command("").get_envs() {
+        if let Some(value) = value {
+            command.env(name, value);
+        }
+    }
+    // cmd.exe finds a bare name through PATHEXT and starts it by PATHEXT's spelling, `hotswap.EXE`. It looks
+    // in its working folder first, so that holds no hotswap.
+    let install = command
+        .current_dir(machine.root())
+        .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        .args(["/d", "/c", "hotswap install --no-service"])
+        .output()
+        .unwrap();
+
+    assert!(install.status.success(), "{install:?}");
+    let claude: Value =
+        serde_json::from_str(&fs::read_to_string(machine.home().join(r".claude\settings.json")).unwrap()).unwrap();
+    assert_eq!(
+        claude["hooks"]["Stop"][0]["hooks"][0]["command"],
+        json!(program.display().to_string())
+    );
+}
+
 /// Sends a hello and a request on a new connection to the daemon, and reads the daemon's hello.
 fn send(machine: &Machine, request: &Value) -> fs::File {
     let mut pipe = pipe::connect(&machine.pipe()).unwrap().unwrap();

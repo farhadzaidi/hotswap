@@ -71,7 +71,34 @@ pub fn program_to_run(program: &Path, search: &ProgramSearch) -> PathBuf {
 pub fn ran_as(arg0: &OsStr, cwd: &Path, running: &Path, search: &ProgramSearch) -> Option<PathBuf> {
     let found = hotswap_core::setup::program::absolute(&find_program(&[PathBuf::from(arg0)], search)?, cwd);
     let same = fs::canonicalize(&found).ok()? == fs::canonicalize(running).ok()?;
-    same.then_some(found)
+    same.then(|| as_on_disk(found))
+}
+
+/// `path` with its file name spelled as its folder has it. Windows' names ignore case, and a program found
+/// through `PATHEXT` is named with `PATHEXT`'s spelling, as cmd.exe starts `hotswap` as `hotswap.EXE`.
+#[cfg(windows)]
+pub fn as_on_disk(path: PathBuf) -> PathBuf {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return path;
+    };
+    let Ok(entries) = fs::read_dir(folder) else {
+        return path;
+    };
+    let names: Vec<OsString> = entries.flatten().map(|entry| entry.file_name()).collect();
+    let spelled = names
+        .iter()
+        .find(|entry| entry.as_os_str() == name)
+        .or_else(|| names.iter().find(|entry| entry.eq_ignore_ascii_case(name)));
+    match spelled {
+        Some(spelled) => path.with_file_name(spelled),
+        None => path,
+    }
+}
+
+/// Elsewhere a name is spelled one way only.
+#[cfg(not(windows))]
+pub fn as_on_disk(path: PathBuf) -> PathBuf {
+    path
 }
 
 /// The extensions a program can be started by: a `.com` or `.exe` directly, a `.bat` or `.cmd` through

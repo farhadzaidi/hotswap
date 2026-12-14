@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use hotswap_adapters::{Env, FileStore, codex_config, ran_as};
+use hotswap_adapters::{Env, FileStore, as_on_disk, codex_config, ran_as};
 use hotswap_core::model::App;
 use hotswap_core::output::absence_here;
 use hotswap_core::output::doctor::Version;
@@ -81,7 +81,7 @@ pub fn hook_files(env: &Env) -> [HookFile; 2] {
 ///
 /// Returns an error when this program's own path can't be found, or can't be named in a hook.
 pub fn program(env: &Env) -> Result<String, ProgramPathError> {
-    let running = std::env::current_exe().map_err(ProgramPathError::Unknown)?;
+    let running = as_on_disk(std::env::current_exe().map_err(ProgramPathError::Unknown)?);
     // Without a working folder, a relative path the person ran can't be found, and the running path stands.
     let cwd = std::env::current_dir().unwrap_or_default();
     let ran = std::env::args_os()
