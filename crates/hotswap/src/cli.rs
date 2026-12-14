@@ -750,13 +750,63 @@ mod tests {
         }
     }
 
+    /// The text of an HTML fragment: its tags dropped and its entities decoded.
+    fn html_text(html: &str) -> String {
+        let mut text = String::new();
+        let mut in_tag = false;
+        for c in html.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                c if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        text.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&#x27;", "'")
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
+    }
+
     #[test]
-    fn the_readme_shows_the_help_word_for_word() {
-        let readme = include_str!("../../../README.md");
-        let commands = &readme[readme.find("## Commands").unwrap()..];
-        let block = &commands[commands.find("```\n").unwrap() + 4..];
-        let block = &block[..block.find("```").unwrap()];
-        assert_eq!(block, HELP);
+    fn the_sites_commands_section_lists_exactly_the_commands_in_the_help() {
+        let page = include_str!("../../../site/index.html");
+        let start = page.find(r#"id="commands""#).expect("the page has a Commands section");
+        let section = &page[start..];
+        let section = &section[..section.find("</main>").expect("the section ends the page's main part")];
+
+        // A command's row starts two spaces in; its description's later lines start further in.
+        let mut in_help: Vec<String> = HELP
+            .lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .filter(|row| !row.starts_with(' '))
+            .map(|row| format!("hotswap {}", row.split("  ").next().unwrap_or_default()))
+            .collect();
+        // Every <dt>, with or without attributes; no other tag's name starts with dt.
+        let mut on_site: Vec<String> = section
+            .split("<dt")
+            .skip(1)
+            .map(|entry| {
+                let entry = &entry[entry.find('>').expect("each <dt> tag is closed") + 1..];
+                html_text(&entry[..entry.find("</dt>").expect("each <dt> is closed")])
+            })
+            .collect();
+        in_help.sort();
+        on_site.sort();
+        // The first and last rows, so a parse that finds nothing can't pass.
+        assert!(in_help.contains(&String::from("hotswap list [--json]")), "{in_help:?}");
+        assert!(in_help.contains(&String::from("hotswap --version")), "{in_help:?}");
+        assert_eq!(
+            on_site, in_help,
+            "site/index.html's Commands section and the help list different commands"
+        );
+
+        let apps = HELP.lines().find_map(|line| line.strip_prefix("Apps: ")).unwrap();
+        let apps = &apps[..apps.find('.').unwrap()];
+        for app in apps.split(", ") {
+            assert!(section.contains(&format!("<code>{app}</code>")), "{app}");
+        }
     }
 
     #[test]

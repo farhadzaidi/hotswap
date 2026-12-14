@@ -1,8 +1,8 @@
 # Package managers
 
 This page is for the maintainer keeping hotswap's Homebrew formula up to date: the token it needs, how the
-workflow runs, and what the formula does. Homebrew is the only package manager hotswap publishes to;
-Windows and Linux users without Homebrew use the install scripts or the archives on the GitHub release.
+workflow runs, and what the formula does. Homebrew, on macOS only, is the only package manager hotswap
+publishes to; Linux and Windows users use the install scripts or the archives on the GitHub release.
 
 When you publish a release, the **Publish to Homebrew** workflow (`.github/workflows/publish-homebrew.yml`)
 updates the formula `hotswap` in `farhadzaidi/homebrew-tap`. It calls
@@ -13,18 +13,19 @@ secret, it renders and checks the formula, then skips publishing, with a notice 
 
 ## The formula
 
-It installs the binary from the release's archives: the universal one on any Mac, and the x86_64 or
-aarch64 one on Linux. People install it with:
+It's for macOS only (`depends_on :macos`), and installs the binary from the release's universal archive,
+on either kind of Mac. People install it, then set it up, with:
 
 ```sh
 brew install farhadzaidi/tap/hotswap
+hotswap install
 ```
 
 Homebrew installs the binary only, into its own folder. Setting hotswap up writes the hooks into the apps'
 settings and registers the background service, in the home folder, which a formula can't touch from
-Homebrew's sandbox. So the formula's caveats ask for `hotswap install`. Run by its name, hotswap is
-Homebrew's `bin/hotswap` link, and `install` points the hooks and the service at that link, which keeps its
-path across upgrades (the spec's `INST-02`). After each `brew upgrade hotswap`, `hotswap install` again
+Homebrew's sandbox. So the formula's caveats ask for `hotswap install`, as the download page does. Run by
+its name, hotswap is Homebrew's `bin/hotswap` link, and `install` points the hooks and the service at that
+link, which keeps its path across upgrades (the spec's `INST-02`). After each `brew upgrade hotswap`, `hotswap install` again
 restarts the daemon with the new version; until then the old one keeps running, and `hotswap doctor` says
 it's another version. To remove it, `hotswap uninstall` alone takes the setup down and then runs `brew
 uninstall hotswap` itself, seeing from its own path that it's in Homebrew's Cellar. The formula's test
@@ -61,7 +62,7 @@ To render it yourself, from a checkout of ship beside this one:
 gh release download v0.1.0 -R farhadzaidi/hotswap --pattern SHA256SUMS --dir target/release-files
 TEMPLATE=packaging/homebrew/hotswap.rb.template OUTPUT=target/packages/hotswap.rb VERSION=0.1.0 \
   SUMS=target/release-files/SHA256SUMS \
-  CHECKSUMS=$'SHA256_MACOS=hotswap-{version}-macos-universal.tar.gz\nSHA256_LINUX_ARM64=hotswap-{version}-linux-aarch64.tar.gz\nSHA256_LINUX_X86_64=hotswap-{version}-linux-x86_64.tar.gz' \
+  CHECKSUMS='SHA256_MACOS=hotswap-{version}-macos-universal.tar.gz' \
   ../ship/actions/render-template/render.sh
 ```
 

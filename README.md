@@ -1,9 +1,9 @@
 <div align="center">
 <h3><img src="site/hotswap.svg" width="128" height="128" alt=""><br>hotswap</h3>
-<p>Run Claude Code and Codex across several accounts, and never get stopped by a usage limit.</p>
+<p>Run coding agents across several accounts and never get stopped by a usage limit.</p>
 <p>
   <a href="#install">Install</a> ·
-  <a href="#commands">Commands</a> ·
+  <a href="https://farhadzaidi.github.io/hotswap/#commands">Commands</a> ·
   <a href="https://github.com/farhadzaidi/hotswap/issues">Report a bug</a>
 </p>
 <p>
@@ -12,8 +12,8 @@
 </p>
 </div>
 
-Sign in to each of your accounts once. When the one you're on runs low or hits its limit, hotswap switches
-to the account with the most room left, and the session that got cut off picks up where it stopped.
+Works with Claude Code and Codex. Sign in to each of your accounts once; when the one you're on runs low or
+hits its limit, hotswap switches to the account with the most room left, and your sessions keep going.
 
 - **Keeps your logins** for Claude Code, the Claude desktop app, and Codex, so switching never asks you to sign in again.
 - **Switches on its own** near or at a limit, or by hand with one command.
@@ -25,59 +25,36 @@ to the account with the most room left, and the session that got cut off picks u
 
 **[Download hotswap](https://farhadzaidi.github.io/hotswap/)**: the page picks the right file for your computer. Every file is also on the [releases page](https://github.com/farhadzaidi/hotswap/releases/latest).
 
-It runs on macOS, Linux with glibc 2.35 or later (Ubuntu 22.04 or newer), and Windows, and works with whichever of Claude Code, the Claude desktop app, and Codex you have.
+To update, run the one-line install again, or update the way you installed and run `hotswap install`.
 
-1. `hotswap install` sets up the hooks and the background service, and saves the login each app is using now. The one-line install runs it for you; after Homebrew or a download, run it yourself.
-2. `hotswap claude-code login` or `hotswap codex login` adds another account.
-3. `hotswap list` shows them all. Auto-swap is on from here; `hotswap doctor` checks the setup if something seems off.
-
-To update, run the one-line install again. Otherwise run `brew upgrade hotswap` or replace the file, then `hotswap install`, so the background service restarts with the new version.
-
-## Commands
-
-| Command | What it does |
-| --- | --- |
-| `hotswap list` | Show your accounts, their usage, and when they reset. |
-| `hotswap claude-code use work` | Switch to the account named `work`. |
-| `hotswap codex login` | Sign in to another account and save it. |
-| `hotswap auto off` | Turn off auto-swap and switch only by hand. |
-| `hotswap doctor` | Check the setup. |
-
-A page explaining each command is coming to the website.
+#### Notes for your system
 
 <details>
-<summary><b>All commands</b> (<code>hotswap help</code>)</summary>
+<summary><b>macOS</b></summary>
 
-```
-hotswap keeps several accounts for Claude Code, the Claude desktop app, and Codex, and switches between them.
-
-Usage: hotswap [app] <command>
-
-  list [--json]                   Show your saved accounts, their usage, and banked resets.
-  <app> use <name>                Switch to <name>.
-  <app> next                      Switch to the account with the most room.
-  <app> rename <old> <new>        Rename an account.
-  <app> remove <name>             Remove a saved account.
-  [app] reset <name> [<kind|id>]  Spend one of <name>'s banked resets: a full one, or the kind
-                                  (5-hour, weekly, fable) or id given.
-  [app] reset list [<name>]       Show each account's banked resets.
-  <app> login                     Sign in to another account and save it.
-  auto [on|off]                   Show or set auto-swap: switching on its own near a usage limit.
-  <app> auto [on|off|default]     The same for one app; default follows the setting above.
-  debug [on|off]                  Show or set detailed logging.
-  install [--no-auto]             Set up the hooks and the background service. --no-auto starts
-                                  with auto-swap off.
-  uninstall [--purge]             Remove hotswap and everything it set up. --purge also deletes
-                                  your saved accounts.
-  doctor                          Check the setup.
-  help                            Show the commands.
-  --version                       Show hotswap's version.
-
-Apps: claude-code, claude-desktop, codex. Without an app, a command acts on every app.
-hotswap <app> alone lists that app.
-```
+- With the Claude desktop app, macOS asks once whether hotswap may use "Claude Safe Storage": click **Always Allow**.
 
 </details>
+
+<details>
+<summary><b>Windows</b></summary>
+
+- A download through a browser may get a SmartScreen warning, since the Windows build isn't signed; the one-line install doesn't.
+
+</details>
+
+## Quick start
+
+```sh
+hotswap claude-code login       # add another account (hotswap codex login for Codex)
+hotswap list                    # every account, its usage, and when it resets
+hotswap claude-code use work    # switch to the account named work
+hotswap codex next              # switch to the account with the most room
+hotswap auto off                # switch only by hand
+hotswap doctor                  # check the setup
+```
+
+See the [Commands](https://farhadzaidi.github.io/hotswap/#commands) page for all of them.
 
 ## Uninstall
 
@@ -95,6 +72,14 @@ irm https://github.com/farhadzaidi/hotswap/releases/latest/download/uninstall.ps
 
 It removes hotswap and everything it set up, whichever way you installed it, and keeps your saved accounts; `hotswap uninstall --purge` deletes those too.
 
----
+## Contributing
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Privacy](PRIVACY.md) · [License (MIT)](LICENSE)
+Bug reports and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) covers building, testing, and trying a change without touching your own logins. Report security problems privately, as [SECURITY.md](SECURITY.md) says.
+
+## Privacy
+
+hotswap keeps everything on your computer and talks only to Anthropic's and OpenAI's servers, with your own login: no telemetry, no update checks. [PRIVACY.md](PRIVACY.md) lists what it stores, reads, and connects to.
+
+## License
+
+MIT, in [LICENSE](LICENSE). The licences of the libraries it's built from are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

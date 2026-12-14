@@ -41,6 +41,7 @@ workspace splits it into crates:
 | `crates/adapters` | Everything that touches the outside world: files, the encrypted vault, the OS password store, the apps' logins, the HTTP calls, processes, file watching, the background service. |
 | `crates/hotswap` | The binary itself: the command line, the hook client, the daemon's socket, `install`, `doctor`. |
 | `crates/sandbox` | Fakes of the outside world, fake Anthropic and OpenAI servers, stand-ins for `claude` and `codex`, the scenario tests, and the `sandbox` tool. |
+| `site/` | The download page, published with GitHub Pages. Its Commands section lists every command in `hotswap help`, and a test keeps the two in step. |
 | `tools/` | The check scripts, `install.sh` (a build of your own), the release's install and uninstall scripts in `install/` and `uninstall/`, the release's macOS build in `macos/build-release.sh`, and the test-machine scripts. |
 | `docs/` | [spec.md](docs/spec.md) (what hotswap does, rule by rule), [architecture.md](docs/architecture.md) (how it's built), [api.md](docs/api.md) (the daemon's API, for apps that build on it), [testing.md](docs/testing.md) (the test layers), and [releasing/](docs/releasing/README.md) (cutting a release and publishing to Homebrew). |
 

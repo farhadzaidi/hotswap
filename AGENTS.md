@@ -55,16 +55,16 @@ CONTRIBUTING.md's "Where things are" says what each crate holds. The rules that 
 2. Put the decision in `core`, the state and sequencing in `engine`, and the I/O in an adapter.
 3. Test it at the lowest layer that can see it (see "Tests" below).
 4. Run the checks for every OS the change touches (see "Checks").
-5. Update the docs the change affects: the spec, `docs/api.md` for API changes, the README for anything
-   a user sees.
+5. Update the docs the change affects: the spec, `docs/api.md` for API changes, the README and the
+   download page (`site/`) for anything a user sees.
 
 A few changes have a second place to update:
 
 - **The API.** Regenerate the checked-in schema: `HOTSWAP_WRITE_SCHEMA=1 cargo test -p hotswap-protocol
   --test schema`. Update `docs/api.md`, whose examples are tested, and the example client in
   `docs/examples/node/hotswap.mjs` when a host would use the change.
-- **The CLI's help.** The `## Commands` block in README.md must match `hotswap help` byte for byte; a
-  test compares them.
+- **The CLI's help.** The Commands section of the download page, `site/index.html`, lists every command
+  `hotswap help` lists, with the same syntax, and nothing else; a test compares them.
 - **A new request kind only hosts send.** Add it to the host-only list in `crates/hotswap/src/client.rs`,
   so `doctor` doesn't call an older daemon another version.
 
@@ -145,5 +145,5 @@ A number or string the program depends on gets a named constant, with a doc comm
 ## Before you finish a change
 
 - The checks pass for every OS the change touches, or your report says which weren't run.
-- The spec, the API docs, and the README match the change.
+- The spec, the API docs, the README, and the download page match the change.
 - Nothing ran against the owner's real logins, apps, or service manager, unless the owner asked for it.

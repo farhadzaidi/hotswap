@@ -1,608 +1,181 @@
 <!doctype html>
-<html lang="en">
+<!-- The palette is chosen here: style.css defines each one under its data-palette name. -->
+<html lang="en" data-palette="relay">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>hotswap</title>
-<meta name="description" content="hotswap runs Claude Code and Codex across several accounts, and switches to the one with the most room when an account runs low or hits its usage limit. For macOS, Linux, and Windows.">
-<meta name="theme-color" content="#0f1012" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f6f5f3" media="(prefers-color-scheme: light)">
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
-<style>
-/* Geist, self-hosted (SIL Open Font License, fonts/OFL.txt), so the page makes no outside requests. */
-@font-face {
-  font-family: "Geist"; font-style: normal; font-weight: 400 700; font-display: swap;
-  src: url("fonts/geist-latin.woff2") format("woff2");
-}
-/* Amber, from the icon, on warm neutrals. The light palette deepens the amber where it's text. */
-:root {
-  --background: #0f1012;
-  --background-2: #141518;
-  --surface: #1a1b1f;
-  --surface-hover: #222328;
-  --text: #f5f5f4;
-  --muted: #a3a3ab;
-  --line: rgb(255 255 255 / 9%);
-  --line-strong: rgb(255 255 255 / 14%);
-  --wash: rgb(255 255 255 / 6%);
-  --amber: #f4a340;
-  --amber-text: #f6b25e;
-  --on-amber: #1f1206;
-  --amber-wash: rgb(244 163 64 / 11%);
-  --amber-line: rgb(244 163 64 / 60%);
-  --grid: rgb(255 255 255 / 4%);
-  --glow: rgb(244 163 64 / 11%);
-  --shadow: 0 30px 80px -20px rgb(0 0 0 / 70%), 0 0 0 1px rgb(255 255 255 / 7%);
-  --card-shadow: 0 1px 0 rgb(255 255 255 / 4%) inset;
-
-  --radius: 8px;
-  --radius-card: 10px;
-  --radius-panel: 12px;
-  --radius-big: 18px;
-
-  --font: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
-  color-scheme: dark;
-}
-@media (prefers-color-scheme: light) {
-  :root {
-    --background: #f6f5f3;
-    --background-2: #eeece8;
-    --surface: #ffffff;
-    --surface-hover: #f8f7f5;
-    --text: #141416;
-    --muted: #5a5a62;
-    --line: rgb(20 20 22 / 10%);
-    --line-strong: rgb(20 20 22 / 16%);
-    --wash: rgb(20 20 22 / 5%);
-    --amber-text: #9a4a00;
-    --amber-wash: rgb(230 130 20 / 11%);
-    --amber-line: rgb(154 74 0 / 55%);
-    --grid: rgb(20 20 22 / 5%);
-    --glow: rgb(244 163 64 / 26%);
-    --shadow: 0 30px 70px -24px rgb(40 25 10 / 40%), 0 0 0 1px rgb(20 20 22 / 8%);
-    --card-shadow: 0 1px 2px rgb(20 20 22 / 5%);
-    color-scheme: light;
-  }
-}
-
-* { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
-body {
-  margin: 0;
-  background: var(--background);
-  color: var(--text);
-  font: 16px/1.55 var(--font);
-  -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
-}
-h1, h2, h3, p { margin: 0; }
-a { color: var(--amber-text); text-underline-offset: 3px; }
-a:hover { text-decoration-thickness: 2px; }
-button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-:focus-visible { outline: 2px solid var(--amber-line); outline-offset: 2px; border-radius: 6px; }
-code { font-family: var(--font-mono); }
-.visually-hidden {
-  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
-  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
-}
-
-/* The page's backdrop: a faint grid that fades out toward the edges. */
-.backdrop {
-  position: absolute; inset: 0 0 auto 0; height: 980px; z-index: -1; pointer-events: none;
-  background:
-    radial-gradient(60% 50% at 70% 30%, var(--glow), transparent 70%),
-    linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 56px 56px,
-    linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 56px 56px;
-  -webkit-mask-image: radial-gradient(80% 70% at 55% 25%, #000 30%, transparent 100%);
-          mask-image: radial-gradient(80% 70% at 55% 25%, #000 30%, transparent 100%);
-}
-
-.wrap { width: min(1200px, 100% - 32px); margin-inline: auto; }
-
-/* Header */
-.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 0; }
-.brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none;
-  font: 600 19px/1 var(--font); letter-spacing: -0.02em; }
-.brand img { width: 34px; height: 34px; margin: -3px; }
-.top nav { display: flex; align-items: center; gap: 6px; }
-.top nav a { color: var(--muted); text-decoration: none; font-size: 14.5px; padding: 7px 11px; border-radius: var(--radius); }
-.top nav a:hover { color: var(--text); background: var(--wash); }
-.top nav svg { width: 16px; height: 16px; vertical-align: -3px; margin-right: 6px; fill: currentColor; }
-
-/* Hero */
-.hero { display: grid; grid-template-columns: minmax(0, 0.84fr) minmax(0, 1.16fr); gap: 52px;
-  align-items: center; padding: 40px 0 72px; }
-.hero h1 { font: 600 clamp(52px, 7.4vw, 84px)/0.95 var(--font); letter-spacing: -0.05em; margin-left: -0.04em; }
-.tagline { margin-top: 18px; font-size: clamp(18px, 2vw, 21px); line-height: 1.4; color: var(--muted); max-width: 30ch; letter-spacing: -0.01em; }
-
-/* Download card */
-.download { margin-top: 34px; background: var(--surface); border: 1px solid var(--line);
-  border-radius: var(--radius-big); padding: 8px; box-shadow: var(--card-shadow); max-width: 520px; }
-.tabs { display: flex; gap: 4px; }
-.tab { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  padding: 9px 10px; border-radius: var(--radius-panel); color: var(--muted); font-size: 14.5px; font-weight: 500; }
-.tab svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
-.tab:hover { color: var(--text); background: var(--wash); }
-.tab[aria-selected="true"] { color: var(--amber-text); background: var(--amber-wash); }
-.panel { padding: 16px 12px 12px; }
-.panel[hidden] { display: none; }
-.primary { display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px 18px;
-  background: linear-gradient(180deg, #f8bd6c, var(--amber)); color: var(--on-amber);
-  border-radius: var(--radius-panel); text-decoration: none;
-  box-shadow: 0 10px 30px -10px rgb(244 163 64 / 55%), 0 0 0 1px rgb(0 0 0 / 6%) inset, 0 1px 0 rgb(255 255 255 / 35%) inset;
-  transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease; }
-.primary:hover { filter: brightness(1.04); transform: translateY(-1px);
-  box-shadow: 0 14px 34px -10px rgb(244 163 64 / 65%), 0 0 0 1px rgb(0 0 0 / 6%) inset, 0 1px 0 rgb(255 255 255 / 35%) inset; }
-.primary:active { transform: translateY(0); }
-.primary:focus-visible { outline-offset: 3px; }
-.primary svg { width: 22px; height: 22px; flex: none; }
-.primary .label { display: block; font-weight: 700; font-size: 17px; line-height: 1.2; }
-.primary .sub { display: block; font-size: 12.5px; opacity: 0.68; line-height: 1.3; margin-top: 1px; }
-.subhead { margin-top: 18px; font-size: 13px; font-weight: 500; color: var(--muted); }
-.secondaries { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
-.secondary { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: var(--radius-panel);
-  border: 1px solid var(--line-strong); color: var(--text); text-decoration: none; font-size: 14.5px; font-weight: 500;
-  transition: border-color 0.15s ease, background-color 0.15s ease; }
-.secondary:hover { border-color: var(--amber-line); background: var(--amber-wash); }
-.secondary svg { width: 17px; height: 17px; flex: none; color: var(--amber-text); }
-.secondary .kind { margin-left: auto; color: var(--muted); font-size: 12.5px; font-weight: 400; }
-.note { margin-top: 14px; font-size: 13.5px; color: var(--muted); display: flex; gap: 8px; }
-.note svg { flex: none; width: 15px; height: 15px; margin-top: 3px; fill: none; stroke: currentColor; stroke-width: 1.8; }
-.note code { color: var(--text); font-size: 0.9em; white-space: nowrap; }
-.note[hidden] { display: none; }
-.device-note { margin: 14px 12px 0; }
-/* The one-line install, shared by every tab: below the panels, set off by a rule. It
-   follows the tab only in which shell it's for. */
-.oneline { margin: 4px 12px 4px; padding: 14px 0 8px; border-top: 1px solid var(--line); }
-.oneline-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
-  font-size: 13px; font-weight: 500; color: var(--muted); }
-.oneline-for { font-size: 12px; font-weight: 400; opacity: 0.8; white-space: nowrap; }
-
-/* Commands, with a copy button */
-.cmd { display: flex; align-items: stretch; margin-top: 8px; border: 1px solid var(--line-strong);
-  border-radius: var(--radius-card); background: var(--background-2); overflow: hidden; }
-/* One line that scrolls sideways; the right edge fades so a cut-off command reads as more to see. */
-.cmd code { flex: 1; min-width: 0; padding: 10px 22px 10px 12px; font-size: 12.5px; line-height: 1.5; white-space: pre;
-  overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
-  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
-          mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); }
-.cmd code::-webkit-scrollbar { height: 4px; }
-.cmd code::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
-.cmd code .prompt { color: var(--muted); user-select: none; -webkit-user-select: none; }
-.copy { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border-left: 1px solid var(--line);
-  color: var(--muted); font-size: 13px; min-width: 78px; justify-content: center; }
-.copy:hover { color: var(--text); background: var(--wash); }
-.copy:focus-visible { outline-offset: -3px; border-radius: 0 var(--radius-card) var(--radius-card) 0; }
-.copy svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; }
-.copy .ok { display: none; }
-.copy.copied { color: var(--amber-text); }
-.copy.copied .ok { display: inline; }
-.copy.copied .idle { display: none; }
-
-/* The hero picture: a terminal showing `hotswap list` just after a switch. Its text is sized
-   to the terminal's width, so the picture scales as a whole. The colors are the list's own. */
-.terminal {
-  --green: #5fd75f; --yellow: #ffd75f; --red: #ff5f5f; --dim: #8a8a8a; --faint: #585858; --track: #444444;
-  border-radius: var(--radius-big); overflow: hidden; background: #0c0c0e; color: #e8e8e6;
-  box-shadow: var(--shadow); container-type: inline-size;
-}
-.terminal .bar { display: flex; align-items: center; gap: 1.2cqw; height: 6cqw; padding: 0 2.4cqw;
-  background: rgb(255 255 255 / 5%); border-bottom: 1px solid rgb(255 255 255 / 7%); }
-.terminal .bar i { width: 1.6cqw; height: 1.6cqw; border-radius: 50%; background: rgb(255 255 255 / 18%); }
-.terminal .bar b { flex: 1; text-align: center; margin-right: 6cqw; font: 500 1.9cqw/1 var(--font); color: rgb(255 255 255 / 45%); }
-.terminal pre { margin: 0; padding: 3.4cqw 3.4cqw 3.8cqw; font: 1.84cqw/1.5 var(--font-mono); white-space: pre; overflow: hidden; }
-.terminal .p { color: var(--amber); }
-.terminal .h { font-weight: 700; }
-.terminal .g { color: var(--green); }
-.terminal .y { color: var(--yellow); }
-.terminal .r { color: var(--red); }
-.terminal .d { color: var(--dim); }
-.terminal .t { color: var(--track); }
-.terminal .caret { display: inline-block; width: 0.6em; height: 1.15em; vertical-align: -0.2em; background: #e8e8e6;
-  animation: blink 1.1s steps(1) infinite; }
-@keyframes blink { 50% { opacity: 0; } }
-/* In a narrow terminal, such as on a phone, the list drops its reset times so the rest stays readable. */
-@container (max-width: 560px) {
-  .terminal .rs { display: none; }
-  .terminal pre { padding: 4cqw 3.4cqw 4.4cqw; font-size: 2.3cqw; }
-  .terminal .bar { height: 8cqw; gap: 1.6cqw; padding: 0 3.4cqw; }
-  .terminal .bar i { width: 2.2cqw; height: 2.2cqw; }
-  .terminal .bar b { font-size: 2.8cqw; margin-right: 8cqw; }
-}
-
-/* Sections */
-section { padding: 64px 0; border-top: 1px solid var(--line); }
-section h2 { font: 600 clamp(26px, 3.2vw, 32px)/1.15 var(--font); letter-spacing: -0.03em; }
-.lead { margin-top: 14px; max-width: 64ch; color: var(--muted); font-size: 17px; }
-.features { margin-top: 26px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; list-style: none; padding: 0; }
-.feature, .step { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-panel); padding: 20px;
-  box-shadow: var(--card-shadow); }
-.feature h3, .step h3 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
-.feature p, .step p { margin-top: 6px; color: var(--muted); font-size: 15px; }
-.feature code, .step p code, .lead code { font-size: 0.92em; color: var(--text); }
-
-.steps { margin: 26px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px; counter-reset: step; }
-.step { counter-increment: step; display: flex; flex-direction: column; }
-.step h3::before { content: counter(step); display: inline-grid; place-items: center; width: 24px; height: 24px; margin-right: 10px;
-  border-radius: 50%; background: var(--amber-wash); color: var(--amber-text); font-size: 13px; font-weight: 600; vertical-align: 1px; }
-.step p { flex: 1; margin-bottom: 8px; }
-
-.commands { margin-top: 40px; }
-.commands h3 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
-.commands dl { margin: 14px 0 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 24px;
-  border-top: 1px solid var(--line); }
-.commands dt, .commands dd { margin: 0; padding: 11px 0; border-bottom: 1px solid var(--line); }
-.commands dt code { font-size: 14px; color: var(--text); }
-.commands dd { color: var(--muted); font-size: 15px; }
-.commands .more { margin-top: 16px; font-size: 15px; }
-
-footer { border-top: 1px solid var(--line); padding: 28px 0 40px; color: var(--muted); font-size: 14px; }
-footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; align-items: center; }
-footer nav { display: flex; flex-wrap: wrap; gap: 6px 18px; }
-footer a { color: var(--muted); }
-footer a:hover { color: var(--text); }
-footer .brand { font-size: 15px; }
-footer .brand img { width: 24px; height: 24px; margin: -2px; }
-
-@media (max-width: 980px) {
-  .hero { grid-template-columns: minmax(0, 1fr); gap: 44px; padding-top: 20px; }
-  .download { max-width: none; }
-  .features { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .steps { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 640px) {
-  .top nav a { padding: 7px 8px; }
-  .top nav .optional { display: none; }
-  .features { grid-template-columns: minmax(0, 1fr); }
-  .tab { font-size: 13.5px; padding: 9px 6px; gap: 6px; }
-  .panel { padding: 4px 6px 8px; }
-  .commands dl { grid-template-columns: minmax(0, 1fr); }
-  .commands dt { border-bottom: 0; padding-bottom: 2px; }
-  .commands dd { padding-top: 0; }
-  section { padding: 48px 0; }
-  .backdrop { background-size: auto, 40px 40px, 40px 40px; }
-}
-@media (max-width: 380px) {
-  .tab svg { display: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition-duration: 0.01ms !important; animation: none !important; }
-}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hotswap</title>
+  <meta name="description" content="Run coding agents across several accounts and never get stopped by a usage limit. Works with Claude Code and Codex, on macOS, Linux, and Windows.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="download.js"></script>
 </head>
 <body>
-<div class="backdrop" aria-hidden="true"></div>
-
-<header class="wrap top">
-  <a class="brand" href="./" aria-label="hotswap home"><img src="hotswap.svg" alt="" width="34" height="34">hotswap</a>
-  <nav aria-label="Links">
-    <a href="https://github.com/farhadzaidi/hotswap#readme">Docs</a>
-    <a class="optional" href="https://github.com/farhadzaidi/hotswap/releases">Releases</a>
-    <a href="https://github.com/farhadzaidi/hotswap"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source code</a>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top shell">
+  <a class="brand" href="./"><svg width="27" height="27" viewBox="0 0 512 512" aria-hidden="true"><g fill="currentColor">
+    <path d="M40 364V254a84 84 0 0 1 84 84v2h136l-36 48a64 64 0 0 1-51 26H90a50 50 0 0 1-50-50Z"/>
+    <path d="M472 148v110a84 84 0 0 1-84-84v-2H252l36-48a64 64 0 0 1 51-26h83a50 50 0 0 1 50 50Z"/>
+  </g>
+  <circle cx="256" cy="256" r="51" fill="currentColor"/>
+</svg>hotswap</a>
+  <nav aria-label="Main">
+    <a href="https://github.com/farhadzaidi/hotswap/releases/latest">Releases</a>
+    <a href="https://github.com/farhadzaidi/hotswap">GitHub</a>
   </nav>
 </header>
-
-<main>
-  <div class="wrap hero">
-    <div>
-      <h1>hotswap</h1>
-      <p class="tagline">Run Claude Code and Codex across several accounts, and never get stopped by a usage limit.</p>
-
-      <div class="download" id="download">
-        <div class="tabs" role="tablist" aria-label="Choose your system">
-          <button class="tab" role="tab" id="tab-macos" aria-controls="panel-macos" aria-selected="true">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.37 12.6c.03 2.9 2.55 3.87 2.58 3.88-.02.07-.4 1.38-1.33 2.73-.8 1.17-1.63 2.33-2.94 2.36-1.29.02-1.7-.76-3.17-.76-1.47 0-1.93.74-3.15.79-1.27.05-2.23-1.26-3.04-2.43-1.65-2.39-2.92-6.76-1.22-9.7.84-1.47 2.35-2.4 3.98-2.42 1.24-.02 2.42.84 3.17.84.76 0 2.19-1.04 3.69-.88.63.03 2.39.25 3.52 1.91-.09.06-2.1 1.23-2.09 3.68M13.95 5.4c.67-.81 1.12-1.94 1-3.07-.97.04-2.14.65-2.83 1.46-.62.72-1.17 1.87-1.02 2.97 1.08.08 2.18-.55 2.85-1.36"/></svg>
-            macOS
-          </button>
-          <button class="tab" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false" tabindex="-1">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c-2.2 0-3.5 1.8-3.5 4.3 0 1.3.2 2.2-.5 3.4C6.9 11.6 5 13.6 5 16.4c0 .6.1 1.1.3 1.6-.8.3-1.8.6-1.8 1.4 0 1 1.9 1 3 1.6 1 .5 1.8 1 2.6 1 1 0 1.5-.7 1.6-1.1h2.6c.1.4.6 1.1 1.6 1.1.8 0 1.6-.5 2.6-1 1.1-.6 3-.6 3-1.6 0-.8-1-1.1-1.8-1.4.2-.5.3-1 .3-1.6 0-2.8-1.9-4.8-3-6.7-.7-1.2-.5-2.1-.5-3.4C15.5 3.8 14.2 2 12 2zm-1.3 3.4c.4 0 .7.5.7 1.1 0 .6-.3 1.1-.7 1.1-.4 0-.7-.5-.7-1.1 0-.6.3-1.1.7-1.1zm2.6 0c.4 0 .7.5.7 1.1 0 .6-.3 1.1-.7 1.1-.4 0-.7-.5-.7-1.1 0-.6.3-1.1.7-1.1zM12 8.4c.9 0 2 .6 2 1 0 .5-1.1 1.1-2 1.1s-2-.6-2-1.1c0-.4 1.1-1 2-1z"/></svg>
-            Linux
-          </button>
-          <button class="tab" role="tab" id="tab-windows" aria-controls="panel-windows" aria-selected="false" tabindex="-1">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5l7.4-1v7.1H3V5.5zm0 13l7.4 1v-7H3v6zm8.3 1.1L21 21v-8.4h-9.7v7zm0-15.2v7.2H21V3l-9.7 1.4z"/></svg>
-            Windows
-          </button>
-        </div>
-
-        <p class="note device-note" id="device-note" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><span>hotswap runs on Mac, Linux, and Windows computers. Open this page on one to install it.</span></p>
-
-        <!-- Each download starts at the latest release's page; the script below points it at its file once it finds the release. -->
-        <div class="panel" role="tabpanel" id="panel-macos" aria-labelledby="tab-macos" tabindex="0">
-          <a class="primary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="macos-universal">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
-            <span><span class="label">Download for macOS</span><span class="sub">Universal · Apple silicon and Intel · .tar.gz</span></span>
-          </a>
-          <p class="subhead">Homebrew</p>
-          <div class="cmd">
-            <code id="cmd-brew-mac"><span class="prompt" aria-hidden="true">$ </span>brew install farhadzaidi/tap/hotswap</code>
-            <button class="copy" type="button" data-copy="cmd-brew-mac" aria-label="Copy the Homebrew command">
-              <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="idle">Copy</span><span class="ok">Copied</span>
-            </button>
-          </div>
-          <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><span>After Homebrew, or once the download is unpacked into a folder on your <code>PATH</code>, run <code>hotswap install</code> to set it up.</span></p>
-        </div>
-
-        <div class="panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" tabindex="0" hidden>
-          <a class="primary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="linux-x86_64" id="linux-primary">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
-            <span><span class="label">Download for Linux</span><span class="sub" id="linux-sub">x86_64 · glibc 2.35+ (Ubuntu 22.04+) · .tar.gz</span></span>
-          </a>
-          <ul class="secondaries" aria-label="Other Linux downloads">
-            <li><a class="secondary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="linux-aarch64" id="linux-other"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span id="linux-other-label">Arm64 (aarch64)</span><span class="kind">.tar.gz</span></a></li>
-          </ul>
-          <p class="subhead">Homebrew</p>
-          <div class="cmd">
-            <code id="cmd-brew-linux"><span class="prompt" aria-hidden="true">$ </span>brew install farhadzaidi/tap/hotswap</code>
-            <button class="copy" type="button" data-copy="cmd-brew-linux" aria-label="Copy the Homebrew command">
-              <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="idle">Copy</span><span class="ok">Copied</span>
-            </button>
-          </div>
-          <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><span>After Homebrew, or once the download is unpacked into a folder on your <code>PATH</code>, run <code>hotswap install</code> to set it up.</span></p>
-        </div>
-
-        <div class="panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows" tabindex="0" hidden>
-          <a class="primary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="windows-x64" id="windows-primary">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
-            <span><span class="label">Download for Windows</span><span class="sub" id="windows-sub">x64 · .zip</span></span>
-          </a>
-          <ul class="secondaries" aria-label="Other Windows downloads">
-            <li><a class="secondary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="windows-arm64" id="windows-other"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span id="windows-other-label">Arm64</span><span class="kind">.zip</span></a></li>
-          </ul>
-          <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><span>Once it's unzipped into a folder on your <code>Path</code>, run <code>hotswap install</code> to set it up.</span></p>
-        </div>
-
-        <div class="oneline">
-          <p class="oneline-head"><span>Or install in one line</span><span class="oneline-for" id="oneline-for">macOS and Linux · Terminal</span></p>
-          <div class="cmd">
-            <code id="cmd-oneline"><span class="prompt" aria-hidden="true" id="oneline-prompt">$ </span><span id="oneline-command">curl -fsSL https://github.com/farhadzaidi/hotswap/releases/latest/download/install.sh | sh</span></code>
-            <button class="copy" type="button" data-copy="cmd-oneline" aria-label="Copy the one-line install command">
-              <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="idle">Copy</span><span class="ok">Copied</span>
-            </button>
-          </div>
-        </div>
-      </div>
+<main class="shell" id="main" tabindex="-1">
+<div class="columns">
+  <div class="left">
+    <div class="intro">
+      <h1>Run coding agents across several accounts and never get stopped by a usage limit.</h1>
+      <p>Works with Claude Code and Codex. Sign in to each account once; when the one you're on runs low, hotswap switches to the one with the most room, and your sessions keep going.</p>
     </div>
-
-    <div class="terminal" role="img" aria-label="A terminal running hotswap list. Claude Code switched from the work account, which is out of its 5-hour window until 3:40 PM, to the home account, which has used 18% of it. A Codex account, side, is ready.">
-      <div class="bar" aria-hidden="true"><i></i><i></i><i></i><b>hotswap list</b></div>
-<pre aria-hidden="true"><span class="p">$</span> hotswap list
-
-<span class="h">CLAUDE</span>   ● code  ○ desktop
-
-  code: switched to home 12s ago · sessions catch up within 65s
-
-  ●○ home <span class="d">(code/desktop)</span>  <span class="g">READY</span>             5h  <span class="g">██</span><span class="t">░░░░░░░░░░</span>   <span class="g">18%</span><span class="rs">  <span class="d">resets 6 PM</span></span>
-     <span class="d">home@example.com</span>                       wk  <span class="g">████</span><span class="t">░░░░░░░░</span>   <span class="g">40%</span><span class="rs">  <span class="d">resets Thu 9 AM</span></span>
-
-
-     work <span class="d">(code)</span>          <span class="r">OUT</span>               5h  <span class="r">████████████</span>  <span class="r">100%</span><span class="rs">  <span class="d">back 3:40 PM</span></span>
-     <span class="d">work@example.com</span>                       wk  <span class="g">███████</span><span class="t">░░░░░</span>   <span class="g">61%</span><span class="rs">  <span class="d">resets Wed 2 AM</span></span>
-
-<span class="h">CODEX</span>
-
-  ●  side                 <span class="g">READY</span>             wk  <span class="g">███</span><span class="t">░░░░░░░░░</span>   <span class="g">27%</span><span class="rs">  <span class="d">resets Fri 11 AM</span></span>
-     <span class="d">side@example.com</span>
-
-<span class="p">$</span> <span class="caret"></span></pre>
-    </div>
+<section id="download" aria-labelledby="download-title"><h2 id="download-title" class="sr">Download</h2>
+<div class="tabs" role="tablist" aria-label="Operating system">
+  <button type="button" class="tab" role="tab" id="tab-macos" aria-controls="panel-macos" aria-selected="true" tabindex="0">macOS</button>
+  <button type="button" class="tab" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false" tabindex="-1">Linux</button>
+  <button type="button" class="tab" role="tab" id="tab-windows" aria-controls="panel-windows" aria-selected="false" tabindex="-1">Windows</button>
+</div>
+<p class="note" id="device-note" hidden>Open on a Mac, Linux PC, or Windows PC to install.</p>
+<div class="panel" role="tabpanel" id="panel-macos" aria-labelledby="tab-macos">
+  <p class="install-head"><strong>Install and set up</strong><span>Terminal</span></p>
+  <div class="cmd recommended">
+    <div class="command-scroll" tabindex="0" role="region" aria-label="Terminal install command"><code id="macos-install">curl -fsSL https://github.com/farhadzaidi/hotswap/releases/latest/download/install.sh | sh</code></div>
+    <button type="button" class="copy" data-copy="macos-install" aria-label="Copy the Terminal install command">Copy</button>
   </div>
-
-  <section aria-labelledby="what">
-    <div class="wrap">
-      <h2 id="what">What it does</h2>
-      <p class="lead">You sign in to each of your accounts once. From then on, hotswap keeps an eye on usage, and when the account you're on runs low or hits its limit, it switches to the one with the most room left, and the session that got cut off picks up where it stopped. You can also switch by hand, with one command.</p>
-      <ul class="features">
-        <li class="feature">
-          <h3>Keeps your logins</h3>
-          <p>Claude Code, the Claude desktop app, and Codex each keep their own saved logins. Switching never asks you to sign in again.</p>
-        </li>
-        <li class="feature">
-          <h3>Switches on its own</h3>
-          <p>It moves before a limit when it can, wakes the Claude Code sessions that stopped, and continues the Codex threads.</p>
-        </li>
-        <li class="feature">
-          <h3>Shows usage at a glance</h3>
-          <p><code>hotswap list</code> shows each account's 5-hour and weekly windows, and when they reset.</p>
-        </li>
-        <li class="feature">
-          <h3>Keeps secrets safe</h3>
-          <p>Saved logins are encrypted on disk, with the key in your system's password store.</p>
-        </li>
-      </ul>
+  <!-- Everything about Homebrew is in this one block. -->
+  <div class="homebrew">
+    <h3>Homebrew</h3>
+    <div class="cmd">
+      <div class="command-scroll" tabindex="0" role="region" aria-label="Homebrew command"><code id="macos-brew">brew install farhadzaidi/tap/hotswap</code></div>
+      <button type="button" class="copy" data-copy="macos-brew" aria-label="Copy the Homebrew command">Copy</button>
     </div>
-  </section>
+    <p class="note">Then run <code>hotswap install</code> to set it up.</p>
+  </div>
+  <h3>Manual download</h3>
+  <div class="archives">
+    <a class="archive" data-asset="macos-universal" href="https://github.com/farhadzaidi/hotswap/releases/latest">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2v11m-4-4 4 4 4-4M3 14v3h14v-3"/></svg>
+      <span><b>Universal · .tar.gz</b><small>Apple silicon and Intel</small></span>
+    </a>
+  </div>
+</div>
+<div class="panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" hidden>
+  <p class="install-head"><strong>Install and set up</strong><span>Terminal</span></p>
+  <div class="cmd recommended">
+    <div class="command-scroll" tabindex="0" role="region" aria-label="Terminal install command"><code id="linux-install">curl -fsSL https://github.com/farhadzaidi/hotswap/releases/latest/download/install.sh | sh</code></div>
+    <button type="button" class="copy" data-copy="linux-install" aria-label="Copy the Terminal install command">Copy</button>
+  </div>
+  <h3>Manual download</h3>
+  <div class="archives">
+    <a class="archive" data-asset="linux-x86_64" href="https://github.com/farhadzaidi/hotswap/releases/latest">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2v11m-4-4 4 4 4-4M3 14v3h14v-3"/></svg>
+      <span><b>x86_64 · .tar.gz</b><small>glibc 2.35+</small></span>
+    </a>
+    <a class="archive" data-asset="linux-aarch64" href="https://github.com/farhadzaidi/hotswap/releases/latest">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2v11m-4-4 4 4 4-4M3 14v3h14v-3"/></svg>
+      <span><b>Arm64 · .tar.gz</b><small>glibc 2.35+</small></span>
+    </a>
+  </div>
+</div>
+<div class="panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows" hidden>
+  <p class="install-head"><strong>Install and set up</strong><span>PowerShell</span></p>
+  <div class="cmd recommended">
+    <div class="command-scroll" tabindex="0" role="region" aria-label="PowerShell install command"><code id="windows-install">irm https://github.com/farhadzaidi/hotswap/releases/latest/download/install.ps1 | iex</code></div>
+    <button type="button" class="copy" data-copy="windows-install" aria-label="Copy the PowerShell install command">Copy</button>
+  </div>
+  <h3>Manual download</h3>
+  <div class="archives">
+    <a class="archive" data-asset="windows-x64" href="https://github.com/farhadzaidi/hotswap/releases/latest">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2v11m-4-4 4 4 4-4M3 14v3h14v-3"/></svg>
+      <span><b>x64</b><small>.zip</small></span>
+    </a>
+    <a class="archive" data-asset="windows-arm64" href="https://github.com/farhadzaidi/hotswap/releases/latest">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2v11m-4-4 4 4 4-4M3 14v3h14v-3"/></svg>
+      <span><b>Arm64</b><small>.zip</small></span>
+    </a>
+  </div>
+</div>
+<noscript><p class="note"><a href="https://github.com/farhadzaidi/hotswap/releases/latest">Downloads for all systems</a></p></noscript>
+</section></div>
+  <figure class="preview">
+    <figcaption><span><span class="prompt" aria-hidden="true">$ </span>hotswap list</span><svg viewBox="0 0 22 18" width="19" height="16" aria-hidden="true"><rect x="1" y="1" width="20" height="16" rx="2"/><path d="m5 6 3 3-3 3m5 0h5"/></svg></figcaption>
+    <pre><samp>
+<strong>CLAUDE CODE</strong>
 
-  <section aria-labelledby="start">
-    <div class="wrap">
-      <h2 id="start">Getting started</h2>
-      <ol class="steps">
-        <li class="step">
-          <h3>Set it up</h3>
-          <p>Sets up the hooks Claude Code and Codex run, starts the background service, and saves the login each app is using now. The one-line install does this for you.</p>
-          <div class="cmd">
-            <code id="cmd-install"><span class="prompt" aria-hidden="true">$ </span>hotswap install</code>
-            <button class="copy" type="button" data-copy="cmd-install" aria-label="Copy hotswap install">
-              <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="idle">Copy</span><span class="ok">Copied</span>
-            </button>
-          </div>
-        </li>
-        <li class="step">
-          <h3>Add your other accounts</h3>
-          <p>Sign in to each one once. Use <code>codex</code> in place of <code>claude-code</code> for Codex.</p>
-          <div class="cmd">
-            <code id="cmd-login"><span class="prompt" aria-hidden="true">$ </span>hotswap claude-code login</code>
-            <button class="copy" type="button" data-copy="cmd-login" aria-label="Copy hotswap claude-code login">
-              <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="idle">Copy</span><span class="ok">Copied</span>
-            </button>
-          </div>
-        </li>
-        <li class="step">
-          <h3>See them all</h3>
-          <p>Every account, and how much of its usage is left. Auto-swap is on from here.</p>
-          <div class="cmd">
-            <code id="cmd-list"><span class="prompt" aria-hidden="true">$ </span>hotswap list</code>
-            <button class="copy" type="button" data-copy="cmd-list" aria-label="Copy hotswap list">
-              <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="idle">Copy</span><span class="ok">Copied</span>
-            </button>
-          </div>
-        </li>
-      </ol>
+<span class="account"><span class="who">  <span class="active-mark" role="img" aria-label="In use">●</span> <b>work</b><span class="gap">                </span><span class="ready">READY</span></span><span class="gap">             </span><span class="reading">5h    <span aria-hidden="true"><span class="ready">████</span><span class="track">░░░░░░░░</span></span>  <span class="ready"> 38%</span>  <span class="when">resets 1 PM</span></span>
+<span class="who email">    you@work.example</span><span class="gap">                      </span><span class="reading">wk    <span aria-hidden="true"><span class="ready">██</span><span class="track">░░░░░░░░░░</span></span>  <span class="ready"> 17%</span>  <span class="when">resets Wed 12 PM</span></span>
+<span class="who resets">    <span class="glyph">↻</span> 1 full · expires Nov 28</span><span class="gap">             </span><span class="reading">fable <span aria-hidden="true"><span class="ready">██</span><span class="track">░░░░░░░░░░</span></span>  <span class="ready"> 24%</span>  <span class="when">resets Wed 12 PM</span></span></span>
 
-      <div class="commands">
-        <h3>A few more</h3>
-        <dl>
-          <dt><code>hotswap claude-code use work</code></dt><dd>Switch Claude Code to the "work" account.</dd>
-          <dt><code>hotswap codex next</code></dt><dd>Switch Codex to whichever account has the most room.</dd>
-          <dt><code>hotswap auto off</code></dt><dd>Turn auto-swap off, to switch only by hand.</dd>
-          <dt><code>hotswap doctor</code></dt><dd>Check the setup.</dd>
-        </dl>
-        <p class="more"><a href="https://github.com/farhadzaidi/hotswap#commands">Every command</a></p>
-      </div>
-    </div>
-  </section>
+
+<span class="account"><span class="who">    <b>work-reserve</b><span class="gap">        </span><span class="ready">READY</span></span><span class="gap">             </span><span class="reading">5h    <span aria-hidden="true"><span class="track">░░░░░░░░░░░░</span></span>  <span class="ready">  0%</span>  <span class="when">starts on first use</span></span>
+<span class="who email">    you+5@work.example</span><span class="gap">                    </span><span class="reading">wk    <span aria-hidden="true"><span class="track">░░░░░░░░░░░░</span></span>  <span class="ready">  0%</span>  <span class="when">starts on first use</span></span></span>
+
+
+<span class="account"><span class="who">    <b>work-2</b><span class="gap">              </span><span class="low">LOW</span></span><span class="gap">               </span><span class="reading">5h    <span aria-hidden="true"><span class="low">███████████</span><span class="track">░</span></span>  <span class="low"> 92%</span>  <span class="when">resets 3 PM</span></span>
+<span class="who email">    you+2@work.example<span class="gap">  </span><span class="low">! expires Nov 9</span></span><span class="gap">   </span><span class="reading">wk    <span aria-hidden="true"><span class="ready">█████</span><span class="track">░░░░░░░</span></span>  <span class="ready"> 48%</span>  <span class="when">resets Thu 11 AM</span></span></span>
+
+<strong>CODEX</strong>
+
+<span class="account"><span class="who">  <span class="active-mark" role="img" aria-label="In use">●</span> <b>work-3</b><span class="gap">              </span><span class="ready">READY</span></span><span class="gap">             </span><span class="reading">wk    <span aria-hidden="true"><span class="ready">███</span><span class="track">░░░░░░░░░</span></span>  <span class="ready"> 26%</span>  <span class="when">resets Fri 10 AM</span></span>
+<span class="who email">    you+3@work.example</span></span>
+
+
+<span class="account"><span class="who">    <b>work-4</b><span class="gap">              </span><span class="out">OUT</span></span><span class="gap">               </span><span class="reading">wk    <span aria-hidden="true"><span class="out">████████████</span></span>  <span class="out">100%</span>  <span class="when">back Tue 1 PM</span></span>
+<span class="who email">    you+4@work.example</span>
+<span class="who resets">    <span class="glyph">↻</span> 2 full</span></span>
+</samp></pre>
+  </figure>
+</div>
+<section class="commands" id="commands" aria-labelledby="commands-title">
+  <header class="commands-head">
+    <h2 id="commands-title">Commands</h2>
+    <p>Use <code>claude-code</code>, <code>claude-desktop</code>, or <code>codex</code> for the app.<br>Run <code>hotswap &lt;app&gt;</code> alone to list its accounts.</p>
+  </header>
+  <div class="groups">
+    <section><h3>Accounts</h3>
+      <dl>
+        <div><dt><code><span class="binary">hotswap</span> list [--json]</code></dt><dd>Show your saved accounts, their usage, and banked resets.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> &lt;app&gt; login</code></dt><dd>Sign in to another account and save it.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> &lt;app&gt; rename &lt;old&gt; &lt;new&gt;</code></dt><dd>Rename an account.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> &lt;app&gt; remove &lt;name&gt;</code></dt><dd>Remove a saved account.</dd></div>
+      </dl>
+    </section>
+    <section><h3>Switching</h3>
+      <dl>
+        <div><dt><code><span class="binary">hotswap</span> &lt;app&gt; use &lt;name&gt;</code></dt><dd>Switch to &lt;name&gt;.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> &lt;app&gt; next</code></dt><dd>Switch to the account with the most room.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> auto [on|off]</code></dt><dd>Show or set auto-swap: switching on its own near a usage limit.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> &lt;app&gt; auto [on|off|default]</code></dt><dd>The same for one app; default follows the setting above.</dd></div>
+      </dl>
+    </section>
+    <section><h3>Resets</h3>
+      <dl>
+        <div><dt><code><span class="binary">hotswap</span> [app] reset &lt;name&gt; [&lt;kind|id&gt;]</code></dt><dd>Spend one of &lt;name&gt;&#x27;s banked resets: a full one, or the kind (5-hour, weekly, fable) or id given.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> [app] reset list [&lt;name&gt;]</code></dt><dd>Show each account&#x27;s banked resets.</dd></div>
+      </dl>
+    </section>
+    <section><h3>Setup</h3>
+      <dl>
+        <div><dt><code><span class="binary">hotswap</span> install [--no-auto]</code></dt><dd>Set up or repair the hooks and the background service. --no-auto starts with auto-swap off.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> uninstall [--purge]</code></dt><dd>Remove hotswap and everything it set up. --purge also deletes your saved accounts.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> doctor</code></dt><dd>Check the setup.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> debug [on|off]</code></dt><dd>Show or set detailed logging.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> help</code></dt><dd>Show the commands.</dd></div>
+        <div><dt><code><span class="binary">hotswap</span> --version</code></dt><dd>Show hotswap&#x27;s version.</dd></div>
+      </dl>
+    </section>
+  </div>
+</section>
 </main>
-
-<footer>
-  <div class="wrap">
-    <a class="brand" href="./"><img src="hotswap.svg" alt="" width="24" height="24">hotswap</a>
-    <nav aria-label="Footer">
-      <a href="https://github.com/farhadzaidi/hotswap#readme">Docs</a>
-      <a href="https://github.com/farhadzaidi/hotswap/blob/main/docs/api.md">API</a>
-      <a href="https://github.com/farhadzaidi/hotswap">Source code</a>
-      <a href="https://github.com/farhadzaidi/hotswap/blob/main/PRIVACY.md">Privacy</a>
-      <a href="https://github.com/farhadzaidi/hotswap/blob/main/LICENSE">License</a>
-      <a href="https://github.com/farhadzaidi/hotswap/issues">Report a bug</a>
-    </nav>
-  </div>
+<footer class="shell">
+  <nav aria-label="Footer">
+    <a href="https://github.com/farhadzaidi/hotswap/blob/main/docs/api.md">For apps: the daemon API</a>
+    <a href="https://github.com/farhadzaidi/hotswap/blob/main/PRIVACY.md">Privacy</a>
+    <a href="https://github.com/farhadzaidi/hotswap/blob/main/LICENSE">MIT license</a>
+  </nav>
 </footer>
-
-<div class="visually-hidden" role="status" aria-live="polite" id="status"></div>
-
-<script>
-(() => {
-  // ---- Install tabs, preselected for the visitor's system ----
-  const tabs = [...document.querySelectorAll('[role="tab"]')];
-  function select(tab, focus) {
-    tabs.forEach(t => {
-      const on = t === tab;
-      t.setAttribute('aria-selected', on);
-      t.tabIndex = on ? 0 : -1;
-      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
-    });
-    if (focus) tab.focus();
-    // The one-line install is the same script everywhere; only Windows runs it in PowerShell.
-    const windows = tab.id === 'tab-windows';
-    document.getElementById('oneline-for').textContent = windows ? 'Windows · PowerShell' : 'macOS and Linux · Terminal';
-    document.getElementById('oneline-prompt').textContent = windows ? '> ' : '$ ';
-    document.getElementById('oneline-command').textContent = windows
-      ? 'irm https://github.com/farhadzaidi/hotswap/releases/latest/download/install.ps1 | iex'
-      : 'curl -fsSL https://github.com/farhadzaidi/hotswap/releases/latest/download/install.sh | sh';
-  }
-  tabs.forEach((tab, i) => {
-    tab.addEventListener('click', () => select(tab));
-    tab.addEventListener('keydown', e => {
-      const n = tabs.length;
-      const next = { ArrowRight: i + 1, ArrowLeft: i - 1 + n, Home: 0, End: n - 1 }[e.key];
-      if (next === undefined) return;
-      e.preventDefault();
-      select(tabs[next % n], true);
-    });
-  });
-
-  const uad = navigator.userAgentData;
-  const ua = navigator.userAgent || '';
-  const platform = ((uad && uad.platform) || navigator.platform || '').toLowerCase();
-  // iPadOS asks for desktop sites as a Mac, with a Mac's platform; only touch gives it away.
-  const ipad = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
-  const mobile = ipad || /android|iphone|ipad|ipod/i.test(ua);
-  let os = null;
-  if (mobile) os = null;
-  else if (platform.includes('mac') || /Mac OS X/.test(ua)) os = 'macos';
-  else if (platform.includes('win') || /Windows/.test(ua)) os = 'windows';
-  else if (platform.includes('linux') || /Linux|X11|CrOS/.test(ua)) os = 'linux';
-  if (os) select(document.getElementById('tab-' + os));
-  document.getElementById('device-note').hidden = !mobile;
-
-  // An Arm PC gets its Arm64 file as the main download, and the x64 one as the other. Called
-  // once the links are filled, it fills them again.
-  function useArm(refill) {
-    const primary = document.getElementById(os + '-primary');
-    const other = document.getElementById(os + '-other');
-    [primary.dataset.asset, other.dataset.asset] = [other.dataset.asset, primary.dataset.asset];
-    document.getElementById(os + '-sub').textContent = os === 'linux'
-      ? 'Arm64 (aarch64) · glibc 2.35+ (Ubuntu 22.04+) · .tar.gz' : 'Arm64 · .zip';
-    document.getElementById(os + '-other-label').textContent = os === 'linux' ? 'x86_64' : 'x64';
-    if (refill) fillLinks();
-  }
-  // Chromium's user agent names x86_64 on every Linux PC, so the architecture comes from its
-  // client hints; other browsers' user agents name it.
-  const armInUserAgent = /aarch64|arm64/i.test(ua);
-  if (os === 'windows' || os === 'linux') {
-    if (uad && uad.getHighEntropyValues) {
-      uad.getHighEntropyValues(['architecture', 'bitness']).then(v => {
-        const arm = v.architecture ? v.architecture === 'arm' && v.bitness !== '32' : armInUserAgent;
-        if (arm) useArm(true);
-      }).catch(() => { if (armInUserAgent) useArm(true); });
-    } else if (armInUserAgent) {
-      useArm(false);
-    }
-  }
-
-  // ---- Download links, from the latest release ----
-  // Each link names the file it wants; these match the release's file names,
-  // hotswap-<version>-<platform>.<ext>. A link whose file isn't found, or every link when
-  // there's no release or GitHub can't be reached, keeps the release page link.
-  const LATEST = 'https://github.com/farhadzaidi/hotswap/releases/latest';
-  const ASSETS = {
-    'macos-universal': /^hotswap-.+-macos-universal\.tar\.gz$/,
-    'linux-x86_64': /^hotswap-.+-linux-x86_64\.tar\.gz$/,
-    'linux-aarch64': /^hotswap-.+-linux-aarch64\.tar\.gz$/,
-    'windows-x64': /^hotswap-.+-windows-x64\.zip$/,
-    'windows-arm64': /^hotswap-.+-windows-arm64\.zip$/,
-  };
-  let assets = [];
-  function fillLinks() {
-    document.querySelectorAll('[data-asset]').forEach(a => {
-      const pattern = ASSETS[a.dataset.asset];
-      const found = pattern && assets.find(x => pattern.test(x.name));
-      a.href = found ? found.browser_download_url : LATEST;
-    });
-  }
-  fetch('https://api.github.com/repos/farhadzaidi/hotswap/releases/latest', {
-    headers: { Accept: 'application/vnd.github+json' },
-  })
-    .then(r => (r.ok ? r.json() : null))
-    .then(release => {
-      assets = (release && Array.isArray(release.assets)) ? release.assets : [];
-      fillLinks();
-    })
-    .catch(() => {});
-
-  // ---- Copy buttons ----
-  const status = document.getElementById('status');
-  document.querySelectorAll('[data-copy]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const code = document.getElementById(btn.dataset.copy).cloneNode(true);
-      code.querySelectorAll('.prompt').forEach(p => p.remove());
-      const text = code.textContent.trim();
-      let ok = false;
-      try { await navigator.clipboard.writeText(text); ok = true; } catch (_) {
-        const ta = document.createElement('textarea');
-        ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.select();
-        try { ok = document.execCommand('copy'); } catch (_) {}
-        ta.remove();
-      }
-      status.textContent = ok ? 'Copied to the clipboard.' : "Couldn't copy. Select the command and copy it yourself.";
-      if (!ok) return;
-      btn.classList.add('copied');
-      clearTimeout(btn._t);
-      btn._t = setTimeout(() => btn.classList.remove('copied'), 1800);
-    });
-  });
-})();
-</script>
+<div class="sr" role="status" id="status"></div>
 </body>
 </html>
