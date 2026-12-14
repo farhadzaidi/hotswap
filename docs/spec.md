@@ -1814,9 +1814,10 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     it still holds `1`, the value `install` writes, and drops `env` when nothing is left in it. The
     approvals in `~/.claude.json` stay;
   - stops and removes the background service, but only when this home installed it. When the service
-    manager can't remove it, `uninstall` fails and keeps the service's file, so running it again finishes
-    the job, unless the service manager answers that it has no such service. A lookup that fails another
-    way, such as one that is refused, doesn't count as that answer. A daemon of another version can't be asked to stop, so `uninstall` names
+    manager can't remove it, `uninstall` fails with `couldn't remove the background service: <reason>`
+    and keeps the service's file, so running it again finishes the job, unless the service manager
+    answers that it has no such service. A lookup that fails another way, such as one that is refused,
+    doesn't count as that answer. A daemon of another version can't be asked to stop, so `uninstall` names
     the command that stops it: `pkill -f 'hotswap daemon'`, or on Windows `taskkill /f /im hotswap.exe`.
 
   `--purge` also deletes the vault key, every saved login, and hotswap's files, in that order: without
