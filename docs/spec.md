@@ -2149,7 +2149,7 @@ These are targets. The latest measurements are in [architecture.md](architecture
   - a `claude` stand-in first on the sandbox's `PATH`, which refuses to run outside a sandbox;
   - `install --no-service`;
   - fake sessions started without a terminal.
-- **TEST-04** Every test runs on each OS: on macOS, in a Linux container, and in a Windows VM. The
+- **TEST-04** Every test runs on each OS: on macOS, in a Linux container, and on a Windows test machine. The
   integrations that need a real login session (the Keychain, launchd, and quitting and reopening the
   macOS apps) are tested through their command lines, scripts, and files; a real install exercises them.
 - **TEST-05** A contract check, `tools/contract/check.sh`, runs the real `claude` and `codex` against
@@ -2163,11 +2163,11 @@ These are targets. The latest measurements are in [architecture.md](architecture
   sandbox daemon on macOS and Linux. It finds the endpoint with `hotswap api endpoint`, lists accounts,
   subscribes, sees a switch arrive as events, and gets a verdict for a session that hit a limit. Where
   Node.js isn't installed, the test passes with a note that it was skipped.
-- **TEST-10** Test machines run hotswap for checks by hand and by script: a macOS VM, an Ubuntu VM with a
-  GNOME Wayland desktop, and the Windows VM. A script on the host (macOS, or Linux for the Ubuntu and
-  Windows VMs) starts and stops each, runs a command in it, copies files in and out, and saves its
-  screen, with no person at the screen. On Windows, a script runs a command in the logged-on console
-  session, where Credential Manager and the logon task work. None of them is the owner's machine.
+- **TEST-10** Test machines run hotswap for checks by hand and by script: macOS, Ubuntu with a GNOME
+  Wayland desktop, and Windows, each a VM or a spare computer reached over SSH with a key, named by a
+  small set of settings, with no person at the screen. On Windows, a script runs a command in the
+  logged-on console session, where Credential Manager and the logon task work. None of them is the
+  owner's machine.
 
 `TEST-09` and `TEST-11`, the stand-in interactive session's screens and the terminal adapters' tests in
 real terminals, are retired with the typing they tested. `TEST-12` and `TEST-13` are retired.
@@ -2270,7 +2270,7 @@ These get answered during the build. Each answer lands in this spec.
    `args` runs its program with no shell. `asyncRewake` and exit code 2 go through the same code on
    every OS. Codex 0.167 runs a hook's `commandWindows`, else its `command`, in the session's shell,
    which on Windows is PowerShell. hotswap writes hooks for both (`INST-02`). Not yet confirmed with
-   the real apps in the Windows VM.
+   the real apps on a Windows test machine.
 5. **Headless sessions on Windows:** answered. `sysinfo` reads another process's environment from its
    memory, which works for your own processes. That is the process's environment now, not as it
    started; a headless Claude Code that changed `CLAUDE_CODE_SESSION_ID` in its own environment would

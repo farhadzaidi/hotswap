@@ -12,7 +12,7 @@ use hotswap_protocol::schema::api_schema;
 
 const SCHEMA_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/schema.json");
 
-/// Built in, so the test also runs where the source tree isn't, such as the Windows VM.
+/// Built in, so the test also runs where the source tree isn't, such as a Windows test machine.
 const CHECKED_IN: &str = include_str!("../../../api/schema.json");
 
 #[test]

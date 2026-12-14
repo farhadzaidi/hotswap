@@ -126,7 +126,7 @@ tools/linux/check.sh tools/install/test.sh
 It builds the binary, makes two releases from it in a folder laid out as GitHub's, and runs the scripts in
 throwaway homes against them, through `HOTSWAP_RELEASES_URL`, with a stand-in `brew` for a copy from
 Homebrew. The PowerShell scripts, and `hotswap uninstall` removing itself on Windows, have no automated
-test yet; try them in the Windows VM.
+test yet; try them on a Windows test machine.
 
 ## Signing the macOS build
 

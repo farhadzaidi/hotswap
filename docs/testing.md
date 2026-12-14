@@ -5,7 +5,7 @@ says how to run the checks.
 
 ## Safety rules
 
-No test, sandbox, or VM run touches the real machine:
+No test, sandbox, or test-machine run touches the real machine:
 
 - **Logins:** never the Keychain or Credential Manager items, `~/.claude/.credentials.json`,
   `~/.claude.json`, `~/.claude/settings.json`, anything under `$CODEX_HOME`, or the desktop app's files.
@@ -33,9 +33,9 @@ No test, sandbox, or VM run touches the real machine:
 | Scenario scripts | `crates/sandbox/scenarios/` | Short scripts the sandbox runs end to end. `crates/sandbox/tests/live/scenario_files.rs` runs every one, so none rots. |
 | Node client | `crates/sandbox/tests/live/node_client.rs` | The example host client, `docs/examples/node/hotswap.mjs`, run by Node in a live sandbox: it lists accounts, follows a switch as events, holds a session, gets a session's verdict, and reports a refusal's code. It passes with a note when `node` isn't on `PATH`. |
 | Linux container | `tools/linux/` | Every test above on Debian, with no D-Bus session, so the vault key uses the folder store. |
-| Windows VM | `tools/windows/` | The workspace's tests, cross-built on macOS or Linux, run as a standard user in a Windows 11 VM of the host's architecture (ARM64 or x64). |
+| Windows test machine | `tools/windows/` | The workspace's tests, cross-built on macOS or Linux, run as a standard user on a Windows 11 test machine (ARM64 or x64). |
 | Contract check | `tools/contract/` | The real Claude Code and Codex against fake servers, opt-in (see below). |
-| Test VMs | `tools/macos/vm/`, `tools/linux/vm/`, `tools/windows/console.sh` | The macOS and Ubuntu desktop VMs, and the Windows VM's console session, for checks by hand and by script (see below). |
+| Test machines | `tools/lib/machine.sh`, `tools/windows/console.sh` | macOS, Ubuntu desktop, and Windows test machines, and the Windows machine's console session, for checks by hand and by script (see below). |
 
 The scenario tests' fakes (`crates/sandbox/src/fakes.rs`) share one scripted world (`world.rs`). The fake
 servers (`services.rs`) keep accounts of their own: in memory for the binary's end-to-end tests, and in a
@@ -86,19 +86,14 @@ as the program it is run as, and its Codex daemon listens on a Unix socket.
 
 ## Test machines
 
-The test VMs (`TEST-10`) run hotswap away from your machine; [CONTRIBUTING.md](../CONTRIBUTING.md) says how to
-build and start each one, and what each host needs installed. Scripts on the host start and stop each VM,
-run a command in it, copy files in and out, and save its screen, with nobody at the screen.
+Test machines (`TEST-10`) run hotswap away from your machine: a VM or a spare computer for each OS, reached
+over SSH with a key, with nobody at the screen. [CONTRIBUTING.md](../CONTRIBUTING.md) lists the settings that
+name one and what each needs.
 
-| Host | VMs it runs |
-| --- | --- |
-| macOS on Apple Silicon | Windows 11 ARM64 and Ubuntu arm64 (QEMU with the Hypervisor framework), macOS (Tart) |
-| Linux on x86-64 | Windows 11 x64 and Ubuntu amd64 (QEMU with KVM) |
-
-- **macOS VM:** the `admin` user, logged on to the desktop at boot.
-- **Ubuntu VM:** GNOME 50 on Wayland, with `hotswap` logged on at boot, and the user's service manager.
-- **Windows VM:** `hotswap`, a standard user logged on to the console at boot. `tools/windows/console.sh`
-  runs a command in that console session, where Credential Manager and the logon task work.
+- **macOS:** a user logged on to the desktop.
+- **Ubuntu:** GNOME on Wayland, with the user logged on at boot, and the user's service manager.
+- **Windows:** a standard user logged on to the console at boot. `tools/windows/console.sh` runs a command
+  in that console session, where Credential Manager and the logon task work.
 
 ## The contract check
 

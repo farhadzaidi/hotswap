@@ -28,7 +28,7 @@ session uses.
   - the Claude desktop app's files.
 - Never run `hotswap` (any command, the daemon, or `install`) or `tools/install.sh` against the owner's
   real home folder unless the owner asks for that exact thing. To try something, use the sandbox's
-  throwaway home or the test VMs.
+  throwaway home or a test machine.
 - Never quit, open, or restart the owner's apps, and never type into the owner's terminals.
 - Never change the owner's service manager (launchd, systemd, or scheduled tasks) unless the owner asks.
 - Never call the real Anthropic or OpenAI endpoints from tests or the sandbox.
@@ -74,7 +74,7 @@ Every change passes `tools/check.sh`: `cargo fmt --check`, clippy over every tar
 every test. CONTRIBUTING.md's "Checks" says what to run on each host, including on Linux (prefer the
 container, and fewer test threads when the live tests run out of inotify instances).
 
-- Anything that takes more than about ten seconds (builds, test runs, the sandbox, VMs) runs in the
+- Anything that takes more than about ten seconds (builds, test runs, the sandbox, test machines) runs in the
   background, with its output in a file.
 - One OS can't compile another's `cfg` code. When you edit code behind `cfg(target_os = ...)` or
   `cfg(windows)`, check it on that OS. If you can't, say so in your report.

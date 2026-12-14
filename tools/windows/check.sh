@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Lints the workspace for Windows, cross-builds its tests for Windows on this host's architecture (ARM64
-# or x64), and runs them in the Windows test VM, which must be running (tools/windows/start.sh). Works
-# from macOS or Linux. With `--build`, it stops after the lints and the build. A test name filter, if
+# Lints the workspace for Windows, cross-builds its tests for the test machine's architecture (ARM64 or
+# x64, TEST_MACHINE_ARCH, this host's by default), and runs them on the Windows test machine over SSH
+# (tools/lib/machine.sh). Works from macOS or Linux. With `--build`, it stops after the lints and the build. A test name filter, if
 # given, is passed to every test program.
 #
 #   tools/windows/check.sh [--build] [filter]
@@ -27,23 +27,23 @@ cargo xwin clippy --workspace --all-targets --target "$target" -- -D warnings
 artifacts="$(cargo xwin test --workspace --target "$target" --no-run --message-format json | built_programs)"
 $build_only && exit 0
 
-vm_running || { echo "The Windows VM isn't running. Start it with tools/windows/start.sh." >&2; exit 1; }
 folder=hotswap-tests
-vm_ssh "Remove-Item -Recurse -Force -ErrorAction Ignore $folder; New-Item -ItemType Directory -Path $folder\\deps | Out-Null"
+require_machine windows
+machine_ssh "Remove-Item -Recurse -Force -ErrorAction Ignore $folder; New-Item -ItemType Directory -Path $folder\\deps | Out-Null"
 tests=()
 while read -r kind program; do
     case "$kind" in
         test)
-            "$here/copy.sh" "$program" "vm:$folder/deps/"
+            "$here/copy.sh" "$program" "machine:$folder/deps/"
             tests+=("$(basename "$program")")
             ;;
-        bin) "$here/copy.sh" "$program" "vm:$folder/" ;;
+        bin) "$here/copy.sh" "$program" "machine:$folder/" ;;
     esac
 done <<<"$artifacts"
 
 status=0
 for program in "${tests[@]}"; do
     echo "== $program"
-    vm_ssh "cd $folder; & .\\deps\\$program ${filter[*]:-}; exit \$LASTEXITCODE" || status=1
+    machine_ssh "cd $folder; & .\\deps\\$program ${filter[*]:-}; exit \$LASTEXITCODE" || status=1
 done
 exit "$status"
