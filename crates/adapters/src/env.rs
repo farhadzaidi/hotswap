@@ -265,6 +265,29 @@ mod tests {
         assert_eq!(folders.moved_to, Some(PathBuf::from("/tmp/hs")));
     }
 
+    /// Runs `check` in a test process of its own, where no other test runs. A lock on `hotswap.lock` belongs
+    /// to the open file, and a process another test starts meanwhile holds a copy of every open file until
+    /// its program is loaded, so in the shared test process a lock let go of can stay held a moment longer.
+    fn in_own_process(check: impl FnOnce()) {
+        const ALONE: &str = "HOTSWAP_ENV_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            check();
+            return;
+        }
+        let test = std::thread::current().name().unwrap().to_owned();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--include-ignored", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     fn left_in(folder: &Path) -> Vec<OsString> {
         fs::read_dir(folder)
             .unwrap()
@@ -308,8 +331,17 @@ mod tests {
         assert_eq!(left_in(&home), ["notes.txt"]);
     }
 
-    #[tokio::test]
-    async fn purge_deletes_nothing_while_a_daemon_holds_the_lock() {
+    #[test]
+    fn purge_deletes_nothing_while_a_daemon_holds_the_lock() {
+        in_own_process(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(purge_deletes_nothing_while_a_daemon_holds_the_lock_alone());
+        });
+    }
+
+    async fn purge_deletes_nothing_while_a_daemon_holds_the_lock_alone() {
         use hotswap_core::model::{AccountKey, App};
         use hotswap_engine::ports::{LoginParts, Vault};
 
@@ -337,17 +369,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn purge_keeps_the_lock_file_until_it_has_removed_the_socket() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("hs");
-        let folders = Folders::moved_to(home.clone());
-        let store = PasswordStore::new(&folders, true);
-        // A directory where the socket belongs makes removing it fail.
-        fs::create_dir_all(home.join("hotswap.sock")).unwrap();
+        in_own_process(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("hs");
+            let folders = Folders::moved_to(home.clone());
+            let store = PasswordStore::new(&folders, true);
+            // A directory where the socket belongs makes removing it fail.
+            fs::create_dir_all(home.join("hotswap.sock")).unwrap();
 
-        assert!(folders.purge(&store).is_err());
+            assert!(folders.purge(&store).is_err());
 
-        assert!(home.join("hotswap.lock").is_file());
-        assert!(folders.lock_daemon().unwrap().is_some());
+            assert!(home.join("hotswap.lock").is_file());
+            assert!(folders.lock_daemon().unwrap().is_some());
+        });
     }
 
     #[test]
