@@ -14,7 +14,7 @@
 # daemon through the service, or after an update restarts it with the new version. Run
 # again, it updates the same way, or says it's up to date. A copy from Homebrew is left to
 # `brew upgrade`. When ~/.local/bin isn't on PATH, it asks before adding one marked line to the
-# shell's startup file, which uninstall.sh removes.
+# shell's startup file, which `hotswap uninstall` removes.
 #
 # Written for any POSIX sh, since the command above pipes it to sh. Nothing runs before the last
 # line, so a download cut short runs nothing.
@@ -52,7 +52,8 @@ brew_name=hotswap
 run_setup=true
 
 # The comment on the line this adds to a shell's startup file to put ~/.local/bin on PATH;
-# uninstall.sh removes the line it marks. Keep the two scripts' markers the same.
+# `hotswap uninstall` removes the lines it marks, so keep it the same as PATH_LINE_MARKER in
+# crates/core/src/setup/removal.rs.
 path_marker="added by the $app_command installer"
 # ==== End of configuration =======================================================
 

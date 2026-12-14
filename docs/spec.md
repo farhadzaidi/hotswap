@@ -1110,7 +1110,7 @@ session until you answer it. So hotswap switches before the active account reach
   | `<app> auto [on\|off\|default]` | The same for one app; `default` follows the setting above. |
   | `debug [on\|off]` | Show or set detailed logging, and show the debug overrides (`SET-04`). |
   | `install [--no-auto]` | Set up hooks and the background service (`INST-01`). `--no-auto` starts with auto-swap off. |
-  | `uninstall [--purge]` | Remove hooks and the background service (`INST-04`). `--purge` also deletes the saved accounts. |
+  | `uninstall [--purge]` | Remove hotswap and everything it set up: the hooks, the background service, and the program (`INST-04`). `--purge` also deletes the saved accounts. |
   | `doctor` | Check the setup (`INST-05`). |
   | `help` | Show the commands. |
   | `--version` | Print `hotswap <version>`, this build's version; `-V` too (`CLI-03`). |
@@ -1833,6 +1833,37 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   A folder is removed only when nothing but hotswap's files was in it. The logins the apps use now stay
   as they are: `deleted your saved accounts and hotswap's files; each app stays signed in to the account
   it's using`.
+
+  Once all of that has succeeded, `uninstall` removes the program itself, the way it was installed, so one
+  command removes everything. How it was installed is judged from the running program's own path, with
+  every link resolved:
+  - **the install scripts' path** (`PLAT-01`), when the running program is the file there, not a link
+    there that leads elsewhere: `uninstall` deletes it, `removed ~/.local/bin/hotswap`. On Windows it
+    removes the install folder, `%LOCALAPPDATA%\Programs\hotswap`. Windows can't delete a running
+    program, so hotswap renames it aside in that folder (`hotswap.exe.<pid>.old`), deletes the rest of the
+    folder, and starts a hidden PowerShell of its own that waits for `uninstall` to exit, then deletes the
+    folder's `.old` files and the folder once it is empty, trying again for 30 seconds while another
+    hotswap process still holds one: `removed <folder>; its last file goes as soon as this command exits`.
+    When that can't start, it asks Windows to delete them at the next restart (`removed <folder>; its last
+    file goes the next time Windows starts`), which Windows allows only to an administrator; when that
+    fails too, `uninstall` fails. Then it removes what the install script added to put that folder on
+    `PATH`, and only that: on macOS and Linux each line marked `# added by the hotswap installer`, with
+    the blank line the script put before it, from `~/.bashrc`, `~/.bash_profile`, `.zshrc` in `$ZDOTDIR`
+    (else the home folder), and `~/.profile`, each rewritten in place so a linked file stays linked, and
+    fish's `conf.d/hotswap.fish` (in `$XDG_CONFIG_HOME`, else `~/.config`), which holds only that line, as
+    a whole: `removed the PATH line from ~/.bashrc`, `removed ~/.config/fish/conf.d/hotswap.fish`. On
+    Windows it takes the install folder off the user's `Path`, comparing each entry expanded, without
+    case, and without a trailing backslash, and keeping every other entry as written, then tells running
+    programs the environment changed: `took <folder> off your Path`;
+  - **Homebrew**, when the program is in a Cellar, as `<prefix>/Cellar/hotswap/<version>/bin/hotswap`
+    (Homebrew's `bin/hotswap` and `opt/hotswap` links lead there): `uninstall` runs that prefix's
+    `bin/brew uninstall hotswap`: `removed hotswap with Homebrew`. When it fails, `uninstall` fails with
+    `Homebrew couldn't remove hotswap (<brew's last line of errors>); run brew uninstall hotswap to
+    finish`;
+  - **anywhere else**, which hotswap didn't put there, it leaves the program and ends with `to remove
+    hotswap itself, delete <path>`.
+
+  A program or `PATH` line that can't be removed fails `uninstall` once it has printed what it did.
 - **INST-05** `hotswap doctor` prints a report, and exits 1 when any check fails. It never starts the
   daemon, which judges each app's setup (`APP-02`), so without a running daemon an app's setup and
   accounts are unknown and go unsaid. The report shows what the user must fix (`✗`, a failure) or should

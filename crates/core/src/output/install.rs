@@ -4,8 +4,8 @@
 use hotswap_protocol::accounts::{ActiveAccount, AppEntry};
 
 use crate::model::App;
-use crate::output::absence;
 use crate::output::messages::{approve_codex_hook, enable_linger};
+use crate::output::{Printout, absence};
 
 /// What `install` did and found.
 pub struct Installed<'a> {
@@ -61,6 +61,42 @@ pub struct Uninstalled {
     pub left_alone: Vec<String>,
     /// The OS, as Rust names it, which says how to stop a daemon by hand.
     pub os: &'static str,
+    /// What became of the install script's `PATH` line or entry, in order.
+    pub path: Vec<PathRemoval>,
+    /// What became of the program itself.
+    pub program: ProgramRemoval,
+}
+
+/// What became of the program itself at `uninstall`. Paths are as shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramRemoval {
+    /// It is deleted.
+    Removed(String),
+    /// It goes as soon as this command exits, since Windows can't delete a running program.
+    AtExit(String),
+    /// It goes the next time Windows starts.
+    AtRestart(String),
+    /// Homebrew removed it.
+    Homebrew,
+    /// Homebrew couldn't remove it, for this reason.
+    HomebrewFailed(String),
+    /// It couldn't be deleted, for `reason`.
+    Failed { path: String, reason: String },
+    /// It is somewhere hotswap didn't put it, so the person deletes it.
+    Elsewhere(String),
+}
+
+/// What became of one place the install script put its folder on `PATH`. Paths are as shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathRemoval {
+    /// The marked line is gone from this startup file.
+    Line(String),
+    /// This startup file, which held only the line, is gone.
+    File(String),
+    /// This folder is off the user's `Path` on Windows.
+    UserPath(String),
+    /// This file or setting couldn't be changed, for `reason`.
+    Failed { place: String, reason: String },
 }
 
 /// What became of the daemon at `uninstall`.
@@ -102,8 +138,9 @@ pub fn installed(installed: &Installed) -> Vec<String> {
     lines
 }
 
-/// `uninstall`'s lines.
-pub fn uninstalled(uninstalled: &Uninstalled) -> Vec<String> {
+/// `uninstall`'s lines, ending with what became of the program; it failed when something it removes is
+/// still there.
+pub fn uninstalled(uninstalled: &Uninstalled) -> Printout {
     let mut lines = vec![if uninstalled.hooks_removed_from.is_empty() {
         String::from("no hotswap hooks were installed")
     } else {
@@ -134,7 +171,34 @@ pub fn uninstalled(uninstalled: &Uninstalled) -> Vec<String> {
              is gone, so delete them yourself if you like"
         )
     }));
-    lines
+    let mut failed = false;
+    lines.extend(uninstalled.path.iter().map(|removal| match removal {
+        PathRemoval::Line(file) => format!("removed the PATH line from {file}"),
+        PathRemoval::File(file) => format!("removed {file}"),
+        PathRemoval::UserPath(folder) => format!("took {folder} off your Path"),
+        PathRemoval::Failed { place, reason } => {
+            failed = true;
+            format!("couldn't take hotswap off PATH in {place}: {reason}")
+        }
+    }));
+    lines.push(match &uninstalled.program {
+        ProgramRemoval::Removed(path) => format!("removed {path}"),
+        ProgramRemoval::AtExit(path) => format!("removed {path}; its last file goes as soon as this command exits"),
+        ProgramRemoval::AtRestart(path) => {
+            format!("removed {path}; its last file goes the next time Windows starts")
+        }
+        ProgramRemoval::Homebrew => String::from("removed hotswap with Homebrew"),
+        ProgramRemoval::HomebrewFailed(reason) => {
+            failed = true;
+            format!("Homebrew couldn't remove hotswap ({reason}); run brew uninstall hotswap to finish")
+        }
+        ProgramRemoval::Failed { path, reason } => {
+            failed = true;
+            format!("couldn't delete {path} ({reason}); delete it yourself to finish")
+        }
+        ProgramRemoval::Elsewhere(path) => format!("to remove hotswap itself, delete {path}"),
+    });
+    Printout { lines, failed }
 }
 
 /// The command that stops every hotswap daemon by hand, on the OS Rust names so.
@@ -466,8 +530,19 @@ mod tests {
             purged: false,
             left_alone: vec![],
             os: "linux",
+            path: vec![],
+            program: ProgramRemoval::Elsewhere(String::from("/opt/hotswap")),
         };
-        assert_eq!(uninstalled(&nothing), ["no hotswap hooks were installed"]);
+        assert_eq!(
+            uninstalled(&nothing),
+            Printout {
+                lines: vec![
+                    String::from("no hotswap hooks were installed"),
+                    String::from("to remove hotswap itself, delete /opt/hotswap"),
+                ],
+                failed: false,
+            }
+        );
         let all = Uninstalled {
             hooks_removed_from: vec![String::from("a"), String::from("b")],
             service_removed: true,
@@ -475,9 +550,11 @@ mod tests {
             purged: true,
             left_alone: vec![String::from("~/Dropbox/vault")],
             os: "linux",
+            path: vec![PathRemoval::Line(String::from("~/.bashrc"))],
+            program: ProgramRemoval::Removed(String::from("~/.local/bin/hotswap")),
         };
         assert_eq!(
-            uninstalled(&all),
+            uninstalled(&all).lines,
             [
                 "removed hotswap's hooks from a and b",
                 "removed the background service",
@@ -485,9 +562,103 @@ mod tests {
                 "deleted your saved accounts and hotswap's files; each app stays signed in to the account it's using",
                 "left ~/Dropbox/vault alone, since a link led there; the saved logins in it can't be read now that \
                  the key is gone, so delete them yourself if you like",
+                "removed the PATH line from ~/.bashrc",
+                "removed ~/.local/bin/hotswap",
             ]
         );
+        assert!(!uninstalled(&all).failed);
         let windows = Uninstalled { os: "windows", ..all };
-        assert!(uninstalled(&windows)[2].ends_with("stop it with taskkill /f /im hotswap.exe"));
+        assert!(uninstalled(&windows).lines[2].ends_with("stop it with taskkill /f /im hotswap.exe"));
+    }
+
+    fn removing(program: ProgramRemoval, path: Vec<PathRemoval>) -> Printout {
+        uninstalled(&Uninstalled {
+            hooks_removed_from: vec![String::from("a")],
+            service_removed: false,
+            daemon: DaemonStop::Stopped,
+            purged: false,
+            left_alone: vec![],
+            os: "windows",
+            path,
+            program,
+        })
+    }
+
+    #[test]
+    fn uninstall_ends_with_how_the_program_itself_went_or_what_removes_it() {
+        let last = |printout: Printout| (printout.lines.last().cloned().unwrap_or_default(), printout.failed);
+        assert_eq!(
+            last(removing(ProgramRemoval::Homebrew, vec![])),
+            (String::from("removed hotswap with Homebrew"), false)
+        );
+        assert_eq!(
+            last(removing(ProgramRemoval::Elsewhere(String::from("/x/hotswap")), vec![])),
+            (String::from("to remove hotswap itself, delete /x/hotswap"), false)
+        );
+        assert_eq!(
+            last(removing(
+                ProgramRemoval::AtExit(String::from(r"C:\P\hotswap")),
+                vec![PathRemoval::UserPath(String::from(r"C:\P\hotswap"))]
+            )),
+            (
+                String::from(r"removed C:\P\hotswap; its last file goes as soon as this command exits"),
+                false
+            )
+        );
+        assert_eq!(
+            removing(
+                ProgramRemoval::AtExit(String::from("p")),
+                vec![PathRemoval::UserPath(String::from(r"C:\P\hotswap"))]
+            )
+            .lines[2],
+            r"took C:\P\hotswap off your Path"
+        );
+        assert_eq!(
+            last(removing(ProgramRemoval::AtRestart(String::from("p")), vec![])),
+            (
+                String::from("removed p; its last file goes the next time Windows starts"),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn uninstall_fails_when_the_program_or_its_path_line_is_still_there() {
+        let homebrew = removing(ProgramRemoval::HomebrewFailed(String::from("exit status 1")), vec![]);
+        assert!(homebrew.failed);
+        assert_eq!(
+            homebrew.lines.last().map(String::as_str),
+            Some("Homebrew couldn't remove hotswap (exit status 1); run brew uninstall hotswap to finish")
+        );
+        let file = removing(
+            ProgramRemoval::Failed {
+                path: String::from("~/.local/bin/hotswap"),
+                reason: String::from("permission denied"),
+            },
+            vec![],
+        );
+        assert!(file.failed);
+        assert_eq!(
+            file.lines.last().map(String::as_str),
+            Some("couldn't delete ~/.local/bin/hotswap (permission denied); delete it yourself to finish")
+        );
+        let path = removing(
+            ProgramRemoval::Removed(String::from("p")),
+            vec![
+                PathRemoval::File(String::from("~/.config/fish/conf.d/hotswap.fish")),
+                PathRemoval::Failed {
+                    place: String::from("~/.zshrc"),
+                    reason: String::from("permission denied"),
+                },
+            ],
+        );
+        assert!(path.failed);
+        assert_eq!(
+            path.lines[2..4],
+            [
+                "removed ~/.config/fish/conf.d/hotswap.fish",
+                "couldn't take hotswap off PATH in ~/.zshrc: permission denied",
+            ]
+        );
     }
 }

@@ -39,6 +39,7 @@ pub use storage::vault::FileVault;
 pub use system::clock::SystemClock;
 pub use system::interrupt;
 pub use system::processes::OsProcesses;
+pub use system::removal;
 // A module rather than its items: every OS's service is public, so each compiles and is checked on every OS.
 pub use system::service;
 pub use system::transcripts::TranscriptFiles;

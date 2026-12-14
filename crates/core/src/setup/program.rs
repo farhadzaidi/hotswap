@@ -19,7 +19,7 @@ pub enum ProgramError {
 }
 
 /// The program's file name on this OS.
-const EXPECTED_NAME: &str = if cfg!(windows) { "hotswap.exe" } else { "hotswap" };
+pub const PROGRAM_FILE: &str = if cfg!(windows) { "hotswap.exe" } else { "hotswap" };
 
 /// The path the hooks and the background service run hotswap by: `ran`, the path the person started it by,
 /// when that leads to this running program, else `running`, the path the OS reports for it. Either is made
@@ -38,7 +38,7 @@ pub fn hook_program(ran: Option<&Path>, running: &Path, cwd: &Path) -> Result<St
     if !hook_files::is_hotswap_program(&path.to_string_lossy()) {
         return Err(ProgramError::Misnamed {
             path,
-            expected: EXPECTED_NAME,
+            expected: PROGRAM_FILE,
         });
     }
     path.into_os_string()

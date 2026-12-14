@@ -36,7 +36,7 @@ concurrency:
 
 jobs:
   release:
-    uses: farhadzaidi/ship/.github/workflows/release.yml@023c9a6a8d95471f27a7c176049c5e9ee1c549b0 # v1
+    uses: farhadzaidi/ship/.github/workflows/release.yml@1a7614e7292c58fa4de65a5dbe69bc14f0db1184 # v1.0.0
     permissions:
       contents: write
       id-token: write
@@ -83,28 +83,33 @@ jobs:
            "macos-signing": true,
            "build": "tools/macos/build-release.sh",
            "archive": {"output": "hotswap-{version}-{platform}.tar.gz",
-                       "files": ["target/universal-apple-darwin/release/hotswap", "README.md", "LICENSE"]},
+                       "files": ["target/universal-apple-darwin/release/hotswap", "README.md", "LICENSE",
+                                 "THIRD-PARTY-NOTICES.md"]},
            "notarize": ["target/notarize/hotswap.zip"]},
           {"name": "linux-x86_64", "runner": "ubuntu-22.04", "rust": "file",
            "build": "cargo build --release --locked --package hotswap",
            "archive": {"output": "hotswap-{version}-{platform}.tar.gz",
-                       "files": ["target/release/hotswap", "README.md", "LICENSE"]}},
+                       "files": ["target/release/hotswap", "README.md", "LICENSE",
+                                 "THIRD-PARTY-NOTICES.md"]}},
           {"name": "linux-aarch64", "runner": "ubuntu-22.04-arm", "rust": "file",
            "build": "cargo build --release --locked --package hotswap",
            "archive": {"output": "hotswap-{version}-{platform}.tar.gz",
-                       "files": ["target/release/hotswap", "README.md", "LICENSE"]}},
+                       "files": ["target/release/hotswap", "README.md", "LICENSE",
+                                 "THIRD-PARTY-NOTICES.md"]}},
           {"name": "windows-x64", "runner": "windows-latest", "rust": "file",
            "build": "cargo build --release --locked --package hotswap",
            "archive": {"output": "hotswap-{version}-{platform}.zip",
-                       "files": ["target/release/hotswap.exe", "README.md", "LICENSE"]},
+                       "files": ["target/release/hotswap.exe", "README.md", "LICENSE",
+                                 "THIRD-PARTY-NOTICES.md"]},
            "summary": "hotswap.exe is unsigned, so SmartScreen may warn when it's downloaded with a browser."},
           {"name": "windows-arm64", "runner": "windows-11-arm", "rust": "file",
            "build": "cargo build --release --locked --package hotswap",
            "archive": {"output": "hotswap-{version}-{platform}.zip",
-                       "files": ["target/release/hotswap.exe", "README.md", "LICENSE"]},
+                       "files": ["target/release/hotswap.exe", "README.md", "LICENSE",
+                                 "THIRD-PARTY-NOTICES.md"]},
            "summary": "hotswap.exe is unsigned, so SmartScreen may warn when it's downloaded with a browser."}
         ]
-      # The README's commands fetch these from the latest release.
+      # The download page and the README fetch these from the latest release.
       extra-files: |
         tools/install/install.sh
         tools/install/install.ps1

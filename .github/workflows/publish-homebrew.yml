@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   homebrew:
-    uses: farhadzaidi/ship/.github/workflows/publish-homebrew.yml@023c9a6a8d95471f27a7c176049c5e9ee1c549b0 # v1
+    uses: farhadzaidi/ship/.github/workflows/publish-homebrew.yml@1a7614e7292c58fa4de65a5dbe69bc14f0db1184 # v1.0.0
     permissions:
       contents: read
       id-token: write

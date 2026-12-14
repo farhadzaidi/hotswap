@@ -12,9 +12,9 @@
 #
 # It downloads the latest release's .zip for this PC into a temporary folder, checks it against
 # the release's SHA256SUMS, and unpacks it into %LOCALAPPDATA%\Programs\hotswap, then puts that folder
-# on the user's Path (no administrator needed); uninstall.ps1 takes it off. Then it runs `hotswap
-# install` from there, which points the hooks and the logon task at that path and starts the daemon
-# through the logon task, or after an update restarts it with the new version.
+# on the user's Path (no administrator needed); `hotswap uninstall` takes it off. Then it runs
+# `hotswap install` from there, which points the hooks and the logon task at that path and starts the
+# daemon through the logon task, or after an update restarts it with the new version.
 # Run again, it updates the same way, or says it's up to date.
 #
 # Written for Windows PowerShell 5.1 and PowerShell 7. Everything runs inside one script

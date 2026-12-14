@@ -33,8 +33,8 @@ Usage: hotswap [app] <command>
   debug [on|off]                  Show or set detailed logging.
   install [--no-auto]             Set up the hooks and the background service. --no-auto starts
                                   with auto-swap off.
-  uninstall [--purge]             Remove the hooks and the background service. --purge also
-                                  deletes your saved accounts.
+  uninstall [--purge]             Remove hotswap and everything it set up. --purge also deletes
+                                  your saved accounts.
   doctor                          Check the setup.
   help                            Show the commands.
   --version                       Show hotswap's version.
@@ -230,7 +230,7 @@ enum Command {
         #[arg(long)]
         no_service: bool,
     },
-    /// Remove the hooks and the background service.
+    /// Remove hotswap and everything it set up.
     Uninstall {
         /// Also delete the saved accounts and hotswap's files.
         #[arg(long)]

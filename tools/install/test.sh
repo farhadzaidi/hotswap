@@ -9,8 +9,8 @@
 # older version to --version. Each case runs in a throwaway home:
 # a fresh install, which sets hotswap up and starts the daemon; an update, which restarts the
 # daemon with the new binary; a run with nothing new; a download that doesn't match SHA256SUMS;
-# --no-setup; a copy from Homebrew; the PATH question at a terminal; and the uninstall script, with
-# and without --purge. The container has no service manager, so the copy of install.sh that runs
+# --no-setup; a copy from Homebrew; the PATH question at a terminal; and the uninstall script, which
+# runs `hotswap uninstall`, with and without --purge, for the install script's copy and Homebrew's. The container has no service manager, so the copy of install.sh that runs
 # passes --no-service to `hotswap install`, and each home keeps hotswap's key in the folder store,
 # as every test does, but one: a purge with the default store where no Secret Service runs, as on a
 # server. Output goes to target/install-test/.
@@ -65,7 +65,7 @@ make_release() {
     top="hotswap-$version-linux-$machine"
     mkdir -p "$scratch/tree/$top"
     cp "$scratch/hotswap-$version" "$scratch/tree/$top/hotswap"
-    cp "$root/README.md" "$root/LICENSE" "$scratch/tree/$top/"
+    cp "$root/README.md" "$root/LICENSE" "$root/THIRD-PARTY-NOTICES.md" "$scratch/tree/$top/"
     tar -czf "$folder/$top.tar.gz" -C "$scratch/tree" "$top"
     : >"$folder/hotswap-$version-macos-universal.tar.gz"
     (cd "$folder" && sha256sum -- * >SHA256SUMS)
@@ -175,9 +175,10 @@ says "doesn't match the release's SHA256SUMS" "mismatch"
 cmp -s "$HOME/.local/bin/hotswap" "$scratch/hotswap-$new" || fail "mismatch: the installed binary changed"
 pass "a download that doesn't match SHA256SUMS is refused"
 
-# 5. The uninstall script runs hotswap uninstall, deletes the binary, and keeps the accounts.
+# 5. The uninstall script runs hotswap uninstall, which deletes the binary too, and keeps the accounts.
 uninstall
 ((status == 0)) || fail "uninstall exited $status: $said"
+says "removed ~/.local/bin/hotswap" "uninstall"
 [ ! -e "$HOME/.local/bin/hotswap" ] || fail "uninstall: the binary is still there"
 ! hooks_installed || fail "uninstall: the hooks are still there"
 [ -z "$(daemon_pid)" ] || fail "uninstall: the daemon is still running"
@@ -231,6 +232,7 @@ hooks_installed || fail "path at a terminal: no hooks in ~/.claude/settings.json
 uninstall
 ((status == 0)) || fail "uninstall after the path line exited $status: $said"
 ! grep -qF 'added by the hotswap installer' "$HOME/.bashrc" || fail "uninstall: the PATH line is still in ~/.bashrc"
+says "removed the PATH line from ~/.bashrc" "uninstall after the path line"
 pass "at a terminal it adds one PATH line, and uninstall.sh removes it"
 
 # 10. Unknown options are refused.
@@ -254,6 +256,27 @@ uninstall --purge
 ((status == 0)) || fail "uninstall --purge with no password store exited $status: $said"
 [ ! -e "$HOME/.local/share/hotswap" ] && [ ! -e "$HOME/.config/hotswap" ] || fail "uninstall --purge with no password store: hotswap's files are still there"
 pass "uninstall.sh --purge with no password store running deletes the key from the folder store"
+
+# 12. A copy from Homebrew, found on PATH, is removed with brew. The stand-in brew records what it's
+# asked and removes the formula's folder, as brew does.
+new_home
+brew_prefix="$HOME/brew"
+cellar="$brew_prefix/Cellar/hotswap/$new"
+mkdir -p "$cellar/bin" "$brew_prefix/bin"
+cp "$scratch/hotswap-$new" "$cellar/bin/hotswap"
+ln -s "../Cellar/hotswap/$new/bin/hotswap" "$brew_prefix/bin/hotswap"
+printf '#!/bin/sh\necho "$@" >"%s"\nrm -rf "%s"\n' "$HOME/brew-args" "$brew_prefix/Cellar/hotswap" >"$brew_prefix/bin/brew"
+chmod 755 "$brew_prefix/bin/brew"
+PATH="$brew_prefix/bin:$PATH" "$brew_prefix/bin/hotswap" install --no-service </dev/null >>"$out/output.log" 2>&1 ||
+    fail "homebrew: hotswap install didn't finish"
+grep -qF "$brew_prefix/bin/hotswap hook" "$HOME/.claude/settings.json" || fail "homebrew: no hooks at brew's link"
+PATH="$brew_prefix/bin:$PATH" uninstall
+((status == 0)) || fail "uninstall of homebrew's copy exited $status: $said"
+[ "$(cat "$HOME/brew-args" 2>/dev/null)" = "uninstall hotswap" ] || fail "homebrew: brew wasn't asked to uninstall hotswap"
+says "removed hotswap with Homebrew" "uninstall of homebrew's copy"
+[ ! -e "$cellar" ] || fail "homebrew: the Cellar copy is still there"
+! grep -qF "hotswap hook" "$HOME/.claude/settings.json" || fail "homebrew: the hooks are still there"
+pass "uninstall.sh removes a copy from Homebrew with brew"
 
 rm -rf "$scratch"
 echo "Every case passed."

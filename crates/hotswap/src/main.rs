@@ -121,7 +121,7 @@ fn install(options: cli::InstallOptions) -> Result<(), Error> {
 fn uninstall(purge: bool) -> Result<(), Error> {
     let env = hotswap_adapters::Env::from_process()?;
     let service = SystemService::new(&env);
-    Ok(output::print_lines(&install::uninstall(
+    Ok(output::finish(&install::uninstall(
         &env,
         &client::Client::new(&env),
         &service,

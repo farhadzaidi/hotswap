@@ -9,7 +9,7 @@
 # it was run by, Homebrew's bin/hotswap link, which keeps its path across upgrades. An upgrade still
 # leaves the old daemon running, so the caveats ask for `hotswap install` again after one.
 class Hotswap < Formula
-  desc "Switch Claude Code and Codex logins automatically near usage limits"
+  desc "Use several Claude Code and Codex accounts and switch at usage limits"
   homepage "https://farhadzaidi.github.io/hotswap/"
   version "@VERSION@"
   license "MIT"
@@ -56,7 +56,8 @@ class Hotswap < Formula
       After each `brew upgrade hotswap`, run `hotswap install` again, so the
       background service restarts with the new version.
 
-      To remove it, run `hotswap uninstall` before `brew uninstall hotswap`.
+      To remove it and everything it set up, run `hotswap uninstall`, which
+      runs `brew uninstall hotswap` for you.
     EOS
   end
 

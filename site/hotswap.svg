@@ -1,30 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- hotswap's icon: two half arrows passing each other, the lit one the account in use. -->
-  <defs>
-    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#202024"/>
-      <stop offset="1" stop-color="#121214"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.14"/>
-      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
-    </linearGradient>
-    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0.4">
-      <stop offset="0" stop-color="#FFC979"/>
-      <stop offset="1" stop-color="#F29A2E"/>
-    </linearGradient>
-    <filter id="glow" color-interpolation-filters="sRGB" x="-30%" y="-60%" width="160%" height="220%">
-      <feGaussianBlur stdDeviation="30"/>
-    </filter>
-  </defs>
-
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/>
-  <rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="url(#rim)" stroke-width="4"/>
-
-  <!-- The account left behind, dim -->
-  <path d="M784 610H240l150 140" fill="none" stroke="#F4A340" stroke-opacity="0.32" stroke-width="88" stroke-linecap="round" stroke-linejoin="round"/>
-
-  <!-- The account switched to, lit -->
-  <path d="M240 414h544L634 274" fill="none" stroke="#F4A340" stroke-opacity="0.5" stroke-width="88" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
-  <path d="M240 414h544L634 274" fill="none" stroke="url(#amber)" stroke-width="88" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Relay</title>
+  <g fill="#d35443">
+    <path d="M40 364V254a84 84 0 0 1 84 84v2h136l-36 48a64 64 0 0 1-51 26H90a50 50 0 0 1-50-50Z"/>
+    <path d="M472 148v110a84 84 0 0 1-84-84v-2H252l36-48a64 64 0 0 1 51-26h83a50 50 0 0 1 50 50Z"/>
+  </g>
+  <circle cx="256" cy="256" r="51" fill="#d35443"/>
 </svg>

@@ -58,6 +58,18 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # The notices ship in every release archive, so they must match Cargo.lock. Offline, so the text
+      # comes from the crates themselves and not from their repositories.
+      - name: Third-party notices match Cargo.lock
+        if: runner.os == 'Linux'
+        run: |
+          cargo install --locked --features cli cargo-about@0.9.3
+          cargo fetch --locked
+          cargo about generate --frozen --fail -m crates/hotswap/Cargo.toml -c about.toml \
+            -o THIRD-PARTY-NOTICES.md about.hbs
+          git diff --exit-code -- THIRD-PARTY-NOTICES.md ||
+            { echo "::error::THIRD-PARTY-NOTICES.md is out of date; CONTRIBUTING.md says how to rewrite it."; exit 1; }
+
       - name: Format, clippy, and tests
         if: runner.os == 'Linux'
         env:

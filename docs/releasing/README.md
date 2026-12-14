@@ -89,11 +89,11 @@ by them.
 
 | File | What it is |
 | --- | --- |
-| `hotswap-{v}-macos-universal.tar.gz` | The universal binary, signed and notarized, the README, and LICENSE, in a folder named like the archive |
-| `hotswap-{v}-linux-x86_64.tar.gz`, `hotswap-{v}-linux-aarch64.tar.gz` | The Linux binary, the README, and LICENSE, the same way |
-| `hotswap-{v}-windows-x64.zip`, `hotswap-{v}-windows-arm64.zip` | `hotswap.exe`, the README, and LICENSE, the same way |
-| `install.sh`, `install.ps1` | The install scripts, which the README runs from the latest release |
-| `uninstall.sh`, `uninstall.ps1` | The uninstall scripts, the same way |
+| `hotswap-{v}-macos-universal.tar.gz` | The universal binary, signed and notarized, the README, LICENSE, and THIRD-PARTY-NOTICES.md (the dependencies' licences), in a folder named like the archive |
+| `hotswap-{v}-linux-x86_64.tar.gz`, `hotswap-{v}-linux-aarch64.tar.gz` | The Linux binary, the README, LICENSE, and THIRD-PARTY-NOTICES.md, the same way |
+| `hotswap-{v}-windows-x64.zip`, `hotswap-{v}-windows-arm64.zip` | `hotswap.exe`, the README, LICENSE, and THIRD-PARTY-NOTICES.md, the same way |
+| `install.sh`, `install.ps1` | The install scripts, which the download page runs from the latest release |
+| `uninstall.sh`, `uninstall.ps1` | The uninstall scripts, which the README points to |
 | `SHA256SUMS` | The SHA-256 of every file above |
 
 ### The install scripts
@@ -112,8 +112,10 @@ path, so one command sets everything up, and an update restarts the daemon with 
 everyone; `--no-setup` (`-NoSetup`) skips it for one run. They leave a copy from Homebrew to
 `brew upgrade`.
 
-`uninstall.sh` and `uninstall.ps1` run `hotswap uninstall`, passing `--purge` only when given it, then
-delete the binary and take the `PATH` line or entry off again.
+`uninstall.sh` and `uninstall.ps1` find the installed hotswap and run `hotswap uninstall`, passing
+`--purge` only when given it. That one command removes everything, the program included, the way it was
+installed: the install scripts' copy with the `PATH` line or entry they added, or Homebrew's with `brew
+uninstall hotswap` (the spec's `INST-04`).
 
 Test the shell scripts in the Linux container, never on your own machine:
 
@@ -122,7 +124,8 @@ tools/linux/check.sh tools/install/test.sh
 ```
 
 It builds the binary, makes two releases from it in a folder laid out as GitHub's, and runs the scripts in
-throwaway homes against them, through `HOTSWAP_RELEASES_URL`. The PowerShell scripts have no automated
+throwaway homes against them, through `HOTSWAP_RELEASES_URL`, with a stand-in `brew` for a copy from
+Homebrew. The PowerShell scripts, and `hotswap uninstall` removing itself on Windows, have no automated
 test yet; try them in the Windows VM.
 
 ## Signing the macOS build

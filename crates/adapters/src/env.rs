@@ -140,7 +140,7 @@ impl Env {
 
 /// `%LOCALAPPDATA%`, else its usual place under the home folder.
 #[cfg(windows)]
-fn local_app_data(home: &Path) -> PathBuf {
+pub(crate) fn local_app_data(home: &Path) -> PathBuf {
     var("LOCALAPPDATA").map_or_else(|| home.join("AppData").join("Local"), PathBuf::from)
 }
 

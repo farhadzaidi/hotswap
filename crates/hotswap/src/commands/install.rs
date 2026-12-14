@@ -3,13 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
+use hotswap_adapters::removal::{self, InstalledProgram};
 use hotswap_adapters::service::{BackgroundService, ServiceSpec};
 use hotswap_adapters::{Env, PasswordStore, read_app_json, write_app_json};
 use hotswap_core::model::App;
-use hotswap_core::output::install::{self as text, DaemonStop, Installed, Uninstalled};
-use hotswap_core::output::messages;
+use hotswap_core::output::install::{self as text, DaemonStop, Installed, PathRemoval, ProgramRemoval, Uninstalled};
+use hotswap_core::output::{Printout, messages};
 use hotswap_core::setup::account_moves::{self, EnvShapeError};
 use hotswap_core::setup::hook_files::{self, Platform, Program, ShapeError};
+use hotswap_core::setup::removal::Installation;
 use hotswap_engine::ports::PortError;
 use hotswap_engine::state::LoadError;
 use hotswap_protocol::reply::Outcome;
@@ -134,18 +136,22 @@ pub fn install(
 }
 
 /// Removes the hooks and the service and stops the daemon. With `purge`, also deletes the saved logins,
-/// the vault key, and hotswap's folders; the apps keep the logins they use now.
+/// the vault key, and hotswap's folders; the apps keep the logins they use now. Then removes the program
+/// itself the way it was installed, with the `PATH` line or entry the install script added, or says where
+/// it is when hotswap didn't put it there. Fails once printed when the program is still there.
 ///
 /// # Errors
 ///
-/// Returns an error when a hook file can't be updated, the service can't be removed, or the daemon can't
-/// be stopped before a purge.
+/// Returns an error when the program can't find itself, a hook file can't be updated, the service can't
+/// be removed, or the daemon can't be stopped before a purge.
 pub fn uninstall(
     env: &Env,
     client: &Client,
     service: &impl BackgroundService,
     purge: bool,
-) -> Result<Vec<String>, InstallError> {
+) -> Result<Printout, InstallError> {
+    // Found first, so nothing is taken down when the program can't be.
+    let program = removal::installed_program(env).map_err(ProgramPathError::Unknown)?;
     let mut changed = Vec::new();
     for file in hook_files(env) {
         let removed = edit_hooks(&file.path, |root| {
@@ -180,6 +186,7 @@ pub fn uninstall(
             .map(|target| env.tilde(target))
             .collect();
     }
+    let (program, path) = remove_program(env, &program);
     Ok(text::uninstalled(&Uninstalled {
         hooks_removed_from: changed,
         service_removed,
@@ -187,7 +194,30 @@ pub fn uninstall(
         purged: purge,
         left_alone,
         os: std::env::consts::OS,
+        path,
+        program,
     }))
+}
+
+/// Removes the program the way it was installed, and once the install script's copy is gone, the `PATH`
+/// line or entry the script added for it.
+fn remove_program(env: &Env, program: &InstalledProgram) -> (ProgramRemoval, Vec<PathRemoval>) {
+    match &program.installation {
+        Installation::Script => {
+            let removed = removal::remove_script_copy(env, program);
+            let path = if matches!(removed, ProgramRemoval::Failed { .. }) {
+                Vec::new()
+            } else {
+                removal::remove_path_line(env)
+            };
+            (removed, path)
+        }
+        Installation::Homebrew { prefix } => (removal::remove_with_homebrew(prefix), Vec::new()),
+        Installation::Elsewhere => (
+            ProgramRemoval::Elsewhere(removal::shown(env, &program.running)),
+            Vec::new(),
+        ),
+    }
 }
 
 /// Removes the background service when it is installed for this home, and only then, so nothing asks the

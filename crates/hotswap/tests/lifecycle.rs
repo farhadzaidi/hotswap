@@ -600,3 +600,91 @@ fn doctor_fails_without_the_session_move_approvals_or_the_dialog_setting_and_ins
     assert!(!run.stdout.contains('✗'), "{}", run.stdout);
     assert!(read_json(&claude_json).get("oauthAccount").is_some());
 }
+
+/// The marked line the install script adds to a startup file.
+const PATH_LINE: &str = "export PATH=\"$HOME/.local/bin:$PATH\" # added by the hotswap installer\n";
+
+#[test]
+fn uninstall_removes_the_install_scripts_copy_and_the_path_line_it_added() {
+    let machine = Machine::new();
+    Machine::place_binary(&machine.hotswap());
+    let bashrc = machine.home().join(".bashrc");
+    fs::write(&bashrc, format!("alias ll='ls -l'\n\n{PATH_LINE}")).unwrap();
+    assert!(machine.run("install --no-service").succeeded());
+
+    let run = machine.run("uninstall");
+
+    assert!(run.succeeded(), "{run:?}");
+    assert!(!machine.hotswap().exists(), "the script's copy is gone");
+    assert!(std::path::Path::new(env!("CARGO_BIN_EXE_hotswap")).exists());
+    assert_eq!(fs::read_to_string(&bashrc).unwrap(), "alias ll='ls -l'\n");
+    assert!(
+        run.stdout
+            .ends_with("stopped the daemon\nremoved the PATH line from ~/.bashrc\nremoved ~/.local/bin/hotswap\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn uninstall_removes_a_copy_from_homebrew_with_brew() {
+    let machine = Machine::new();
+    let prefix = machine.root().join("homebrew");
+    let program = prefix.join("Cellar/hotswap/1.2.0/bin/hotswap");
+    Machine::place_binary(&program);
+    // Homebrew's `brew`, which records what it was asked and removes the formula's folder as it would.
+    let brew = prefix.join("bin/brew");
+    fs::create_dir_all(prefix.join("bin")).unwrap();
+    fs::write(
+        &brew,
+        format!(
+            "#!/bin/sh\necho \"$@\" > '{}'\nrm -rf '{}'\n",
+            machine.tmp().join("brew-args").display(),
+            prefix.join("Cellar/hotswap").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    let link = prefix.join("bin/hotswap");
+    std::os::unix::fs::symlink("../Cellar/hotswap/1.2.0/bin/hotswap", &link).unwrap();
+    fs::write(machine.home().join(".profile"), PATH_LINE).unwrap();
+
+    let run = machine.program(&link).arg("uninstall").output().unwrap();
+
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(
+        fs::read_to_string(machine.tmp().join("brew-args")).unwrap(),
+        "uninstall hotswap\n"
+    );
+    assert!(stdout.ends_with("\nremoved hotswap with Homebrew\n"), "{stdout}");
+    assert!(!program.exists());
+    assert!(
+        machine.hotswap().exists(),
+        "the copy at the script's path isn't Homebrew's"
+    );
+    assert_eq!(
+        fs::read_to_string(machine.home().join(".profile")).unwrap(),
+        PATH_LINE,
+        "only removing the script's copy takes its PATH line"
+    );
+}
+
+#[test]
+fn uninstall_leaves_a_program_it_did_not_put_there_and_says_to_delete_it() {
+    let machine = Machine::new();
+    // The machine's `~/.local/bin/hotswap` is a link to the binary under test, which is elsewhere.
+    let binary = fs::canonicalize(env!("CARGO_BIN_EXE_hotswap")).unwrap();
+
+    let run = machine.run("uninstall");
+
+    assert!(run.succeeded(), "{run:?}");
+    assert!(
+        run.stdout
+            .ends_with(&format!("\nto remove hotswap itself, delete {}\n", binary.display())),
+        "{}",
+        run.stdout
+    );
+    assert!(binary.exists());
+    assert!(machine.hotswap().exists());
+}

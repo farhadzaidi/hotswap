@@ -1,0 +1,35 @@
+# cargo-about's settings for THIRD-PARTY-NOTICES.md, the licences of the crates the released binary
+# is built from. CONTRIBUTING.md says how to regenerate it.
+
+# The licences hotswap's dependencies may use. A crate under any other fails the generation.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-3-Clause",
+    "Zlib",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+]
+
+# The release's build targets: one file of notices covers every archive's binary.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+
+# ring and rustls ship licence files cargo-about can't identify alone; its workarounds for them say
+# what they are.
+workarounds = ["ring", "rustls"]
+
+# hotswap's own crates, whose licence is LICENSE.
+private = { ignore = true }

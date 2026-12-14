@@ -55,6 +55,8 @@ behavior updates [docs/spec.md](docs/spec.md) in the same pull request.
 - **Rust:** stable, edition 2024, pinned in `rust-toolchain.toml`. `rustup` installs it on first use.
 - **Release profile:** stripped, with full LTO and one codegen unit, which keep the binary small.
 - **Docker:** for the Linux checks and the contract check.
+- **Licence notices:** `cargo-about` (`cargo install --locked --features cli cargo-about@0.9.3`), when
+  `Cargo.lock` changes (below). It's a build tool, not a dependency of the binary.
 - **Windows checks:** `cargo-xwin` (`cargo install cargo-xwin`), clang (Xcode's on macOS; on Linux the
   `clang` package, with its `clang-cl`), and the Rust target for the host's architecture,
   `aarch64-pc-windows-msvc` or `x86_64-pc-windows-msvc`, which the script adds itself.
@@ -99,6 +101,21 @@ HOTSWAP_WRITE_SCHEMA=1 cargo test -p hotswap-protocol --test schema
 
 Another test reads every `json client` and `json daemon` example in [api.md](docs/api.md), so a changed message
 needs its examples changed too.
+
+## Third-party notices
+
+`THIRD-PARTY-NOTICES.md` holds the licences of the crates the released binary is built from, and ships in
+every release archive beside LICENSE. `cargo-about` writes it from `about.toml` (the accepted licences and
+the release's targets) and the template `about.hbs`. CI fails when it is out of date, so whenever
+`Cargo.lock` changes, rewrite it and check it in with the change:
+
+```sh
+cargo fetch --locked
+cargo about generate --frozen --fail -m crates/hotswap/Cargo.toml -c about.toml -o THIRD-PARTY-NOTICES.md about.hbs
+```
+
+A crate under a licence `about.toml` doesn't accept fails the generation. Adding a licence to the list is
+the owner's call, as a new dependency is.
 
 ## Test machines
 

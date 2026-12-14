@@ -168,6 +168,17 @@ impl Machine {
         link
     }
 
+    /// Puts the binary under test itself at `path`, as an installer copies it there: a hard link where the
+    /// file system allows one, which costs no space, else a copy.
+    pub fn place_binary(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(path);
+        let binary = env!("CARGO_BIN_EXE_hotswap");
+        if fs::hard_link(binary, path).is_err() {
+            fs::copy(binary, path).unwrap();
+        }
+    }
+
     pub fn claude_settings_path(&self) -> PathBuf {
         self.home().join(".claude/settings.json")
     }

@@ -111,6 +111,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | | `rollout` | Codex's rollouts: the limit marker in a rollout's tail, of any limit type (`CODEX-01`); whether a marker is recent enough to act on, and the thread a rollout's file name names (`CODEX-08`). |
 | `setup` | | `Setup`: the facts that decide an app's setup problem, and the problem itself (`APP-02`). |
 | | `hook_files` | hotswap's entries in the apps' hook files. |
+| | `removal` | How `uninstall` removes hotswap itself: the way it was installed, judged from the running program's path (the install scripts' path, Homebrew's Cellar, or elsewhere), the install script's `PATH` line or entry, and on Windows the removal after exit (`INST-04`). |
 | | `account_moves` | Claude Code's approved session moves between saved accounts and the accounts it knows, as `~/.claude.json` keeps them, what a config lacks for `doctor`, and the setting that turns its session-account dialog off (`LOGIN-13`). |
 | `output` | `messages` | The wake messages (`WAKE-04`, `HEADLESS-04`, `CODEX-05`), the refusals, the log's lines, and the other fixed messages. |
 | | `style` | Color on or off (`LIST-09`), the fixed palette, and text that knows its width on screen. |
@@ -661,6 +662,7 @@ adapters/src/
     interrupt.rs       a command outlasting Ctrl-C while a program it started gets it (API-65)
     watch.rs           file watching
     transcripts.rs     session transcripts
+    removal.rs         uninstall removing hotswap itself: the script's copy and its PATH line, or brew (INST-04)
   services/
     http.rs            one HTTPS agent: timeouts, the OS trust store, status codes to CallError
     anthropic.rs       profile, usage, token renewal (IDENT-01, USAGE-01, LOGIN-06)
@@ -1153,7 +1155,7 @@ New dependencies need the owner's approval. This is the approved list.
 | `rusqlite` (`bundled`) | adapters | the desktop app's Cookies: checking `sessionKey`, and removing claude.ai cookies. Windows has no `sqlite3` command. |
 | `aes`, `cbc`, `pbkdf2`, `sha1` | adapters | the desktop app's safe storage (`DESK-04`). Small, pure Rust, and built on every OS, so it is tested everywhere. |
 | `sysinfo` | adapters | listing processes and reading a process's starting environment on all three OSes |
-| `windows-sys` | adapters (Windows) | named-pipe security, and detaching the daemon from its command and console. DPAPI later, for the desktop app. |
+| `windows-sys` | adapters (Windows) | named-pipe security, detaching the daemon from its command and console, and `uninstall` taking the install folder off the user's `Path`. DPAPI later, for the desktop app. |
 | `proptest`, `tempfile` | tests | property tests and temporary folders |
 | `tiny_http` | sandbox, adapter tests | the fake servers, and local servers for the HTTP adapters' tests |
 | `base64`, `aes`, `cbc`, `pbkdf2`, `sha1`, `rusqlite` | sandbox | the stand-ins write logins as the apps do, including the desktop app's sealed entries and cookies |
@@ -1177,6 +1179,8 @@ Considered and left out:
   - `unsafe` appears only in OS adapters, each use with a `SAFETY:` comment.
 - **Toolchain and scripts:** [CONTRIBUTING.md](../CONTRIBUTING.md) has the toolchain, the check scripts, the
   test machines, `tools/install.sh`, and signing.
+- **Build tools:** `cargo-about` writes `THIRD-PARTY-NOTICES.md`, the dependencies' licences that ship
+  with each release. It is a build tool, not a dependency of the binary.
 - **Docs:** [CONTRIBUTING.md](../CONTRIBUTING.md) and [testing.md](testing.md) describe working on the code
   as it is. `spec.md` stays until the owner retires it. [api.md](api.md) is the reference for host
   authors, and stays: a test reads its examples (`TEST-07`).

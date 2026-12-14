@@ -26,7 +26,8 @@ Homebrew's sandbox. So the formula's caveats ask for `hotswap install`. Run by i
 Homebrew's `bin/hotswap` link, and `install` points the hooks and the service at that link, which keeps its
 path across upgrades (the spec's `INST-02`). After each `brew upgrade hotswap`, `hotswap install` again
 restarts the daemon with the new version; until then the old one keeps running, and `hotswap doctor` says
-it's another version. To remove it: `hotswap uninstall`, then `brew uninstall hotswap`. The formula's test
+it's another version. To remove it, `hotswap uninstall` alone takes the setup down and then runs `brew
+uninstall hotswap` itself, seeing from its own path that it's in Homebrew's Cellar. The formula's test
 checks that `hotswap --version` prints `hotswap <the formula's version>`.
 
 ## The publishing token
