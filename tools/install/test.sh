@@ -11,9 +11,10 @@
 # daemon with the new binary; a run with nothing new; a download that doesn't match SHA256SUMS;
 # --no-setup; a copy from Homebrew; the PATH question at a terminal; and the uninstall script, which
 # runs `hotswap uninstall`, with and without --purge, for the install script's copy and Homebrew's. The container has no service manager, so the copy of install.sh that runs
-# passes --no-service to `hotswap install`, and each home keeps hotswap's key in the folder store,
-# as every test does, but one: a purge with the default store where no Secret Service runs, as on a
-# server. Output goes to target/install-test/.
+# passes --no-service to `hotswap install`, but for one case, which runs the script as published to show
+# what a system without systemd gets. Each home keeps hotswap's key in the folder store, as every test
+# does, but one: a purge with the default store where no Secret Service runs, as on a server. Output
+# goes to target/install-test/.
 set -euo pipefail
 
 # The container has no D-Bus session, so hotswap keeps its key in a folder of the throwaway home.
@@ -90,6 +91,7 @@ setup_line='    "$program" install </dev/null ||'
 grep -qxF "$setup_line" "$here/install.sh" || fail "install.sh doesn't run: $setup_line"
 sed "s#^    \"\$program\" install </dev/null ||\$#    \"\$program\" install --no-service </dev/null ||#" \
     "$here/install.sh" >"$scratch/install.sh"
+cp "$here/install.sh" "$scratch/install-as-published.sh"
 cp "$root/tools/uninstall/uninstall.sh" "$scratch/uninstall.sh"
 
 base_path="/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin"
@@ -277,6 +279,24 @@ says "removed hotswap with Homebrew" "uninstall of homebrew's copy"
 [ ! -e "$cellar" ] || fail "homebrew: the Cellar copy is still there"
 ! grep -qF "hotswap hook" "$HOME/.claude/settings.json" || fail "homebrew: the hooks are still there"
 pass "uninstall.sh removes a copy from Homebrew with brew"
+
+# 13. The one-liner as published, on a system without systemd, as this container is: hotswap install
+# fails saying hotswap needs systemd, and the uninstall script still removes everything.
+new_home
+! command -v systemctl >/dev/null || fail "no systemd: the container has a systemctl"
+status=0
+said="$(sh "$scratch/install-as-published.sh" </dev/null 2>&1)" || status=$?
+printf '%s\n' "$said" >>"$out/output.log"
+((status != 0)) || fail "no systemd: install exited 0"
+says "hotswap: couldn't set up the background service: this system has no systemd user service manager (no systemctl), so hotswap can't keep switching in the background; hotswap needs systemd and doesn't fit a system without it" "no systemd"
+[ ! -e "$HOME/.config/systemd/user/hotswap.service" ] || fail "no systemd: install wrote a unit"
+uninstall
+((status == 0)) || fail "uninstall without systemd exited $status: $said"
+says "removed ~/.local/bin/hotswap" "uninstall without systemd"
+[ ! -e "$HOME/.local/bin/hotswap" ] || fail "uninstall without systemd: the binary is still there"
+! hooks_installed || fail "uninstall without systemd: the hooks are still there"
+[ -z "$(daemon_pid)" ] || fail "uninstall without systemd: the daemon is still running"
+pass "without systemd, install says hotswap needs it, and uninstall.sh still removes everything"
 
 rm -rf "$scratch"
 echo "Every case passed."

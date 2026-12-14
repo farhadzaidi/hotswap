@@ -289,6 +289,8 @@ pub fn hotswap_section(facts: &HotswapFacts) -> Section {
                 "hotswap can't start at login on this OS yet; any hotswap command starts it",
             ));
         }
+        // `install` refuses this system, so it fails here as well.
+        ServiceState::NoServiceManager => checks.push(fail(messages::NO_SYSTEMD)),
     }
     // With `file_stores` on, the key is there by choice, and the debug overrides below say so.
     let file_stores = facts.debug.as_ref().is_ok_and(|debug| debug.file_stores);
@@ -752,6 +754,22 @@ mod tests {
             hotswap_checks(&other)[2..],
             ["  ! the background service starts hotswap for another HOTSWAP_HOME, not this one"]
         );
+    }
+
+    #[test]
+    fn a_system_without_systemd_fails_saying_hotswap_cant_keep_switching_there() {
+        let facts = HotswapFacts {
+            service: ServiceState::NoServiceManager,
+            ..healthy()
+        };
+        assert_eq!(
+            hotswap_checks(&facts)[2..],
+            [
+                "  ✗ this system has no systemd user service manager (no systemctl), so hotswap can't keep \
+                 switching in the background; hotswap needs systemd and doesn't fit a system without it"
+            ]
+        );
+        assert!(!passed(&[hotswap_section(&facts)]));
     }
 
     #[test]

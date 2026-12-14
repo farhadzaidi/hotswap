@@ -1,5 +1,6 @@
 //! `install`, `uninstall`, and `doctor` with the real binary, in a throwaway machine. Every run passes
-//! `--no-service` or needs no service, so nothing reaches the real service manager. The file isn't named
+//! `--no-service`, needs no service, or has no `systemctl` on `PATH`, so nothing reaches the real service
+//! manager. The file isn't named
 //! for `install`, because Windows runs a program with `install` in its name only as an administrator.
 //! Its fakes are shell scripts and its daemon is on a Unix socket; `windows.rs` covers Windows.
 #![cfg(unix)]
@@ -687,4 +688,59 @@ fn uninstall_leaves_a_program_it_did_not_put_there_and_says_to_delete_it() {
     );
     assert!(binary.exists());
     assert!(machine.hotswap().exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn without_systemd_install_fails_saying_hotswap_needs_it_and_uninstall_still_removes_everything() {
+    let machine = Machine::new();
+    Machine::place_binary(&machine.hotswap());
+    assert!(machine.run("install --no-service").succeeded());
+    // A unit for this home, as an earlier build's install left it before it found no systemctl.
+    let unit = machine.home().join(".config/systemd/user/hotswap.service");
+    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    fs::write(
+        &unit,
+        format!(
+            "[Service]\nExecStart=\"{}\" daemon\nEnvironment=\"HOTSWAP_HOME={}\"\n",
+            machine.hotswap().display(),
+            machine.hotswap_home().display()
+        ),
+    )
+    .unwrap();
+    let no_systemd = "this system has no systemd user service manager (no systemctl), so hotswap can't keep \
+                      switching in the background; hotswap needs systemd and doesn't fit a system without it";
+
+    let install: support::Run = machine.command_without_systemd("install").output().unwrap().into();
+    assert_eq!(install.code, Some(1), "{install:?}");
+    assert!(
+        install.stderr.contains(&format!(
+            "hotswap: couldn't set up the background service: {no_systemd}\n"
+        )),
+        "{}",
+        install.stderr
+    );
+
+    let doctor: support::Run = machine.command_without_systemd("doctor").output().unwrap().into();
+    assert_eq!(doctor.code, Some(1), "{}", doctor.stdout);
+    assert!(
+        doctor.stdout.contains(&format!("  ✗ {no_systemd}\n")),
+        "{}",
+        doctor.stdout
+    );
+
+    let uninstall: support::Run = machine.command_without_systemd("uninstall").output().unwrap().into();
+    assert!(uninstall.succeeded(), "{uninstall:?}");
+    assert!(!uninstall.stdout.contains("background service"), "{}", uninstall.stdout);
+    assert!(
+        uninstall.stdout.ends_with("removed ~/.local/bin/hotswap\n"),
+        "{}",
+        uninstall.stdout
+    );
+    assert!(!machine.hotswap().exists());
+    assert!(
+        !fs::read_to_string(machine.claude_settings_path())
+            .unwrap()
+            .contains("hotswap")
+    );
 }

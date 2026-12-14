@@ -1357,6 +1357,13 @@ session until you answer it. So hotswap switches before the active account reach
   counts as installed only for that home: hotswap starts the daemon through it, and `uninstall` removes
   it, only from there. Every other home starts its daemon directly.
 
+  On Linux the service needs systemd. A system without `systemctl` on `PATH`, as most containers are,
+  has no service manager to run it, so it has no service at all, whatever unit file is there: hotswap
+  starts the daemon directly, `uninstall` has no service to remove, and `install` and `doctor` fail
+  (`INST-01`, `INST-05`), each saying `this system has no systemd user service manager (no systemctl),
+  so hotswap can't keep switching in the background; hotswap needs systemd and doesn't fit a system
+  without it`. A `systemctl` that is there and fails is an error as before.
+
   On Windows the service is a Task Scheduler task that runs at your logon. Task Scheduler sets no
   variables, so the daemon gets your own environment variables (`PATH`, and `CODEX_HOME` if you set
   it), and installing the service from a moved `HOTSWAP_HOME` is refused. The task restarts the daemon
@@ -1767,7 +1774,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
      `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` to `1` in `env`, keeping the rest of `env`, which turns Claude
      Code's session-account dialog off in every session (`LOGIN-13`);
   2. registers and starts the background service, unless `--no-service` is given: `started the
-     background service; hotswap now starts at login`;
+     background service; hotswap now starts at login`. When it can't, `install` fails with `couldn't set
+     up the background service: <reason>`; on Linux without systemd it writes no unit first, and the
+     reason says hotswap needs systemd (`DMN-08`);
   3. saves each app's active login, and prints the account in use for each app that isn't absent
      (`INST-06`): `<app>: using <name>`, `<app>: not logged in`, or, when it can't tell whose the login
      is, `<app>: couldn't tell which account is signed in, so it isn't saved yet; check again with
@@ -1816,9 +1825,10 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   - removes `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` from `env` in `~/.claude/settings.json`, but only while
     it still holds `1`, the value `install` writes, and drops `env` when nothing is left in it. The
     approvals in `~/.claude.json` stay;
-  - stops and removes the background service, but only when this home installed it. When the service
-    manager can't remove it, `uninstall` fails with `couldn't remove the background service: <reason>`
-    and keeps the service's file, so running it again finishes the job, unless the service manager
+  - stops and removes the background service, but only when this home installed it. Where there is no
+    service manager, as on Linux without systemd (`DMN-08`), there is no service, so there is nothing to
+    remove and `uninstall` goes on. When the service manager is there and can't remove it, `uninstall`
+    fails with `couldn't remove the background service: <reason>` and keeps the service's file, so running it again finishes the job, unless the service manager
     answers that it has no such service. A lookup that fails another way, such as one that is refused,
     doesn't count as that answer. On Windows, `schtasks` fails the same way for both and says which only
     in the display language, so there the answer is a failed lookup with no file for the task in Task
@@ -1916,7 +1926,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
       that speaks another API version, lacks a capability the CLI needs (`API-15`), or answers what the
       CLI can't read fails, and one of another build that still serves this one warns, both as `the
       daemon is a different hotswap version`, with `restart it with hotswap install`. A missing service,
-      one not loaded, one installed for another home (`HOTSWAP_HOME`), and an OS without one warn;
+      one not loaded, one installed for another home (`HOTSWAP_HOME`), and an OS without one warn; a
+      Linux system without systemd fails, with the reason `install` gives (`DMN-08`);
     - the vault key kept in a file in hotswap's data folder, when no password store was available,
       warns, unless the `file_stores` override put it there;
     - detailed logging, as information: `detailed logging is on; turn it off with hotswap debug off`;

@@ -1,7 +1,8 @@
 //! Linux: a systemd user unit.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use hotswap_core::output::messages;
 use hotswap_core::paths::HOTSWAP_HOME_VAR;
 use hotswap_core::setup::ServiceState;
 use hotswap_engine::ports::PortError;
@@ -14,6 +15,9 @@ use crate::{command, io_error};
 /// The systemd user unit's name.
 const UNIT: &str = "hotswap.service";
 
+/// systemd's command for its user service manager.
+const SYSTEMCTL: &str = "systemctl";
+
 /// The key of a unit line that sets one variable, which the unit writes and reads back.
 const ENVIRONMENT: &str = "Environment=";
 
@@ -24,6 +28,8 @@ pub struct Systemd {
     moved_to: Option<PathBuf>,
     /// The user the unit runs for, whose lingering `loginctl` reports.
     user: Option<String>,
+    /// `systemctl`, where `PATH` finds it, or `None` on a system without systemd, as in most containers.
+    systemctl: Option<PathBuf>,
 }
 
 impl Systemd {
@@ -32,27 +38,49 @@ impl Systemd {
             unit: env.home.join(".config/systemd/user").join(UNIT),
             moved_to: env.folders.moved_to.clone(),
             user: env.user.clone(),
+            systemctl: command::find_program(&[PathBuf::from(SYSTEMCTL)], &env.program_search()),
         }
     }
 
     fn installation(&self) -> Installation {
         Installation::read(&self.unit, self.moved_to.as_deref(), recorded_home)
     }
+
+    /// `systemctl`, or the error that says this system has no systemd.
+    fn systemctl_program(&self) -> Result<&Path, PortError> {
+        self.systemctl
+            .as_deref()
+            .ok_or_else(|| PortError::new(messages::NO_SYSTEMD))
+    }
+
+    /// Runs `systemctl --user` with `args`.
+    fn systemctl(&self, args: &[&str]) -> Result<(), PortError> {
+        systemctl(self.systemctl_program()?, args)
+    }
 }
 
 impl BackgroundService for Systemd {
+    /// Without systemd nothing runs a unit's file, such as one an install that failed there left, so
+    /// there is no service, and nothing to start or remove.
     fn is_installed(&self) -> bool {
-        self.installation() == Installation::ThisHome
+        self.systemctl.is_some() && self.installation() == Installation::ThisHome
     }
 
     fn status(&self) -> ServiceState {
-        self.installation().state(|| systemctl(&["is-enabled", UNIT]).is_ok())
+        match &self.systemctl {
+            None => ServiceState::NoServiceManager,
+            Some(program) => self
+                .installation()
+                .state(|| systemctl(program, &["is-enabled", UNIT]).is_ok()),
+        }
     }
 
+    /// Fails before writing the unit where there is no systemd to run it.
     fn install(&self, spec: &ServiceSpec) -> Result<(), PortError> {
+        let program = self.systemctl_program()?;
         write_file(&self.unit, &unit(spec))?;
         for args in install_commands(UNIT) {
-            systemctl(&args)?;
+            systemctl(program, &args)?;
         }
         Ok(())
     }
@@ -63,12 +91,12 @@ impl BackgroundService for Systemd {
             return Ok(());
         }
         // The unit's file is there, so systemd knows the unit, and a failure means it may still be enabled.
-        systemctl(&["disable", "--now", UNIT])?;
+        self.systemctl(&["disable", "--now", UNIT])?;
         let contents = files::read_optional(&self.unit).map_err(io_error("read the systemd unit"))?;
         files::remove_optional(&self.unit).map_err(io_error("remove the systemd unit"))?;
         // Until a reload, systemd still has the unit loaded. The file goes back when the reload fails, so
         // the next uninstall sees the unit as installed and reloads again.
-        systemctl(&["daemon-reload"]).inspect_err(|_| {
+        self.systemctl(&["daemon-reload"]).inspect_err(|_| {
             if let Some(contents) = &contents {
                 // The reload's failure is the one to report; a unit that can't be put back is no worse
                 // off than one that wasn't.
@@ -78,7 +106,7 @@ impl BackgroundService for Systemd {
     }
 
     fn start(&self) -> Result<(), PortError> {
-        systemctl(&["start", UNIT])
+        self.systemctl(&["start", UNIT])
     }
 
     /// systemd stops a user's units when the user's last session ends, unless lingering is on.
@@ -94,9 +122,9 @@ fn lingering_off(answer: &str) -> bool {
     answer.trim() == "no"
 }
 
-fn systemctl(args: &[&str]) -> Result<(), PortError> {
+fn systemctl(program: &Path, args: &[&str]) -> Result<(), PortError> {
     let args: Vec<&str> = ["--user"].into_iter().chain(args.iter().copied()).collect();
-    command::run("systemctl", &args).map(drop)
+    command::run(program, &args).map(drop)
 }
 
 /// `systemctl --user` runs these, in order, after writing the unit. A restart, not a start, so a daemon
@@ -273,7 +301,7 @@ mod tests {
                 &unit(&ServiceSpec::new(PathBuf::from("/x/hotswap"), &installer)),
             )
             .unwrap();
-            let asker = Systemd::new(&env_at(dir.path(), asked_from));
+            let asker = with_systemctl(Systemd::new(&env_at(dir.path(), asked_from)));
             assert_eq!(asker.installation(), expected, "{installed_from} {asked_from}");
             assert_eq!(asker.is_installed(), expected == Installation::ThisHome);
         }
@@ -284,10 +312,56 @@ mod tests {
         );
     }
 
+    /// The backend as where `systemctl` is installed, for a test that runs no command.
+    fn with_systemctl(service: Systemd) -> Systemd {
+        Systemd {
+            systemctl: Some(PathBuf::from("/usr/bin/systemctl")),
+            ..service
+        }
+    }
+
+    #[test]
+    fn without_systemctl_a_units_file_is_no_service_so_uninstall_has_nothing_to_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let no_systemctl = dir.path().join("bin");
+        std::fs::create_dir(&no_systemctl).unwrap();
+        let env = with_path(env_at(dir.path(), false), &no_systemctl.to_string_lossy());
+        let service = Systemd::new(&env);
+        // As an install that found no systemctl left it.
+        write_file(
+            &service.unit,
+            &unit(&ServiceSpec::new(PathBuf::from("/x/hotswap"), &env)),
+        )
+        .unwrap();
+        assert_eq!(service.installation(), Installation::ThisHome);
+
+        assert!(!service.is_installed());
+        service.uninstall().unwrap();
+        assert_eq!(service.status(), ServiceState::NoServiceManager);
+    }
+
+    #[test]
+    fn without_systemctl_install_fails_saying_hotswap_needs_systemd_and_writes_no_unit() {
+        let dir = tempfile::tempdir().unwrap();
+        let no_systemctl = dir.path().join("bin");
+        std::fs::create_dir(&no_systemctl).unwrap();
+        let service = Systemd::new(&with_path(env_at(dir.path(), false), &no_systemctl.to_string_lossy()));
+
+        assert_eq!(
+            service.install(&spec()),
+            Err(PortError::new(
+                "this system has no systemd user service manager (no systemctl), so hotswap can't keep \
+                 switching in the background; hotswap needs systemd and doesn't fit a system without it"
+            ))
+        );
+        assert!(!service.unit.exists());
+        assert!(service.start().is_err());
+    }
+
     #[cfg(unix)]
     fn with_fake_systemctl(script: &str, check: impl FnOnce(&Systemd, &std::path::Path)) {
         with_fake_commands(&[("systemctl", script)], |home| {
-            let env = env_at(home, false);
+            let env = with_path(env_at(home, false), &home.to_string_lossy());
             let service = Systemd::new(&env);
             write_file(&service.unit, &unit(&spec())).unwrap();
             check(&service, home);

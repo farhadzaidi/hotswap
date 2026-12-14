@@ -455,6 +455,11 @@ pub fn daemon_other_version() -> Advice {
     )
 }
 
+/// Linux without systemd, as in most containers: no service manager to run the background service, which
+/// keeps hotswap switching. `install` fails with this and `doctor` reports it.
+pub const NO_SYSTEMD: &str = "this system has no systemd user service manager (no systemctl), so hotswap \
+     can't keep switching in the background; hotswap needs systemd and doesn't fit a system without it";
+
 /// The refusal to load state written by a newer hotswap.
 pub fn state_too_new(version: u32) -> String {
     format!(

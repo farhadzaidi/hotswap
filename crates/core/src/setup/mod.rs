@@ -132,6 +132,8 @@ pub enum ServiceState {
     OtherHome,
     /// This OS has no background service yet.
     Unsupported,
+    /// The OS has one, but this system has no service manager to run it, as Linux without systemd.
+    NoServiceManager,
 }
 
 #[cfg(test)]

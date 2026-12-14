@@ -19,7 +19,7 @@ hits its limit, hotswap switches to the account with the most room left, and you
 - **Switches on its own** near or at a limit, or by hand with one command.
 - **Shows usage at a glance**: each account's 5-hour and weekly windows, and when they reset.
 - **Keeps your secrets safe**: saved logins are encrypted, with the key in your system's password store.
-- **Runs everywhere**: macOS, Linux, and Windows, from one small program in the background.
+- **Runs everywhere**: macOS, Linux (with systemd), and Windows, from one small program in the background.
 
 ## Install
 

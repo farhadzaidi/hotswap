@@ -1,6 +1,6 @@
 //! A throwaway machine for the real binary: a temporary `HOME` and `HOTSWAP_HOME`, settings that keep
 //! logins in files and send every service call to a local fake server, app paths that lead nowhere, and
-//! fake `claude` and `codex` commands. Nothing a test runs can reach the real home folder.
+//! fake `claude`, `codex`, and `systemctl` commands. Nothing a test runs can reach the real home folder.
 
 // Each test uses a different part of the support, and a setup step that fails should fail its test.
 #![allow(dead_code, clippy::unwrap_used)]
@@ -233,6 +233,16 @@ impl Machine {
         fs::remove_file(self.bin().join("codex")).unwrap();
     }
 
+    /// The command for `hotswap` on a Linux system without systemd, as most containers are: the fake
+    /// `systemctl` is gone, and `PATH` holds only the folder of fakes.
+    #[cfg(target_os = "linux")]
+    pub fn command_without_systemd(&self, args: &str) -> Command {
+        let _ = fs::remove_file(self.bin().join("systemctl"));
+        let mut command = self.command(args);
+        command.env("PATH", self.bin());
+        command
+    }
+
     /// Takes away the fake `claude`, the only one on `PATH`, so there is no `claude` command to run.
     pub fn uninstall_claude(&self) {
         fs::remove_file(self.bin().join("claude")).unwrap();
@@ -274,7 +284,10 @@ app-server) ;;
 *) exit 64 ;;
 esac
 "#;
-        for (name, script) in [("claude", claude), ("codex", codex)] {
+        // Found before any real one, so no test reaches the real service manager, and every test sees a
+        // system with systemd whatever runs it. No test installs the service, so it is never run.
+        let systemctl = "#!/bin/sh\nexit 1\n";
+        for (name, script) in [("claude", claude), ("codex", codex), ("systemctl", systemctl)] {
             let path = self.bin().join(name);
             fs::write(&path, script).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
