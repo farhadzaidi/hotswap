@@ -4,6 +4,7 @@ description = "Fakes of every engine port, a fake clock, the scenario tests, fak
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]

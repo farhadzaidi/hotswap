@@ -94,18 +94,6 @@ const PATHEXT_VAR: &str = "PATHEXT";
 pub(crate) const APP_FOLDER: &str = "hotswap";
 
 impl Env {
-    /// Where `install` puts the binary, which the hooks and the service run. It is the same for every
-    /// build, so the hook commands never change.
-    pub fn install_path(&self) -> PathBuf {
-        #[cfg(windows)]
-        return local_app_data(&self.home)
-            .join("Programs")
-            .join(APP_FOLDER)
-            .join("hotswap.exe");
-        #[cfg(not(windows))]
-        self.home.join(".local/bin/hotswap")
-    }
-
     /// Claude Code's own folder, `~/.claude`.
     pub fn claude_dir(&self) -> PathBuf {
         self.home.join(CLAUDE_FOLDER)
@@ -408,21 +396,12 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn the_windows_folders_and_install_path_are_under_the_app_data_folders() {
+    fn the_windows_folders_are_under_the_app_data_folders() {
         let roaming = PathBuf::from(std::env::var_os("APPDATA").unwrap());
         let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
         let folders = Folders::defaults(Path::new(r"C:\Users\u"));
         assert_eq!(folders.config, roaming.join("hotswap"));
         assert_eq!(folders.data, local.join("hotswap"));
-        let env = Env {
-            home: PathBuf::from(r"C:\Users\u"),
-            user: None,
-            codex_home: PathBuf::new(),
-            folders,
-            path: None,
-            pathext: None,
-        };
-        assert_eq!(env.install_path(), local.join(r"Programs\hotswap\hotswap.exe"));
     }
 
     #[cfg(target_os = "linux")]

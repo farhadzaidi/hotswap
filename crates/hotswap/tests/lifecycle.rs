@@ -234,7 +234,6 @@ fn uninstall_purge_deletes_saved_logins_and_hotswaps_folder_but_not_the_apps_log
 /// hooks installed, and the Codex hook approved.
 fn healthy_machine() -> Machine {
     let machine = Machine::new();
-    machine.install_binary();
     machine.claude_code_signs_in(WORK);
     assert!(machine.run("list").succeeded());
     machine.claude_code_signs_in(PERSONAL);
@@ -246,7 +245,6 @@ fn healthy_machine() -> Machine {
 #[test]
 fn without_codex_install_still_writes_its_hook_but_install_and_doctor_say_nothing_else_about_it() {
     let machine = Machine::new();
-    machine.install_binary();
     machine.uninstall_codex();
 
     let install = machine.run("install --no-service");
@@ -278,7 +276,6 @@ const CODEX_NOT_INSTALLED: &str = "codex isn't installed (no codex command on yo
 #[test]
 fn without_codex_list_login_and_doctor_all_say_it_isnt_installed_in_the_same_words() {
     let machine = Machine::new();
-    machine.install_binary();
     machine.uninstall_codex();
     assert!(machine.run("install --no-service").succeeded());
 
@@ -317,7 +314,6 @@ const CLAUDE_CODE_NOT_INSTALLED: &str = "claude-code isn't installed (no claude 
 #[test]
 fn without_claude_install_list_login_and_doctor_all_say_claude_code_isnt_installed_in_the_same_words() {
     let machine = Machine::new();
-    machine.install_binary();
     machine.uninstall_claude();
 
     let install = machine.run("install --no-service");
@@ -354,7 +350,6 @@ fn without_claude_install_list_login_and_doctor_all_say_claude_code_isnt_install
 /// A machine set up with `install`, with `work`, then `personal`, saved for Codex, `personal` active.
 fn two_codex_accounts() -> Machine {
     let machine = Machine::new();
-    machine.install_binary();
     assert!(machine.run("install --no-service").succeeded());
     for account in [WORK, PERSONAL] {
         machine.codex_login_waits_for(account);
@@ -454,24 +449,109 @@ fn doctor_passes_a_healthy_setup_and_warns_about_what_is_only_unusual() {
 }
 
 #[test]
-fn doctor_fails_without_the_binary_the_daemon_or_the_hooks_and_starts_no_daemon() {
+fn doctor_fails_without_the_daemon_or_the_hooks_and_starts_no_daemon() {
     let machine = Machine::new();
 
     let run = machine.run("doctor");
 
     assert_eq!(run.code, Some(1), "{}", run.stdout);
     for line in [
-        "  ✗ hotswap isn't installed at ~/.local/bin/hotswap, so the hooks can't run\n",
+        "  ✓ installed at ~/.local/bin/hotswap\n",
         "  ✗ the daemon isn't running, so nothing switches\n      start it with hotswap list\n",
         "  ✗ hotswap's hooks are missing, so Claude Code won't switch on its own\n      add them with hotswap \
          install\n",
         "  ✗ hotswap's hook is missing, so Codex won't switch on its own\n      add it with hotswap install\n",
         "\nClaude desktop app: not installed\n\n",
-        "\n5 problems.\n",
+        "\n4 problems.\n",
     ] {
         assert!(run.stdout.contains(line), "{line:?}\n{}", run.stdout);
     }
     assert!(!machine.socket().exists());
+}
+
+#[test]
+fn install_run_from_a_package_managers_link_points_the_hooks_at_that_link_and_doctor_passes() {
+    let machine = Machine::new();
+    machine.claude_code_signs_in(WORK);
+    assert!(machine.run("list").succeeded());
+    machine.claude_code_signs_in(PERSONAL);
+    machine.approve_codex_hook();
+    let brew = machine.root().join("homebrew/bin");
+    let link = Machine::link_binary(&brew);
+
+    let install = machine.run_by_name(&brew, "install --no-service");
+
+    assert!(install.succeeded(), "{install:?}");
+    let program = link.display();
+    assert_eq!(
+        read_json(&machine.claude_settings_path())["hooks"]["Stop"][0]["hooks"][0]["command"],
+        format!("{program} hook claude-code stop")
+    );
+    assert_eq!(
+        read_json(&machine.codex_hooks_path())["hooks"]["Stop"][0]["hooks"][0]["command"],
+        format!("{program} hook codex stop")
+    );
+    assert!(!install.stdout.contains("to PATH"), "{}", install.stdout);
+
+    let doctor = machine.run_by_name(&brew, "doctor");
+
+    assert_eq!(doctor.code, Some(0), "{}", doctor.stdout);
+    assert!(
+        doctor.stdout.contains(&format!("\n\n  ✓ installed at {program}\n")),
+        "{}",
+        doctor.stdout
+    );
+    assert_eq!(
+        doctor.stdout.matches("  ✓ hooks installed\n").count(),
+        2,
+        "{}",
+        doctor.stdout
+    );
+}
+
+#[test]
+fn installing_again_from_another_place_moves_every_hook_there_and_asks_codex_to_approve_it_again() {
+    let machine = machine_with_other_hooks();
+    assert!(machine.run("install --no-service").succeeded());
+    machine.approve_codex_hook();
+    let brew = machine.root().join("homebrew/bin");
+    let link = Machine::link_binary(&brew);
+
+    let install = machine.run_by_name(&brew, "install --no-service");
+
+    assert!(install.succeeded(), "{install:?}");
+    let settings = read_json(&machine.claude_settings_path());
+    let codex = read_json(&machine.codex_hooks_path());
+    let program = link.display().to_string();
+    let hotswap_commands: Vec<&str> = [&settings, &codex]
+        .into_iter()
+        .flat_map(|file| file["hooks"].as_object().unwrap().values())
+        .flat_map(|groups| groups.as_array().unwrap())
+        .flat_map(|group| group["hooks"].as_array().unwrap())
+        .filter_map(|hook| hook["command"].as_str())
+        .filter(|command| command.contains("hotswap"))
+        .collect();
+    assert_eq!(
+        hotswap_commands.len(),
+        3,
+        "one entry per event, none left behind: {hotswap_commands:?}"
+    );
+    assert!(
+        hotswap_commands
+            .iter()
+            .all(|command| command.starts_with(&format!("{program} hook "))),
+        "{hotswap_commands:?}"
+    );
+    assert_eq!(
+        settings["hooks"]["PreToolUse"],
+        claude_settings()["hooks"]["PreToolUse"]
+    );
+    for step in [
+        "Approve hotswap's hook in Codex: start codex and accept the prompt",
+        "Start a new Claude Code session, so it loads the hooks.",
+    ] {
+        assert!(install.stdout.contains(step), "{step}\n{}", install.stdout);
+    }
 }
 
 #[test]

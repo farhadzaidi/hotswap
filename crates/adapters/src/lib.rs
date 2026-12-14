@@ -25,7 +25,7 @@ use hotswap_engine::ports::{PortError, Ports};
 pub use apps::codex::sign_in::CodexSignInHomes;
 pub use apps::codex::{CodexConfig, codex_config};
 pub use apps::{AppLoginSlot, AppProcess, ClaudeConfigFile};
-pub use command::{ProgramSearch, program_to_run};
+pub use command::{ProgramSearch, program_to_run, ran_as};
 pub use env::{Env, EnvError, Folders};
 pub use files::create_private_dir;
 #[cfg(unix)]

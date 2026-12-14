@@ -5,14 +5,14 @@
 #
 # Homebrew installs the binary only. Setting hotswap up (the hooks in the apps' settings and the
 # background service) changes files in the home folder, which a formula can't do from Homebrew's
-# sandbox, so the caveats ask for `hotswap install`. The hooks and the service run hotswap from its
-# install path, ~/.local/bin/hotswap, so the caveats first link that path to Homebrew's copy; the
-# link follows each upgrade.
+# sandbox, so the caveats ask for `hotswap install`. It points the hooks and the service at the path
+# it was run by, Homebrew's bin/hotswap link, which keeps its path across upgrades. An upgrade still
+# leaves the old daemon running, so the caveats ask for `hotswap install` again after one.
 class Hotswap < Formula
   desc "Switch Claude Code and Codex logins automatically near usage limits"
   homepage "https://github.com/farhadzaidi/hotswap"
   version "@VERSION@"
-  # license: the project's SPDX identifier, once it has a license.
+  license "MIT"
 
   livecheck do
     url :stable
@@ -51,18 +51,16 @@ class Hotswap < Formula
     <<~EOS
       To set hotswap up (the hooks Claude Code and Codex run, and the background
       service), run:
-        mkdir -p ~/.local/bin && ln -sf #{opt_bin}/hotswap ~/.local/bin/hotswap
         hotswap install
 
       After each `brew upgrade hotswap`, run `hotswap install` again, so the
       background service restarts with the new version.
 
-      To remove it, run `hotswap uninstall` and `rm ~/.local/bin/hotswap` before
-      `brew uninstall hotswap`.
+      To remove it, run `hotswap uninstall` before `brew uninstall hotswap`.
     EOS
   end
 
   test do
-    assert_match "Usage: hotswap", shell_output("#{bin}/hotswap help")
+    assert_equal "hotswap #{version}\n", shell_output("#{bin}/hotswap --version")
   end
 end

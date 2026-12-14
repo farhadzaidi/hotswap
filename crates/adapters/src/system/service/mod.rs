@@ -337,7 +337,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_service_carries_the_install_path_and_only_the_folder_variables_that_were_set() {
+    fn the_service_carries_the_program_and_only_the_folder_variables_that_were_set() {
         assert_eq!(spec().env.len(), 0);
         let moved = ServiceSpec::new(
             PathBuf::from("/x/hotswap"),

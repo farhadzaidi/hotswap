@@ -11,10 +11,10 @@
 #   -NoModifyPath   don't add the install folder to your Path; say what to add instead
 #
 # It downloads the latest release's .zip for this PC into a temporary folder, checks it against
-# the release's SHA256SUMS, and unpacks it into %LOCALAPPDATA%\Programs\hotswap, the folder hotswap's
-# hooks and logon task run it from, then puts that folder on the user's Path (no administrator
-# needed); uninstall.ps1 takes it off. Then it runs `hotswap install`, which writes the hooks and
-# starts the daemon through the logon task, or after an update restarts it with the new version.
+# the release's SHA256SUMS, and unpacks it into %LOCALAPPDATA%\Programs\hotswap, then puts that folder
+# on the user's Path (no administrator needed); uninstall.ps1 takes it off. Then it runs `hotswap
+# install` from there, which points the hooks and the logon task at that path and starts the daemon
+# through the logon task, or after an update restarts it with the new version.
 # Run again, it updates the same way, or says it's up to date.
 #
 # Written for Windows PowerShell 5.1 and PowerShell 7. Everything runs inside one script
@@ -43,7 +43,8 @@
     # ship's archive: one top folder holding the program.
     $ZipFile = 'hotswap-{version}-windows-{arch}.zip'
     $ProgramName = 'hotswap.exe'
-    # hotswap's install path: the hooks and the logon task run it from here.
+    # Where hotswap goes. `hotswap install`, run from here, points the hooks and the logon task here,
+    # so an update in place keeps them.
     $InstallFolder = Join-Path $env:LOCALAPPDATA 'Programs\hotswap'
     # Architectures with builds.
     $Architectures = @('x64', 'arm64')
@@ -61,10 +62,11 @@
         $Template.Replace('{version}', $Version).Replace('{arch}', $Arch)
     }
 
-    # The installed copy's version from --version, or '' when it doesn't say.
+    # The installed copy's version from its `hotswap <version>` line, or '' for a copy too old to
+    # have --version.
     function Get-InstalledVersion([string] $Program) {
-        $said = & $Program --version 2>$null | Out-String
-        if ($said -match '(\d+\.\d+\.\d+)') { return $Matches[1] }
+        $said = & $Program --version 2>$null | Select-Object -First 1
+        if ("$said".Trim() -match '^hotswap (\d+(\.\d+)*)$') { return $Matches[1] }
         return ''
     }
 
@@ -166,7 +168,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
         $installed = if ($existed) { Get-InstalledVersion $program } else { '' }
         if ($installed) {
             if ($installed -eq $version) {
-                Write-Line "$AppName $version is already installed, the latest release."
+                Write-Line "$AppName $version is already up to date."
                 return
             }
             if ([version] $installed -gt [version] $version) {
@@ -193,12 +195,13 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
 
         Write-Line "Installing $AppName..."
         if (-not (Install-Zip $path)) {
-            Write-Line "$AppName $version is already installed, the latest release."
+            Write-Line "$AppName $version is already up to date."
             return
         }
         if (-not (Test-Path -LiteralPath $program)) { throw "$AppName wasn't installed. Its program isn't in $InstallFolder." }
         if ($installed) {
-            Write-Line "Updated $AppName from $installed to $version."
+            # The arrow is written by its code, since this file stays ASCII for Windows PowerShell.
+            Write-Line "Updated $AppName $installed $([char] 0x2192) $version."
         } elseif ($existed) {
             Write-Line "Updated $AppName to $version."
         } else {

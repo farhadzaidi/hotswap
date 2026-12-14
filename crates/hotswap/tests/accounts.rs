@@ -253,7 +253,6 @@ fn commands_for_codex_in_the_keyring_or_a_missing_desktop_app_are_refused() {
 #[test]
 fn a_missing_desktop_apps_records_commands_still_reach_its_saved_accounts() {
     let machine = Machine::new();
-    machine.install_binary();
     assert!(machine.run("install --no-service").succeeded());
 
     // Nothing is saved for the desktop app here, so reaching its accounts at all says no account is

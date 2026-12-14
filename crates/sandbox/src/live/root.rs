@@ -116,7 +116,8 @@ impl Root {
         self.0.join("bin")
     }
 
-    /// Where `install` expects hotswap, which the hooks run: a link to the built binary.
+    /// The link to the built binary that the sandbox runs hotswap by, where the install script would put it;
+    /// `install`, run by it, names it in the hooks.
     pub fn installed_hotswap(&self) -> PathBuf {
         self.home().join(".local/bin/hotswap")
     }

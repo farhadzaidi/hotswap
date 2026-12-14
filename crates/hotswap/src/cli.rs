@@ -37,6 +37,7 @@ Usage: hotswap [app] <command>
                                   deletes your saved accounts.
   doctor                          Check the setup.
   help                            Show the commands.
+  --version                       Show hotswap's version.
 
 Apps: claude-code, claude-desktop, codex. Without an app, a command acts on every app.
 hotswap <app> alone lists that app.
@@ -126,7 +127,10 @@ where
 {
     match Args::try_parse_from(args) {
         Ok(args) => args.action(environment, absence),
-        Err(error) if error.kind() == ErrorKind::DisplayHelp => Ok(Action::Print(error.render().to_string())),
+        // Help and the version are what was asked for, not errors.
+        Err(error) if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
+            Ok(Action::Print(error.render().to_string()))
+        }
         Err(error) => Err(UsageError(describe(&error)).into()),
     }
 }
@@ -134,6 +138,8 @@ where
 #[derive(Parser)]
 #[command(
     name = "hotswap",
+    // `--version` and `-V` print `hotswap <version>`, which the install scripts and the formula read.
+    version,
     override_help = HELP,
     disable_help_subcommand = true,
     // An app comes first, and a command after it is still a command, not a second positional.
@@ -735,6 +741,16 @@ mod tests {
     }
 
     #[test]
+    fn version_needs_no_daemon_and_names_the_crate_version() {
+        for line in ["--version", "-V", "codex --version"] {
+            assert!(
+                matches!(action(line), Action::Print(text) if text == concat!("hotswap ", env!("CARGO_PKG_VERSION"), "\n")),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_readme_shows_the_help_word_for_word() {
         let readme = include_str!("../../../README.md");
         let commands = &readme[readme.find("## Commands").unwrap()..];
@@ -761,6 +777,7 @@ mod tests {
             "uninstall [--purge]",
             "doctor",
             "help",
+            "--version",
         ] {
             assert_eq!(
                 HELP.lines()

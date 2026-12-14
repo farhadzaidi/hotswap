@@ -76,7 +76,6 @@ jobs:
       # the binary itself (macos-signing imports the identity for it) and zips it for
       # notarization; a bare binary can't be stapled, so Gatekeeper checks it online.
       # Ubuntu 22.04's older glibc lets the Linux binaries run on more distributions.
-      # The archives gain LICENSE once the project has one.
       build-matrix: |
         [
           {"name": "macos-universal", "runner": "macos-15", "rust": "file",
@@ -84,25 +83,25 @@ jobs:
            "macos-signing": true,
            "build": "tools/macos/build-release.sh",
            "archive": {"output": "hotswap-{version}-{platform}.tar.gz",
-                       "files": ["target/universal-apple-darwin/release/hotswap", "README.md"]},
+                       "files": ["target/universal-apple-darwin/release/hotswap", "README.md", "LICENSE"]},
            "notarize": ["target/notarize/hotswap.zip"]},
           {"name": "linux-x86_64", "runner": "ubuntu-22.04", "rust": "file",
            "build": "cargo build --release --locked --package hotswap",
            "archive": {"output": "hotswap-{version}-{platform}.tar.gz",
-                       "files": ["target/release/hotswap", "README.md"]}},
+                       "files": ["target/release/hotswap", "README.md", "LICENSE"]}},
           {"name": "linux-aarch64", "runner": "ubuntu-22.04-arm", "rust": "file",
            "build": "cargo build --release --locked --package hotswap",
            "archive": {"output": "hotswap-{version}-{platform}.tar.gz",
-                       "files": ["target/release/hotswap", "README.md"]}},
+                       "files": ["target/release/hotswap", "README.md", "LICENSE"]}},
           {"name": "windows-x64", "runner": "windows-latest", "rust": "file",
            "build": "cargo build --release --locked --package hotswap",
            "archive": {"output": "hotswap-{version}-{platform}.zip",
-                       "files": ["target/release/hotswap.exe", "README.md"]},
+                       "files": ["target/release/hotswap.exe", "README.md", "LICENSE"]},
            "summary": "hotswap.exe is unsigned, so SmartScreen may warn when it's downloaded with a browser."},
           {"name": "windows-arm64", "runner": "windows-11-arm", "rust": "file",
            "build": "cargo build --release --locked --package hotswap",
            "archive": {"output": "hotswap-{version}-{platform}.zip",
-                       "files": ["target/release/hotswap.exe", "README.md"]},
+                       "files": ["target/release/hotswap.exe", "README.md", "LICENSE"]},
            "summary": "hotswap.exe is unsigned, so SmartScreen may warn when it's downloaded with a browser."}
         ]
       # The README's commands fetch these from the latest release.

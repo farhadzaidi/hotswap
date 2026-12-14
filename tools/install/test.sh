@@ -4,8 +4,9 @@
 #   tools/linux/check.sh tools/install/test.sh
 #
 # It builds the release binary and makes two releases from it, laid out as GitHub's are, in a folder
-# the scripts reach through HOTSWAP_RELEASES_URL. The older release's binary has a byte added at the
-# end, which leaves it runnable and makes it another build. Each case runs in a throwaway home:
+# the scripts reach through HOTSWAP_RELEASES_URL. The older release's binary has its version written
+# over with an older one of the same length, so it stays runnable, is another build, and says the
+# older version to --version. Each case runs in a throwaway home:
 # a fresh install, which sets hotswap up and starts the daemon; an update, which restarts the
 # daemon with the new binary; a run with nothing new; a download that doesn't match SHA256SUMS;
 # --no-setup; a copy from Homebrew; the PATH question at a terminal; and the uninstall script, with
@@ -32,7 +33,9 @@ releases="$scratch/releases"
 site="$scratch/release"
 
 new="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
-old=0.0.9
+# The same length as the version it stands in for, every digit a 0: 0.1.0 becomes 0.0.0.
+old="$(printf '%s' "$new" | tr '1-9' '0')"
+[ "$old" != "$new" ] || { echo "FAIL the crate's version, $new, has nothing older of its length"; exit 1; }
 broken=9.9.9
 machine="$(uname -m)"
 
@@ -49,8 +52,9 @@ echo "Building the release binary (output in $out/build.log)…"
 cargo build --release --locked --package hotswap >"$out/build.log" 2>&1 || fail "the build; see $out/build.log"
 binary="${CARGO_TARGET_DIR:-$root/target}/release/hotswap"
 cp "$binary" "$scratch/hotswap-$new"
-cp "$binary" "$scratch/hotswap-$old"
-printf '\n' >>"$scratch/hotswap-$old"
+LC_ALL=C sed "s/${new//./\\.}/$old/g" "$binary" >"$scratch/hotswap-$old"
+chmod 755 "$scratch/hotswap-$old"
+[ "$("$scratch/hotswap-$old" --version)" = "hotswap $old" ] || fail "the older build doesn't say it's $old"
 cp "$scratch/hotswap-$new" "$scratch/hotswap-$broken"
 
 # A release as ship makes it: an archive per platform, each holding hotswap in one top folder, and
@@ -61,7 +65,7 @@ make_release() {
     top="hotswap-$version-linux-$machine"
     mkdir -p "$scratch/tree/$top"
     cp "$scratch/hotswap-$version" "$scratch/tree/$top/hotswap"
-    cp "$root/README.md" "$scratch/tree/$top/"
+    cp "$root/README.md" "$root/LICENSE" "$scratch/tree/$top/"
     tar -czf "$folder/$top.tar.gz" -C "$scratch/tree" "$top"
     : >"$folder/hotswap-$version-macos-universal.tar.gz"
     (cd "$folder" && sha256sum -- * >SHA256SUMS)
@@ -149,7 +153,7 @@ pass "a fresh install puts hotswap in place, writes the hooks, starts the daemon
 publish "$new"
 install
 ((status == 0)) || fail "update exited $status: $said"
-says "Updated hotswap to $new." "update"
+says "Updated hotswap $old → $new." "update"
 cmp -s "$HOME/.local/bin/hotswap" "$scratch/hotswap-$new" || fail "update: the binary isn't the new release's"
 second="$(daemon_pid)"
 [ -n "$second" ] && [ "$second" != "$first" ] || fail "update: the daemon wasn't restarted ($first, then $second)"
@@ -159,7 +163,7 @@ pass "an update replaces the binary and restarts the daemon"
 # 3. Run again with nothing new, it says so and leaves the daemon alone.
 install
 ((status == 0)) || fail "current exited $status: $said"
-says "hotswap $new is already installed, the latest release." "current"
+says "hotswap $new is already up to date." "current"
 [ "$(daemon_pid)" = "$second" ] || fail "current: the daemon was restarted"
 pass "a run with nothing new says it's up to date"
 

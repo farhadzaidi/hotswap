@@ -63,13 +63,11 @@ background service with the new version. To only put hotswap in place, pipe it t
 
 ```sh
 brew install farhadzaidi/tap/hotswap
-mkdir -p ~/.local/bin && ln -sf "$(brew --prefix)/opt/hotswap/bin/hotswap" ~/.local/bin/hotswap
 hotswap install
 ```
 
-Homebrew can't set hotswap up itself, and the hooks run hotswap from `~/.local/bin/hotswap`, which the
-second line links to Homebrew's copy. After `brew upgrade hotswap`, run `hotswap install` again to restart
-the background service with the new version.
+Homebrew can't set hotswap up itself, so the second line does. After `brew upgrade hotswap`, run
+`hotswap install` again to restart the background service with the new version.
 
 **Windows** (PowerShell)
 
@@ -83,9 +81,10 @@ It puts `hotswap.exe` in `%LOCALAPPDATA%\Programs\hotswap`, adds that folder to 
 **By hand**
 
 Download the archive for your system from [the latest release](https://github.com/farhadzaidi/hotswap/releases/latest),
-check it against `SHA256SUMS`, put `hotswap` at `~/.local/bin/hotswap` (`hotswap.exe` at
-`%LOCALAPPDATA%\Programs\hotswap\hotswap.exe` on Windows), where the hooks run it from, and run
-`hotswap install` from there. To build it from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
+check it against `SHA256SUMS`, put `hotswap` in a folder on your `PATH` where it can stay, such as
+`~/.local/bin`, and run `hotswap install` from there. The hooks and the background service run hotswap
+from wherever you ran `install`; if you move it, run `hotswap install` again from its new place. To build
+it from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 A switch moves running Claude Code sessions to another account, which Claude Code would stop with "This
 session belongs to another account". So `install` sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` in
@@ -145,6 +144,7 @@ Usage: hotswap [app] <command>
                                   deletes your saved accounts.
   doctor                          Check the setup.
   help                            Show the commands.
+  --version                       Show hotswap's version.
 
 Apps: claude-code, claude-desktop, codex. Without an app, a command acts on every app.
 hotswap <app> alone lists that app.
@@ -169,7 +169,7 @@ which runs `hotswap uninstall` and then deletes the binary and the `PATH` line t
 irm https://github.com/farhadzaidi/hotswap/releases/latest/download/uninstall.ps1 | iex
 ```
 
-With Homebrew, run `hotswap uninstall`, delete `~/.local/bin/hotswap`, then `brew uninstall hotswap`.
+With Homebrew, run `hotswap uninstall`, then `brew uninstall hotswap`.
 
 ## How it works
 
@@ -184,6 +184,15 @@ hotswap is one program in three roles:
 [docs/architecture.md](docs/architecture.md) has the full picture, and [docs/spec.md](docs/spec.md)
 spells out every rule hotswap follows.
 
+## Privacy
+
+hotswap keeps your logins and everything it knows on your computer, and talks only to Anthropic and OpenAI,
+with your own logins. It sends no telemetry and checks for no updates. [PRIVACY.md](PRIVACY.md) has the details.
+
 ## Working on hotswap
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers setting up, building, testing, and the test machines.
+
+## License
+
+hotswap is released under the [MIT License](LICENSE).

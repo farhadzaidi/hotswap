@@ -10,7 +10,7 @@ use hotswap_adapters::{Env, FileVault, SystemClock, read_app_json};
 use hotswap_core::model::App;
 use hotswap_core::output::Printout;
 use hotswap_core::output::doctor::{
-    self, AppFacts, AppReport, ClaudeJson, Daemon, Fact, HookFacts, HotswapFacts, Section,
+    self, AppFacts, AppReport, ClaudeJson, Daemon, Fact, HookFacts, HotswapFacts, ProgramFacts, Section,
 };
 use hotswap_core::settings::Settings;
 use hotswap_core::setup::hook_files::{self, Platform, Program};
@@ -29,16 +29,15 @@ pub fn run(env: &Env, client: &Client, service: &impl BackgroundService, environ
     let loaded = local::settings(env);
     let paths = loaded.as_ref().map(|s| s.paths.clone()).unwrap_or_default();
     let (daemon, mut apps) = ask_daemon(client, environment);
-    let install_path = env.install_path();
-    let folder = install_path.parent();
+    let program = program(env).map_err(|error| error.to_string());
     let hotswap = HotswapFacts {
         version: String::from(env!("CARGO_PKG_VERSION")),
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
-        install_path: env.tilde(&install_path),
-        install_folder: folder.map(|folder| env.tilde(folder)).unwrap_or_default(),
-        installed: install_path.exists(),
-        on_path: folder.is_some_and(on_path),
+        program: program
+            .as_deref()
+            .map(|path| program_facts(env, Path::new(path)))
+            .map_err(Clone::clone),
         daemon,
         service: service.status(),
         key_in_folder_store: FileVault::key_in_folder_store(&env.folders),
@@ -54,7 +53,7 @@ pub fn run(env: &Env, client: &Client, service: &impl BackgroundService, environ
             app,
             version: version(env, app, &paths),
             setup_here: setup_here(app, &paths),
-            hooks: hook_facts(env, app),
+            hooks: hook_facts(env, app, &program),
             accounts: apps.remove(&app),
             claude_config: claude_config(env, app),
         };
@@ -144,22 +143,35 @@ fn daemon(reply: &Reply) -> Daemon {
     }
 }
 
-fn hook_facts(env: &Env, app: App) -> Fact<HookFacts> {
+/// Where this hotswap is, as `install` would name it in the hooks.
+fn program_facts(env: &Env, path: &Path) -> ProgramFacts {
+    let folder = path.parent();
+    ProgramFacts {
+        path: env.tilde(path),
+        folder: folder.map(|folder| env.tilde(folder)).unwrap_or_default(),
+        on_path: folder.is_some_and(on_path),
+    }
+}
+
+/// The app's hooks, judged against `program`, the path `install` would write in them from here.
+fn hook_facts(env: &Env, app: App, program: &Result<String, String>) -> Fact<HookFacts> {
     let Some(file) = hook_files(env).into_iter().find(|file| file.app == app) else {
         return Fact::NotApplicable;
     };
     let approved = (app == App::Codex).then(|| codex_hook_approved(env));
-    read_hooks(env, app, &file.path, approved).into()
+    program
+        .clone()
+        .and_then(|program| read_hooks(env, app, &file.path, &program, approved))
+        .into()
 }
 
 /// The app's hook file, as `hook_files::check` finds hotswap's hooks in it.
-fn read_hooks(env: &Env, app: App, path: &Path, approved: Option<bool>) -> Result<HookFacts, String> {
+fn read_hooks(env: &Env, app: App, path: &Path, program: &str, approved: Option<bool>) -> Result<HookFacts, String> {
     let shown = env.tilde(path);
-    let program = program(env).map_err(|error| error.to_string())?;
     let root = read_app_json(path)
         .map_err(|error| error.to_string())?
         .unwrap_or_default();
-    let check = hook_files::check(&root, app, Program::new(&program, Platform::CURRENT))
+    let check = hook_files::check(&root, app, Program::new(program, Platform::CURRENT))
         .map_err(|error| format!("{shown}: {error}"))?;
     Ok(HookFacts {
         file: shown,

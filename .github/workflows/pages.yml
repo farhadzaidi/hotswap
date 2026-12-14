@@ -1,0 +1,25 @@
+# Publishes site/, the download page, to https://farhadzaidi.github.io/hotswap/ with GitHub Pages, on
+# each push to main that changes it. Pages is turned on once, set to deploy from Actions:
+#   gh api -X POST repos/farhadzaidi/hotswap/pages -f build_type=workflow
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pages:
+    uses: farhadzaidi/ship/.github/workflows/pages.yml@023c9a6a8d95471f27a7c176049c5e9ee1c549b0 # v1
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      path: site

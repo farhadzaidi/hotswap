@@ -114,6 +114,7 @@ impl Machine {
         }
         machine.write_settings();
         machine.write_fakes();
+        Self::link_binary(&machine.install_folder());
         machine
     }
 
@@ -147,15 +148,24 @@ impl Machine {
         }
     }
 
-    /// Where `install` expects the binary, inside the temporary home.
+    /// Where the install script puts hotswap, inside the temporary home, which is on `PATH`. Every command
+    /// runs hotswap from there, through a link to the binary under test.
     pub fn install_folder(&self) -> PathBuf {
         self.home().join(".local/bin")
     }
 
-    /// Puts the binary under test at the install path, as `tools/install.sh` would.
-    pub fn install_binary(&self) {
-        fs::create_dir_all(self.install_folder()).unwrap();
-        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_hotswap"), self.install_folder().join("hotswap")).unwrap();
+    /// The hotswap every command runs.
+    pub fn hotswap(&self) -> PathBuf {
+        self.install_folder().join("hotswap")
+    }
+
+    /// Puts a link to the binary under test in `folder`, as a package manager links its copy into a folder
+    /// on `PATH`, and returns the link.
+    pub fn link_binary(folder: &Path) -> PathBuf {
+        let link = folder.join("hotswap");
+        fs::create_dir_all(folder).unwrap();
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_hotswap"), &link).unwrap();
+        link
     }
 
     pub fn claude_settings_path(&self) -> PathBuf {
@@ -176,7 +186,8 @@ impl Machine {
         fs::write(self.codex_home().join("config.toml"), approval).unwrap();
     }
 
-    fn bin(&self) -> PathBuf {
+    /// The folder on `PATH` with the fake `claude` and `codex`.
+    pub fn bin(&self) -> PathBuf {
         self.root().join("bin")
     }
 
@@ -266,9 +277,21 @@ esac
 
     /// The command for `hotswap` with these arguments, in this machine's environment only.
     pub fn command(&self, args: &str) -> Command {
-        let mut command = self.program(env!("CARGO_BIN_EXE_hotswap"));
+        let mut command = self.program(self.hotswap());
         command.args(args.split_whitespace());
         command
+    }
+
+    /// Runs `hotswap` by its name, as a person types it, with `folder` first on `PATH` and the install
+    /// folder left off it.
+    pub fn run_by_name(&self, folder: &Path, args: &str) -> Run {
+        let path = std::env::join_paths([folder, &self.bin(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        self.program("hotswap")
+            .env("PATH", path)
+            .args(args.split_whitespace())
+            .output()
+            .unwrap()
+            .into()
     }
 
     /// The command for any program, in this machine's environment only, as a host on it would run one.

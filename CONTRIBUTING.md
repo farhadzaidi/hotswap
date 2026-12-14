@@ -227,7 +227,8 @@ tools/install.sh                  # macOS or Linux, after each change
 ```
 
 `install.sh` builds a release binary, signs it on macOS, puts it at `~/.local/bin/hotswap`, and runs
-`hotswap install`, which writes the hooks and restarts the daemon through the background service.
+`hotswap install` from there, which points the hooks and the background service at that path and restarts
+the daemon through the service.
 Arguments go on to `hotswap install`, such as `--no-auto`. The build's output goes to
 `target/install-build.log`.
 

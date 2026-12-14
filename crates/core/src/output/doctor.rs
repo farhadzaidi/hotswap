@@ -131,11 +131,8 @@ pub struct HotswapFacts {
     /// The OS and CPU, as Rust names them: `macos`, `aarch64`.
     pub os: &'static str,
     pub arch: &'static str,
-    pub install_path: String,
-    /// The folder the install path is in, as shown.
-    pub install_folder: String,
-    pub installed: bool,
-    pub on_path: bool,
+    /// Where this hotswap is, as the hooks name it, or why it can't be named there.
+    pub program: Result<ProgramFacts, String>,
     pub daemon: Daemon,
     pub service: ServiceState,
     /// The vault key is a file in hotswap's folder store rather than in the OS's password store.
@@ -144,6 +141,16 @@ pub struct HotswapFacts {
     pub data_folder: String,
     /// The debug settings, or why `settings.json` didn't load.
     pub debug: Result<DebugSettings, String>,
+}
+
+/// Where this hotswap is: the path `install` writes in the hooks, run from here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramFacts {
+    /// The path, as shown.
+    pub path: String,
+    /// Its folder, as shown.
+    pub folder: String,
+    pub on_path: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,13 +245,15 @@ pub struct AppReport {
 /// The `hotswap` section. What passes and only says how hotswap works inside goes unsaid.
 pub fn hotswap_section(facts: &HotswapFacts) -> Section {
     let mut checks = Vec::new();
-    let (path, folder) = (&facts.install_path, &facts.install_folder);
-    checks.push(match (facts.installed, facts.on_path) {
-        (true, true) => pass(format!("installed at {path}")),
-        (true, false) => warn(format!("{folder} isn't on your PATH, so typing hotswap won't find it"))
-            .fix(format!("add {folder} to PATH in your shell's profile")),
-        (false, _) => fail(format!("hotswap isn't installed at {path}, so the hooks can't run"))
-            .fix("install it with tools/install.sh"),
+    checks.push(match &facts.program {
+        Ok(ProgramFacts {
+            path, on_path: true, ..
+        }) => pass(format!("installed at {path}")),
+        Ok(ProgramFacts { folder, .. }) => {
+            warn(format!("{folder} isn't on your PATH, so typing hotswap won't find it"))
+                .fix(format!("add {folder} to PATH in your shell's profile"))
+        }
+        Err(error) => fail(error.clone()),
     });
     let starts_at_login = facts.service == ServiceState::Installed { loaded: true };
     match &facts.daemon {
@@ -552,10 +561,11 @@ mod tests {
             version: String::from("0.1.0"),
             os: "linux",
             arch: "x86_64",
-            install_path: String::from("~/.local/bin/hotswap"),
-            install_folder: String::from("~/.local/bin"),
-            installed: true,
-            on_path: true,
+            program: Ok(ProgramFacts {
+                path: String::from("~/.local/bin/hotswap"),
+                folder: String::from("~/.local/bin"),
+                on_path: true,
+            }),
             daemon: Daemon::Running,
             service: ServiceState::Installed { loaded: true },
             key_in_folder_store: false,
@@ -687,35 +697,38 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_service_or_path_entry_only_warns_and_a_missing_binary_fails() {
+    fn a_missing_service_or_path_entry_only_warns_and_a_program_the_hooks_cant_name_fails() {
         let off_path = HotswapFacts {
-            on_path: false,
+            program: Ok(ProgramFacts {
+                path: String::from("/opt/homebrew/bin/hotswap"),
+                folder: String::from("/opt/homebrew/bin"),
+                on_path: false,
+            }),
             service: ServiceState::NotInstalled,
             ..healthy()
         };
         assert_eq!(
             hotswap_checks(&off_path),
             [
-                "  ! ~/.local/bin isn't on your PATH, so typing hotswap won't find it",
-                "      add ~/.local/bin to PATH in your shell's profile",
+                "  ! /opt/homebrew/bin isn't on your PATH, so typing hotswap won't find it",
+                "      add /opt/homebrew/bin to PATH in your shell's profile",
                 "  ✓ running",
                 "  ! hotswap won't start at login",
                 "      set that up with hotswap install",
             ]
         );
         assert!(passed(&[hotswap_section(&off_path)]));
-        let missing = HotswapFacts {
-            installed: false,
+        let misnamed = HotswapFacts {
+            program: Err(String::from(
+                "/tmp/hs must be named hotswap for hotswap to know its own hooks; rename it, then run it again",
+            )),
             ..healthy()
         };
         assert_eq!(
-            hotswap_checks(&missing)[..2],
-            [
-                "  ✗ hotswap isn't installed at ~/.local/bin/hotswap, so the hooks can't run",
-                "      install it with tools/install.sh",
-            ]
+            hotswap_checks(&misnamed)[..1],
+            ["  ✗ /tmp/hs must be named hotswap for hotswap to know its own hooks; rename it, then run it again"]
         );
-        assert!(!passed(&[hotswap_section(&missing)]));
+        assert!(!passed(&[hotswap_section(&misnamed)]));
     }
 
     #[test]
@@ -1221,7 +1234,7 @@ mod tests {
         });
         assert_eq!(render(&[ok, down.clone()]).last().unwrap(), "1 problem.");
         let missing = hotswap_section(&HotswapFacts {
-            installed: false,
+            program: Err(String::from("couldn't find hotswap's own path")),
             daemon: Daemon::NotRunning,
             ..healthy()
         });

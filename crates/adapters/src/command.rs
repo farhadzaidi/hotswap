@@ -65,6 +65,15 @@ pub fn program_to_run(program: &Path, search: &ProgramSearch) -> PathBuf {
     find_program(&[program.to_owned()], search).unwrap_or_else(|| program.to_owned())
 }
 
+/// The path the person started this program by, from its first argument `arg0`: the path it names, made
+/// absolute against `cwd`, or where `PATH` finds a bare name, as the shell did. `None` when that doesn't
+/// lead to `running`, this program itself, as when whatever started it gave it another first argument.
+pub fn ran_as(arg0: &OsStr, cwd: &Path, running: &Path, search: &ProgramSearch) -> Option<PathBuf> {
+    let found = hotswap_core::setup::program::absolute(&find_program(&[PathBuf::from(arg0)], search)?, cwd);
+    let same = fs::canonicalize(&found).ok()? == fs::canonicalize(running).ok()?;
+    same.then_some(found)
+}
+
 /// The extensions a program can be started by: a `.com` or `.exe` directly, a `.bat` or `.cmd` through
 /// cmd.exe. `PATHEXT` also lists script hosts (`.vbs`, `.js`), which can't start a program as itself.
 const RUNNABLE_EXTENSIONS: [&str; 4] = [".COM", ".EXE", ".BAT", ".CMD"];
@@ -212,6 +221,47 @@ mod tests {
         assert_eq!(
             find_among(&[PathBuf::from("claude")], Some(&path), &[]),
             Some(first.join("claude"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_path_the_person_ran_is_kept_only_when_it_leads_to_the_running_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cellar, bin, other) = (
+            dir.path().join("cellar"),
+            dir.path().join("bin"),
+            dir.path().join("other"),
+        );
+        for folder in [&cellar, &bin, &other] {
+            fs::create_dir(folder).unwrap();
+        }
+        let running = cellar.join("hotswap");
+        program_at(&running);
+        std::os::unix::fs::symlink(&running, bin.join("hotswap")).unwrap();
+        program_at(&other.join("hotswap"));
+        let search = |folders: &[&PathBuf]| ProgramSearch {
+            path: Some(std::env::join_paths(folders).unwrap()),
+            pathext: None,
+        };
+        let ran = |arg0: &OsStr, folders: &[&PathBuf]| ran_as(arg0, dir.path(), &running, &search(folders));
+
+        let link = bin.join("hotswap");
+        assert_eq!(ran(link.as_os_str(), &[]), Some(link.clone()), "a link, by its path");
+        assert_eq!(
+            ran(OsStr::new("hotswap"), &[&bin]),
+            Some(link.clone()),
+            "a link, found on PATH"
+        );
+        assert_eq!(
+            ran(OsStr::new("hotswap"), &[&other, &bin]),
+            None,
+            "PATH finds another hotswap first"
+        );
+        assert_eq!(
+            ran(OsStr::new("-hotswap"), &[&bin]),
+            None,
+            "a first argument that names nothing"
         );
     }
 

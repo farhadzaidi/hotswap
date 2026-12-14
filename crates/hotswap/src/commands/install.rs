@@ -1,7 +1,7 @@
 //! `install` and `uninstall`. They run in the command's process, because they set up and take down the
 //! daemon itself: the hooks that reach it, and the background service that runs it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hotswap_adapters::service::{BackgroundService, ServiceSpec};
 use hotswap_adapters::{Env, PasswordStore, read_app_json, write_app_json};
@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use crate::cli::InstallOptions;
 use crate::client::{Client, ClientError};
-use crate::local::{self, InstallPathError, codex_hook_approved, commands_not_found, hook_files, on_path, program};
+use crate::local::{self, ProgramPathError, codex_hook_approved, commands_not_found, hook_files, on_path, program};
 
 #[derive(Debug, Error)]
 pub enum InstallError {
@@ -32,7 +32,7 @@ pub enum InstallError {
         source: HookFileError,
     },
     #[error(transparent)]
-    InstallPath(#[from] InstallPathError),
+    Program(#[from] ProgramPathError),
     #[error("couldn't set up the background service: {0}")]
     Service(#[source] PortError),
     #[error("couldn't delete hotswap's files: {0}")]
@@ -59,7 +59,8 @@ pub enum HookFileError {
 }
 
 /// Writes the hooks, (re)starts the daemon through the service, applies `--no-auto`, saves each app's
-/// active login, and returns what to print, ending with the one-time steps left.
+/// active login, and returns what to print, ending with the one-time steps left. The hooks and the service
+/// run this program, from where it was run, so a rerun from another place moves them there.
 ///
 /// # Errors
 ///
@@ -94,7 +95,7 @@ pub fn install(
     }
     if !options.no_service {
         service
-            .install(&ServiceSpec::new(env.install_path(), env))
+            .install(&ServiceSpec::new(PathBuf::from(&program), env))
             .map_err(InstallError::Service)?;
     }
 
@@ -114,7 +115,7 @@ pub fn install(
         return Err(InstallError::Unexpected);
     };
 
-    let folder = env.install_path().parent().map(Path::to_path_buf).unwrap_or_default();
+    let folder = Path::new(&program).parent().map(Path::to_path_buf).unwrap_or_default();
     // The daemon already read the settings, so one that doesn't load now leaves the default paths.
     let paths = local::settings(env).map(|settings| settings.paths).unwrap_or_default();
     // The hooks are written whether or not an app is installed, so they work once it is.

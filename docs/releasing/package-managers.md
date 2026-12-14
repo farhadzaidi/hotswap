@@ -22,12 +22,12 @@ brew install farhadzaidi/tap/hotswap
 
 Homebrew installs the binary only, into its own folder. Setting hotswap up writes the hooks into the apps'
 settings and registers the background service, in the home folder, which a formula can't touch from
-Homebrew's sandbox. And the hooks and the service run hotswap from its install path,
-`~/.local/bin/hotswap`, whatever installed it. So the formula's caveats ask for two commands: one links the
-install path to Homebrew's copy (`opt/hotswap/bin/hotswap`, which follows each upgrade), and
-`hotswap install` sets hotswap up. After each `brew upgrade hotswap`, `hotswap install` again restarts the
-daemon with the new version; until then the old one keeps running, and `hotswap doctor` says it's another
-version. To remove it: `hotswap uninstall`, delete the link, then `brew uninstall hotswap`.
+Homebrew's sandbox. So the formula's caveats ask for `hotswap install`. Run by its name, hotswap is
+Homebrew's `bin/hotswap` link, and `install` points the hooks and the service at that link, which keeps its
+path across upgrades (the spec's `INST-02`). After each `brew upgrade hotswap`, `hotswap install` again
+restarts the daemon with the new version; until then the old one keeps running, and `hotswap doctor` says
+it's another version. To remove it: `hotswap uninstall`, then `brew uninstall hotswap`. The formula's test
+checks that `hotswap --version` prints `hotswap <the formula's version>`.
 
 ## The publishing token
 

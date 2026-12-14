@@ -95,14 +95,17 @@ impl Machine {
         format!(r"\\.\pipe\hotswap-{USER}-{tag}")
     }
 
+    /// The binary under test, where cargo puts it: beside the folder of this test program, wherever both
+    /// were copied.
+    fn binary() -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        exe.parent().unwrap().parent().unwrap().join("hotswap.exe")
+    }
+
     /// `hotswap` with these arguments, split on spaces, in this machine's environment only.
     fn command(&self, args: &str) -> Command {
         let home = self.home();
-        // The binary is where cargo puts it, beside the folder of this test program, wherever both were
-        // copied.
-        let exe = std::env::current_exe().unwrap();
-        let binary = exe.parent().unwrap().parent().unwrap().join("hotswap.exe");
-        let mut command = Command::new(binary);
+        let mut command = Command::new(Self::binary());
         command
             .args(args.split_whitespace())
             .env_clear()
@@ -244,13 +247,13 @@ fn the_hook_client_answers_quietly_with_or_without_a_daemon() {
 }
 
 #[test]
-fn install_writes_hooks_that_run_the_installed_program_without_shell_quoting_trouble() {
+fn install_writes_hooks_that_run_the_program_it_ran_as_without_shell_quoting_trouble() {
     let machine = Machine::new();
 
     let install = machine.run("install --no-service");
 
     assert!(install.status.success(), "{install:?}");
-    let program = machine.home().join(r"AppData\Local\Programs\hotswap\hotswap.exe");
+    let program = Machine::binary();
     let read = |path: PathBuf| -> Value { serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap() };
     let claude = read(machine.home().join(r".claude\settings.json"));
     assert_eq!(

@@ -66,8 +66,8 @@ from_homebrew() {
     return 1
 }
 
-# Deletes the binary at the install path: install.sh's copy, or the link the Homebrew caveats
-# make to Homebrew's.
+# Deletes the binary at the install path: install.sh's copy, or a link to Homebrew's that older
+# Homebrew caveats asked for.
 remove_program() {
     local program="$install_dir/$app_command"
     if [[ -e "$program" || -L "$program" ]]; then

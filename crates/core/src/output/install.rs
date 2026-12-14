@@ -24,6 +24,7 @@ pub struct Installed<'a> {
     pub commands_not_found: Vec<App>,
     /// The install folder, as shown, when it isn't on `PATH`.
     pub missing_from_path: Option<String>,
+    /// Codex's `config.toml` holds an approval of hotswap's hook, which may predate the hook it wrote.
     pub codex_hook_approved: bool,
     /// The user whose services stop while they are logged out (Linux lingering off), when it is so.
     pub stops_at_logout: Option<String>,
@@ -163,7 +164,9 @@ fn steps(installed: &Installed<'_>, present: &[(App, &AppEntry)]) -> Vec<String>
     if let Some(folder) = &installed.missing_from_path {
         steps.push(format!("Add {folder} to PATH."));
     }
-    if !installed.codex_hook_approved && has(App::Codex) {
+    // Codex approves a hook's exact command, so a hook `install` just changed needs approving again.
+    let codex_approved = installed.codex_hook_approved && !installed.hooks_changed.contains(&App::Codex);
+    if !codex_approved && has(App::Codex) {
         steps.push(format!("Approve hotswap's hook in Codex: {}.", approve_codex_hook()));
     }
     // A session that is already running has the hooks unless they just changed.
@@ -331,6 +334,27 @@ mod tests {
                 "",
                 "Left to do:",
                 "  1. Add each account you want to switch between: hotswap codex login",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_codex_hook_install_just_changed_needs_approving_again_whatever_codex_approved_before() {
+        let mut apps = apps(Some((api::SetupProblemCode::NotAvailable, "not available on this OS")));
+        for app in [0, 2] {
+            apps[app].accounts = vec![account("work"), account("home")];
+        }
+        let moved = Installed {
+            hooks_changed: vec![App::Codex],
+            codex_hook_approved: true,
+            ..first_install(&apps, vec![])
+        };
+        assert_eq!(
+            after_hooks(&moved)[3..],
+            [
+                "",
+                "Left to do:",
+                "  1. Approve hotswap's hook in Codex: start codex and accept the prompt, or type /hooks.",
             ]
         );
     }

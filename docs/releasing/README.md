@@ -89,9 +89,9 @@ by them.
 
 | File | What it is |
 | --- | --- |
-| `hotswap-{v}-macos-universal.tar.gz` | The universal binary, signed and notarized, and the README, in a folder named like the archive |
-| `hotswap-{v}-linux-x86_64.tar.gz`, `hotswap-{v}-linux-aarch64.tar.gz` | The Linux binary and the README, the same way |
-| `hotswap-{v}-windows-x64.zip`, `hotswap-{v}-windows-arm64.zip` | `hotswap.exe` and the README, the same way |
+| `hotswap-{v}-macos-universal.tar.gz` | The universal binary, signed and notarized, the README, and LICENSE, in a folder named like the archive |
+| `hotswap-{v}-linux-x86_64.tar.gz`, `hotswap-{v}-linux-aarch64.tar.gz` | The Linux binary, the README, and LICENSE, the same way |
+| `hotswap-{v}-windows-x64.zip`, `hotswap-{v}-windows-arm64.zip` | `hotswap.exe`, the README, and LICENSE, the same way |
 | `install.sh`, `install.ps1` | The install scripts, which the README runs from the latest release |
 | `uninstall.sh`, `uninstall.ps1` | The uninstall scripts, the same way |
 | `SHA256SUMS` | The SHA-256 of every file above |
@@ -100,13 +100,15 @@ by them.
 
 `install.sh` (macOS and Linux) and `install.ps1` (Windows) find the latest version from the name of the
 macOS archive in `SHA256SUMS`, download the archive for the computer they run on, check it against
-`SHA256SUMS`, and put hotswap at its install path: `~/.local/bin/hotswap`, or
-`%LOCALAPPDATA%\Programs\hotswap\hotswap.exe`. That's where the hooks and the background service run it
-from, so it's the only place they put it. When the folder isn't on `PATH`, `install.sh` asks before adding
-one marked line to the shell's startup file, and `install.ps1` adds it to the user's `Path`.
+`SHA256SUMS`, and put hotswap at `~/.local/bin/hotswap`, or `%LOCALAPPDATA%\Programs\hotswap\hotswap.exe`,
+in place of the copy there, if any. They ask that copy for its version with `hotswap --version`, to say
+`Updated hotswap 0.1.0 → 0.2.0`, or that it's already up to date, with nothing to download. When the folder
+isn't on `PATH`, `install.sh` asks before adding one marked line to the shell's startup file, and
+`install.ps1` adds it to the user's `Path`.
 
-Then they run `hotswap install`, so one command sets everything up, and an update restarts the daemon
-with the new binary. `run_setup` in `install.sh` and `$RunSetup` in `install.ps1` turn that off for
+Then they run `hotswap install` from there, which points the hooks and the background service at that
+path, so one command sets everything up, and an update restarts the daemon with the new binary.
+`run_setup` in `install.sh` and `$RunSetup` in `install.ps1` turn that off for
 everyone; `--no-setup` (`-NoSetup`) skips it for one run. They leave a copy from Homebrew to
 `brew upgrade`.
 

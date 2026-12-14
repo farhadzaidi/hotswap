@@ -4,6 +4,7 @@ description = "The real implementations of the engine's ports: the OS, the apps'
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

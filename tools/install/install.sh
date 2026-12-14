@@ -9,9 +9,9 @@
 #   --no-modify-path    never offer to add ~/.local/bin to PATH; print the line instead
 #
 # It downloads the latest release's archive for this computer into a temporary folder, checks it
-# against the release's SHA256SUMS, and puts hotswap at ~/.local/bin/hotswap, the path its hooks and
-# background service run it from. Then it runs `hotswap install`, which writes the hooks and starts the
-# daemon through the background service, or after an update restarts it with the new version. Run
+# against the release's SHA256SUMS, and puts hotswap at ~/.local/bin/hotswap. Then it runs `hotswap
+# install` from there, which points the hooks and the background service at that path and starts the
+# daemon through the service, or after an update restarts it with the new version. Run
 # again, it updates the same way, or says it's up to date. A copy from Homebrew is left to
 # `brew upgrade`. When ~/.local/bin isn't on PATH, it asks before adding one marked line to the
 # shell's startup file, which uninstall.sh removes.
@@ -39,8 +39,8 @@ linux_tarball='hotswap-{version}-linux-{arch}.tar.gz'
 # The glibc of Ubuntu 22.04, which the Linux builds are made on; older systems can't run them.
 minimum_glibc=2.35
 
-# hotswap's install path: the hooks and the background service run it from here, whatever
-# installed it, so this is the one place it goes.
+# Where hotswap goes. `hotswap install`, run from here, points the hooks and the background service
+# here, so an update in place keeps them.
 install_dir="$HOME/.local/bin"
 
 # Homebrew's name for hotswap's formula.
@@ -56,9 +56,10 @@ run_setup=true
 path_marker="added by the $app_command installer"
 # ==== End of configuration =======================================================
 
-# Prints the version of an installed hotswap at $1, or nothing.
+# Prints the version of an installed hotswap at $1, from its `hotswap <version>` line, or nothing
+# for a copy too old to have --version.
 installed_cli_version() {
-    "$1" --version 2>/dev/null | sed -n 's/.*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1
+    "$1" --version 2>/dev/null | sed -n "1s/^$app_command \([0-9][0-9.]*\)\$/\1/p"
 }
 
 say() {
@@ -104,7 +105,7 @@ download() {
 stop_if_current() {
     [ -n "$1" ] || return 0
     if [ "$1" = "$version" ]; then
-        say "$app_name $version is already installed, the latest release."
+        say "$app_name $version is already up to date."
         exit 0
     fi
     if older "$version" "$1"; then
@@ -211,14 +212,14 @@ check_linux() {
     return 0
 }
 
-# Unpacks archive $1 and puts its hotswap at the install path, copied beside it and renamed over
+# Unpacks archive $1 and puts its hotswap in the install folder, copied beside it and renamed over
 # it, so a running daemon or hook never sees half a binary. Stops when the same build is there.
 install_binary() {
     tar -xzf "$work/$1" -C "$work" || fail "Couldn't unpack $1."
     new="$work/${1%.tar.gz}/$app_command"
     [ -f "$new" ] || fail "$1 doesn't hold $app_command where expected."
     if [ -z "$installed" ] && cmp -s "$new" "$program"; then
-        say "$app_name $version is already installed, the latest release."
+        say "$app_name $version is already up to date."
         exit 0
     fi
     mkdir -p "$install_dir" || fail "Couldn't make $install_dir."
@@ -300,7 +301,7 @@ main() {
     [ -e "$program" ] && existed=true
     install_binary "$file"
     if [ -n "$installed" ]; then
-        say "Updated $app_name from $installed to $version."
+        say "Updated $app_name $installed → $version."
     elif $existed; then
         say "Updated $app_name to $version."
     else

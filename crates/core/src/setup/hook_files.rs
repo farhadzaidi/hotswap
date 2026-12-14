@@ -182,7 +182,7 @@ fn is_hotswap_command(command: &str) -> bool {
     is_hotswap_program(&program) && rest.split_whitespace().next() == Some(HOOK_COMMAND)
 }
 
-fn is_hotswap_program(path: &str) -> bool {
+pub(crate) fn is_hotswap_program(path: &str) -> bool {
     PROGRAM_NAMES.contains(&path.rsplit(['/', '\\']).next().unwrap_or_default())
 }
 

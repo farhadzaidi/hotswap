@@ -4,22 +4,27 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use hotswap_adapters::{Env, FileStore, codex_config};
+use hotswap_adapters::{Env, FileStore, codex_config, ran_as};
 use hotswap_core::model::App;
 use hotswap_core::output::absence_here;
 use hotswap_core::output::doctor::Version;
 use hotswap_core::paths::PATH_VAR;
 use hotswap_core::session;
 use hotswap_core::settings::{Paths, Settings};
+use hotswap_core::setup::program::{self, ProgramError};
 use hotswap_core::setup::{self, hook_files};
 use hotswap_engine::state::{self, LoadError};
 use hotswap_protocol::request::Environment;
 use thiserror::Error;
 
-/// The installed binary's path isn't valid UTF-8, which a command in a JSON file must be.
+/// Why the path the hooks and the service run hotswap by can't be had.
 #[derive(Debug, Error)]
-#[error("the install path {0} isn't valid UTF-8")]
-pub struct InstallPathError(PathBuf);
+pub enum ProgramPathError {
+    #[error("couldn't find hotswap's own path: {0}")]
+    Unknown(#[source] std::io::Error),
+    #[error(transparent)]
+    Program(#[from] ProgramError),
+}
 
 /// The settings, or the defaults when there is no file yet.
 ///
@@ -69,14 +74,20 @@ pub fn hook_files(env: &Env) -> [HookFile; 2] {
     ]
 }
 
-/// The installed binary's path as the hook commands name it.
+/// The path the hooks and the background service run hotswap by: the one this command was run by, as
+/// `core` chooses it.
 ///
 /// # Errors
 ///
-/// Returns an error when the path isn't valid UTF-8, which a command in a JSON file must be.
-pub fn program(env: &Env) -> Result<String, InstallPathError> {
-    let path = env.install_path();
-    path.to_str().map(str::to_owned).ok_or(InstallPathError(path))
+/// Returns an error when this program's own path can't be found, or can't be named in a hook.
+pub fn program(env: &Env) -> Result<String, ProgramPathError> {
+    let running = std::env::current_exe().map_err(ProgramPathError::Unknown)?;
+    // Without a working folder, a relative path the person ran can't be found, and the running path stands.
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let ran = std::env::args_os()
+        .next()
+        .and_then(|arg0| ran_as(&arg0, &cwd, &running, &env.program_search()));
+    Ok(program::hook_program(ran.as_deref(), &running, &cwd)?)
 }
 
 /// Whether Codex has approved hotswap's hook. A `config.toml` that can't be read approves nothing.

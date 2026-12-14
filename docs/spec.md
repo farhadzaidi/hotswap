@@ -1016,8 +1016,9 @@ session until you answer it. So hotswap switches before the active account reach
 - **CODEX-07** Codex runs a hook only after you approve its exact command. Codex records the approval
   in `config.toml` under `[hooks.state]`, in keys like `"<hooks.json path>:stop:0:0"`: the hook file, the
   event, and the hook's place. One
-  approval covers every Codex account. hotswap's hook command never changes (`INST-02`), so a rebuild
-  never asks again.
+  approval covers every Codex account. hotswap's hook command stays the same while hotswap is run from
+  the same path (`INST-02`), so a rebuild or an upgrade never asks again; `install` run from another path
+  changes the command, and so asks for the approval again (`INST-01`).
 - **CODEX-08** Codex runs no `Stop` hook for a turn that fails at a usage limit, such as when the
   workspace is out of credits. The limit marker in the thread's rollout is then the only sign. So the
   daemon also watches the rollouts:
@@ -1112,6 +1113,7 @@ session until you answer it. So hotswap switches before the active account reach
   | `uninstall [--purge]` | Remove hooks and the background service (`INST-04`). `--purge` also deletes the saved accounts. |
   | `doctor` | Check the setup (`INST-05`). |
   | `help` | Show the commands. |
+  | `--version` | Print `hotswap <version>`, this build's version; `-V` too (`CLI-03`). |
 
   `hotswap daemon` runs the daemon in the foreground, `hotswap hook <app> <event>` is the hook client,
   and `hotswap api endpoint [--start]` tells hosts where the daemon listens (`API-02`). `help` lists none
@@ -1123,6 +1125,8 @@ session until you answer it. So hotswap switches before the active account reach
   pager that quit, is not. An error that can't be written to standard error goes unsaid, and the command
   still exits with its code.
 - **CLI-03** `help` works on any machine and needs no daemon. `hotswap` with no arguments prints the help.
+  `--version` (or `-V`) likewise prints one line, `hotswap <version>`, the version this binary was built
+  as, such as `hotswap 0.1.0`; the install scripts and the Homebrew formula read it.
 - **CLI-04** Every other command talks to the daemon. If no daemon answers, the command starts it,
   through the background service when it is installed for this home (`DMN-08`) and directly otherwise,
   and then tries again.
@@ -1768,9 +1772,10 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
      is, `<app>: couldn't tell which account is signed in, so it isn't saved yet; check again with
      hotswap <app> list`;
   4. prints the steps left, in order, leaving out what concerns an absent app:
-     - add the install folder to `PATH`, if it is missing;
-     - approve hotswap's hook in Codex, if Codex hasn't: `start codex and accept the prompt, or type
-       /hooks`;
+     - add the program's folder (`INST-02`) to `PATH`, if it is missing;
+     - approve hotswap's hook in Codex, if Codex hasn't, or if `install` just changed Codex's hook file,
+       since Codex approves a hook's exact command (`CODEX-07`): `start codex and accept the prompt, or
+       type /hooks`;
      - start a new Claude Code session, so it loads the hooks, only when `install` changed
        `~/.claude/settings.json`: a session already running has the hooks otherwise;
      - add each account to switch between (`SIGNIN`), naming `hotswap <app> login` for each app that
@@ -1779,16 +1784,29 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
      (lingering is off) and the background service was installed, ends with an unnumbered note:
      `Optional: to keep switching while you're logged out (over SSH, say), run sudo loginctl
      enable-linger <user>`. A lingering state `loginctl` can't report adds no note.
-- **INST-02** A hook's command is `<install path> hook <app> <event>`, with the path quoted for the shell
-  when it needs quoting. The events are `stop-failure` and `stop` for Claude Code, and `stop` for Codex.
-  The install path never changes between builds, so the command stays the same.
+- **INST-02** The hooks and the background service run hotswap by the path `install` was run by, so
+  hotswap works wherever it was put, with no fixed install path. That path is:
+  - the path the person ran, when it leads to the running program: the path the command's first argument
+    names, made absolute, or for a bare name, where `PATH` finds it. A link stays a link, because a link
+    is what stays put: Homebrew's `bin/hotswap` keeps its path across `brew upgrade` while the file it
+    leads to moves to each version's own folder;
+  - otherwise, the running program's own path, as the OS reports it.
+
+  The program must be named `hotswap` (`hotswap.exe` on Windows), the name hotswap knows its own hook
+  entries by; `install` refuses another name: `<path> must be named hotswap for hotswap to know its own
+  hooks; rename it, then run it again`. A path that isn't valid UTF-8 is refused too. Running `install`
+  again from another path moves every hook and the service there.
+
+  A hook's command is `<program> hook <app> <event>`, with the path quoted for the shell when it needs
+  quoting. The events are `stop-failure` and `stop` for Claude Code, and `stop` for Codex. The path
+  stays the same between builds and upgrades installed in the same place, so the command does too.
 
   On Windows, Claude Code runs a command in Git Bash when it is installed and in PowerShell otherwise,
-  so its hooks give the install path as `command` and `hook <app> <event>` as `args`, which it runs
+  so its hooks give the program's path as `command` and `hook <app> <event>` as `args`, which it runs
   without a shell. Codex runs a command in PowerShell there, so its hook is
-  `& '<install path>' hook codex stop`, with each single quote in the path doubled.
+  `& '<program>' hook codex stop`, with each single quote in the path doubled.
 - **INST-03** `tools/install.sh` builds a release binary, signs it ad hoc on macOS (`PLAT-05`), copies
-  it to the install path, runs `hotswap install`, and restarts the daemon.
+  it to `~/.local/bin/hotswap`, runs `hotswap install` from there, and restarts the daemon.
 - **INST-04** `hotswap uninstall`:
   - removes hotswap's hook entries. It keeps the other commands in a group, drops groups and events
     left empty, and drops the `hooks` key when nothing is left;
@@ -1851,8 +1869,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   Each section's heading, then a blank line, then its lines; a blank line between sections; and last,
   the number of failures: `No problems.`, `1 problem.`, or `<n> problems.`
   - **hotswap section**, headed `hotswap <version> · <OS> <architecture>`:
-    - the install path: `✓ installed at <path>`; a folder missing from `PATH` warns, with the line to
-      add it; a missing binary fails, with `tools/install.sh`;
+    - where this hotswap is, as `install` would name it from here (`INST-02`): `✓ installed at <path>`;
+      a folder missing from `PATH` warns, with the line to add it; a program the hooks can't name fails,
+      with the reason;
     - the daemon and the background service: `✓ running, and starts at login` when both are so, else
       each on its own line. A daemon that isn't running fails, with `hotswap list` to start it. A daemon
       that speaks another API version, lacks a capability the CLI needs (`API-15`), or answers what the
@@ -1871,7 +1890,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     Otherwise:
     - its setup problem, which fails in the problem's own words, which say the fix;
     - the hooks: `✓ hooks installed` when they are present, current, run, and approved. A hook is
-      current when it has the same command, matcher, `asyncRewake`, and timeout as `install` writes.
+      current when it has the same command, matcher, `asyncRewake`, and timeout as `install` run from
+      here writes, so hooks that run hotswap from another path are out of date.
       Missing or outdated hooks fail, with `hotswap install`; `disableAllHooks` in Claude Code's
       settings fails; a Codex hook Codex hasn't approved fails, with how to approve it;
     - the saved accounts and the one in use, in one line: `✓ 3 saved accounts, using side`. Fewer than
@@ -1980,7 +2000,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 
   | | macOS | Linux | Windows |
   | --- | --- | --- | --- |
-  | Install path | `~/.local/bin/hotswap` | `~/.local/bin/hotswap` | `%LOCALAPPDATA%\Programs\hotswap\hotswap.exe` |
+  | Where the install scripts put it (`INST-02`) | `~/.local/bin/hotswap` | `~/.local/bin/hotswap` | `%LOCALAPPDATA%\Programs\hotswap\hotswap.exe` |
   | Settings | `~/Library/Application Support/hotswap/` | `~/.config/hotswap/` | `%APPDATA%\hotswap\` |
   | State, vault, log | `~/Library/Application Support/hotswap/` | `~/.local/share/hotswap/` | `%LOCALAPPDATA%\hotswap\` |
   | Socket | in the state folder | `$XDG_RUNTIME_DIR/hotswap.sock`, else the state folder | `\\.\pipe\hotswap-<user>` |
