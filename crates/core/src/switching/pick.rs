@@ -532,6 +532,19 @@ mod tests {
     }
 
     #[test]
+    fn a_near_tie_with_the_best_account_can_pass_over_the_other_apps_account_ranked_between_them() {
+        // b is best; d is the other app's account, with no usage, so it ranks as 20; c is within 10 points
+        // of b and resets first, so it wins, though d has the more room before its 20 points.
+        let logins = [
+            login("a", 100.0, 0.0),
+            resetting("b", 17.0, 140),
+            resetting("c", 21.0, 30),
+            other_app(login("d", 0.0, 0.0)),
+        ];
+        assert_eq!(chosen(&logins, "a", None).as_deref(), Some("c"));
+    }
+
+    #[test]
     fn among_near_ties_the_account_whose_weekly_window_resets_first_wins() {
         let pick = |b: Candidate, c: Candidate| chosen(&[login("a", 100.0, 0.0), b, c], "a", Some(90));
         assert_eq!(
@@ -948,15 +961,26 @@ mod tests {
                 && let Some(chosen_usage) = chosen.usage
             {
                 let chosen_peak = chosen_usage.peak(now());
+                // A near tie is measured from the best account by the ranking, which counts the other app's
+                // account as fuller, and only an account that isn't the other app's can be that best.
+                let ranked = |l: &Candidate| {
+                    l.usage
+                        .map(|u| u.peak(now()) + if l.other_app { OTHER_APP_POINTS } else { 0.0 })
+                };
+                let best = rivals(&logins, current)
+                    .filter_map(|l| ranked(l).map(|peak| (peak, l.other_app)))
+                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let near_tie = !chosen.other_app
+                    && chosen_peak <= NEAR_TIE_MAX_PERCENT
+                    && best.is_some_and(|(best, other_app)| {
+                        !other_app && best <= NEAR_TIE_MAX_PERCENT && chosen_peak - best <= NEAR_TIE_POINTS
+                    });
                 for rival in rivals(&logins, current).filter(|l| l.usage.is_some()) {
                     let peak = rival.usage.map_or(0.0, |u| u.peak(now()));
                     if peak >= chosen_peak {
                         continue;
                     }
                     let spared = rival.other_app && peak + OTHER_APP_POINTS >= chosen_peak;
-                    let near_tie = !chosen.other_app
-                        && chosen_peak <= NEAR_TIE_MAX_PERCENT
-                        && chosen_peak - peak <= NEAR_TIE_POINTS;
                     prop_assert!(spared || near_tie, "{rival:?} has more room than {chosen:?}");
                 }
             }
