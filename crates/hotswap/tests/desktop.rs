@@ -75,7 +75,7 @@ fn login_refuses_and_changes_nothing_when_it_cannot_save_the_current_login() {
     assert_eq!(run.code, Some(1), "{run:?}");
     assert!(
         run.stderr
-            .contains("claude-desktop: hotswap couldn't save the current login, so it changed nothing."),
+            .contains("claude-desktop: couldn't save the current login, so nothing changed"),
         "{run:?}"
     );
     assert_eq!(homes.claude_desktop_entries(), stranger);
