@@ -177,7 +177,7 @@ impl Client {
     ///
     /// Returns an error when the daemon can't be asked to stop, or doesn't.
     pub fn shut_down(&self) -> Result<bool, ClientError> {
-        if self.call_if_running(&Request::DaemonShutdown)?.is_none() {
+        if !asked_to_stop(self.call_if_running(&Request::DaemonShutdown))? {
             return Ok(false);
         }
         // The daemon lets go of its lock only as its process ends; until then a new one would find it
@@ -232,6 +232,23 @@ impl Client {
     /// Connects to the daemon, or `None` when none listens.
     fn connect(&self) -> Result<Option<Stream>, ClientError> {
         endpoint::connect(&self.address).map_err(ClientError::Connect)
+    }
+}
+
+/// Whether a daemon was running to be asked to stop. One already stopping, such as one its service manager
+/// just stopped, can answer that it is stopping, or take the connection and close it unanswered: it is
+/// going either way.
+fn asked_to_stop(asked: Result<Option<Reply>, ClientError>) -> Result<bool, ClientError> {
+    match asked {
+        Ok(reply) => Ok(reply.is_some()),
+        Err(ClientError::Closed) => Ok(true),
+        Err(ClientError::Refused(error)) if error.code == ErrorCode::ShuttingDown => Ok(true),
+        Err(ClientError::Frame(FrameError::Io(error)))
+            if matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) =>
+        {
+            Ok(true)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -407,6 +424,25 @@ mod tests {
             "{reply:?}"
         );
         server.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_already_stopping_counts_as_stopping_when_asked_to_stop() {
+        let (client, daemon) = Stream::pair().unwrap();
+        drop(daemon);
+        assert!(asked_to_stop(exchange(client, &Request::DaemonShutdown).map(Some)).unwrap());
+        let stopping = ApiError {
+            code: ErrorCode::ShuttingDown,
+            message: String::from("the daemon stopped before it answered"),
+            details: None,
+        };
+        assert!(asked_to_stop(Err(ClientError::Refused(stopping))).unwrap());
+        assert!(!asked_to_stop(Ok(None)).unwrap());
+        assert!(matches!(
+            asked_to_stop(Err(ClientError::OtherVersion)),
+            Err(ClientError::OtherVersion)
+        ));
     }
 
     /// A service manager that only records what it was asked.

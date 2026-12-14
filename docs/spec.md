@@ -1819,6 +1819,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     answers that it has no such service. A lookup that fails another way, such as one that is refused,
     doesn't count as that answer. A daemon of another version can't be asked to stop, so `uninstall` names
     the command that stops it: `pkill -f 'hotswap daemon'`, or on Windows `taskkill /f /im hotswap.exe`.
+    A daemon that answers that it is stopping, or closes the connection without answering, as one the
+    service manager is stopping does, is already stopping, so `uninstall` waits for it to end and goes on.
 
   `--purge` also deletes the vault key, every saved login, and hotswap's files, in that order: without
   the key a saved login left behind can't be opened, and when the key can't be deleted, nothing is, so
