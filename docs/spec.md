@@ -1026,8 +1026,9 @@ session until you answer it. So hotswap switches before the active account reach
     id>.jsonl`, where the thread ID is a UUID. A thread keeps writing to the folder of the day it
     started.
   - The daemon watches `$CODEX_HOME/sessions` and every folder below it, or the nearest folder that
-    exists until it appears (`LOGIN-03`). It gathers the files written for a second, then reads the
-    last 200 KB of each rollout among them.
+    exists until it appears (`LOGIN-03`). When it appears, the files already in it count as written,
+    since a rollout written before the watch moved there made no event of its own. It gathers the files
+    written for a second, then reads the last 200 KB of each rollout among them.
   - It acts on a rollout's latest limit marker when the marker is no more than 2 minutes old and not
     handled yet (`CODEX-01`). So a daemon start, or a rollout written again after a pause, never acts
     on an old limit.
