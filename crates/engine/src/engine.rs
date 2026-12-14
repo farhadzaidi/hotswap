@@ -6,8 +6,9 @@ use std::rc::Rc;
 
 use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::output::messages;
-use hotswap_core::paths::{SETTINGS_FILE, STATE_FILE};
+use hotswap_core::paths::STATE_FILE;
 use hotswap_core::refusal::Refusal;
+use hotswap_core::service::CallError;
 use hotswap_core::settings::Settings;
 use hotswap_core::time::shift;
 use hotswap_protocol::request::Request;
@@ -73,6 +74,12 @@ pub(crate) enum Failure {
         #[source]
         source: LoginError,
     },
+    #[error("couldn't {what}: {source}")]
+    Call {
+        what: &'static str,
+        #[source]
+        source: CallError,
+    },
     /// Something the state names is gone, such as a saved login missing from the vault.
     #[error("couldn't {what}: it is missing")]
     Missing { what: &'static str },
@@ -82,7 +89,10 @@ impl Failure {
     /// What the engine was doing, for the client's message.
     pub(crate) fn what(&self) -> &'static str {
         match self {
-            Failure::Port { what, .. } | Failure::Login { what, .. } | Failure::Missing { what } => what,
+            Failure::Port { what, .. }
+            | Failure::Login { what, .. }
+            | Failure::Call { what, .. }
+            | Failure::Missing { what } => what,
         }
     }
 }
@@ -100,6 +110,10 @@ impl EngineError {
 
     pub(crate) fn login(what: &'static str) -> impl FnOnce(LoginError) -> Self {
         move |source| EngineError::Failed(Failure::Login { what, source })
+    }
+
+    pub(crate) fn call(what: &'static str) -> impl FnOnce(CallError) -> Self {
+        move |source| EngineError::Failed(Failure::Call { what, source })
     }
 
     pub(crate) fn missing(what: &'static str) -> Self {
@@ -132,8 +146,9 @@ pub struct Engine<P: Ports> {
     pub(crate) stopping: bool,
     /// Where the watches the engine starts while it runs report, once it has started.
     events: Option<EventSender>,
-    /// The transcripts watched now, of the sessions whose wakes the engine holds.
-    watched_transcripts: Vec<PathBuf>,
+    /// The transcripts watched now, of the sessions whose wakes the engine holds, or `None` after the
+    /// watcher failed, which may leave some of a set watched.
+    watched_transcripts: Option<Vec<PathBuf>>,
     /// When the engine last tried to renew each saved login before it expires. Not saved: after a restart a
     /// login only comes due again sooner.
     pub(crate) renewals_tried: BTreeMap<AccountKey, Timestamp>,
@@ -146,17 +161,21 @@ impl<P: Ports> Engine<P> {
     ///
     /// Returns an error when a file can't be read, is malformed, or is from a newer hotswap.
     pub fn load(ports: P) -> Result<Self, LoadError> {
-        let store = ports.store();
-        let read = |file, name| {
-            store
-                .load(file)
-                .map_err(|source| LoadError::Read { file: name, source })
-        };
-        let settings = match read(StoreFile::Settings, SETTINGS_FILE)? {
-            Some(bytes) => state::decode_settings(&bytes)?,
-            None => Settings::default(),
-        };
-        let saved_state = read(StoreFile::State, STATE_FILE)?;
+        let settings = state::load_settings(ports.store())?;
+        Self::load_with(ports, settings)
+    }
+
+    /// Loads state through the store, with settings already loaded, so ports built from those settings
+    /// and the engine never disagree about them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `state.json` can't be read, is malformed, or is from a newer hotswap.
+    pub fn load_with(ports: P, settings: Settings) -> Result<Self, LoadError> {
+        let saved_state = ports.store().load(StoreFile::State).map_err(|source| LoadError::Read {
+            file: STATE_FILE,
+            source,
+        })?;
         let state = match &saved_state {
             Some(bytes) => state::decode_state(bytes)?,
             None => State::default(),
@@ -176,7 +195,7 @@ impl<P: Ports> Engine<P> {
             run_id,
             stopping: false,
             events: None,
-            watched_transcripts: Vec::new(),
+            watched_transcripts: Some(Vec::new()),
             renewals_tried: BTreeMap::new(),
         };
         // A state.json from an older hotswap differs from what this build would write, so the first save
@@ -370,7 +389,9 @@ impl<P: Ports> Engine<P> {
     }
 
     /// Watches the transcripts of the sessions whose wakes are held, and no others, so a session that notices
-    /// the switch wakes at once (`autoswap::wake`). The watcher hears of the set only when it changed.
+    /// the switch wakes at once (`autoswap::wake`). The watcher hears of the set only when it changed, and
+    /// again after a step where it couldn't take it, even when the set is then empty, since a failed call
+    /// may have left part of it watched.
     fn watch_held_transcripts(&mut self) {
         let Some(events) = &self.events else {
             return;
@@ -381,15 +402,18 @@ impl<P: Ports> Engine<P> {
             .filter_map(|wake| wake.transcript.as_ref().map(|mark| &mark.path))
             .collect();
         let held: Vec<PathBuf> = held.into_iter().cloned().collect();
-        if held == self.watched_transcripts {
+        if self.watched_transcripts.as_ref() == Some(&held) {
             return;
         }
-        if let Err(error) = self.ports.watcher().watch_transcripts(&held, events.clone()) {
-            self.log(&format!(
-                "claude-code: couldn't watch the transcripts of held wakes: {error}"
-            ));
-        }
-        self.watched_transcripts = held;
+        self.watched_transcripts = match self.ports.watcher().watch_transcripts(&held, events.clone()) {
+            Ok(()) => Some(held),
+            Err(error) => {
+                self.log(&format!(
+                    "claude-code: couldn't watch the transcripts of held wakes: {error}"
+                ));
+                None
+            }
+        };
     }
 
     /// Waits for a burst of writes to settle before reading the login, so it is read once.
@@ -435,24 +459,30 @@ impl<P: Ports> Engine<P> {
     /// event too, so none counts past its time even when nothing happened for a while.
     fn persist(&mut self) {
         self.state.expire(self.ports.clock().now());
-        self.write(StoreFile::State, state::encode_state(&self.state));
-        self.write(StoreFile::Settings, serde_json::to_vec_pretty(&self.settings));
+        for file in [StoreFile::State, StoreFile::Settings] {
+            if let Err(error) = self.save(file) {
+                self.log(&self.describe(&error));
+            }
+        }
     }
 
-    fn write(&mut self, file: StoreFile, contents: serde_json::Result<Vec<u8>>) {
-        let contents = match contents {
-            Ok(contents) => contents,
-            Err(error) => return self.log(&format!("couldn't encode {file:?}: {error}")),
+    /// Writes the file when its contents changed. A handler whose answer says a change was made saves it
+    /// first, so a change the store refused isn't reported as made.
+    pub(crate) fn save(&mut self, file: StoreFile) -> Result<(), EngineError> {
+        let (contents, what) = match file {
+            StoreFile::State => (state::encode_state(&self.state), "save the state"),
+            StoreFile::Settings => (serde_json::to_vec_pretty(&self.settings), "save the settings"),
         };
+        let contents = contents.map_err(|error| EngineError::port(what)(PortError::new(error.to_string())))?;
         if self.written.get(&file) == Some(&contents) {
-            return;
+            return Ok(());
         }
-        match self.ports.store().save(file, &contents) {
-            Ok(()) => {
-                self.written.insert(file, contents);
-            }
-            Err(error) => self.log(&format!("couldn't save {file:?}: {error}")),
-        }
+        self.ports
+            .store()
+            .save(file, &contents)
+            .map_err(EngineError::port(what))?;
+        self.written.insert(file, contents);
+        Ok(())
     }
 
     /// Writes a line to the log.

@@ -57,12 +57,8 @@ impl<P: Ports> Engine<P> {
             }
             return;
         }
-        let others = self
-            .usage_targets(app)
-            .into_iter()
-            .filter(|(_, other)| other != &key)
-            .collect();
-        reads.extend(self.read_usage(others, &actives, false).await);
+        let (others, runs) = self.read_others(app, &key, &actives).await;
+        reads.extend(others);
         let candidates = self.candidates(app, &reads);
         let Some(early) = pick::early(&candidates, &key, threshold, self.now()) else {
             return self.log(&format!(
@@ -76,7 +72,7 @@ impl<P: Ports> Engine<P> {
             (Trigger::EarlySwitch, "early switch")
         };
         if let Err(error) = self
-            .switch(app, Target::Saved(to), trigger, &format!("{why}, {reason}"))
+            .switch(runs, Target::Saved(to), trigger, &format!("{why}, {reason}"))
             .await
         {
             let error = self.describe(&error);

@@ -5,13 +5,18 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::net::SocketAddr;
 use std::os::unix::net::UnixStream;
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
 use hotswap_adapters::mode::PERMISSION_BITS;
 use hotswap_adapters::mode::{OWNER_ONLY_FILE, OWNER_ONLY_FOLDER};
-use hotswap_adapters::{Env, SOCKET_FILE, create_private_dir};
+use hotswap_adapters::{Env, create_private_dir};
+use hotswap_core::paths::SOCKET_FILE;
 
 use super::Endpoint;
 
@@ -23,8 +28,8 @@ const RUNTIME_FOLDERS: &str = "/run/user";
 /// only the user can open.
 pub const OWNER_KNOWN: bool = true;
 
-/// The socket's path, and whether its folder is hotswap's own, which the daemon keeps private.
-/// `$XDG_RUNTIME_DIR` is the system's, and private already.
+/// The socket's path, and whether its folder is hotswap's own, which the daemon keeps private. The runtime
+/// folder is the system's, and found private already.
 pub struct Address {
     path: PathBuf,
     own_folder: bool,
@@ -65,24 +70,33 @@ pub fn address(env: &Env) -> Address {
     }
 }
 
-/// `$XDG_RUNTIME_DIR`, else the folder systemd makes for it. The daemon under systemd always has the
-/// variable, but a hook in a shell without it (`su`, some SSH setups) must still find the same socket.
+/// `$XDG_RUNTIME_DIR`, else the folder systemd makes for it, whichever is the user's alone. The daemon under
+/// systemd always has the variable, but a hook in a shell without it (`su`, some SSH setups) must still
+/// find the same socket. A variable that names another folder isn't trusted with the socket.
 #[cfg(target_os = "linux")]
 fn runtime_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
     // `/proc/self` belongs to this process's effective user.
     let uid = fs::metadata("/proc/self").ok()?.uid();
-    let dir = PathBuf::from(RUNTIME_FOLDERS).join(uid.to_string());
-    let meta = fs::metadata(&dir).ok()?;
-    is_private_runtime_dir(&meta, uid).then_some(dir)
+    runtime_dir_of(std::env::var_os("XDG_RUNTIME_DIR"), uid)
 }
 
-/// Whether the folder is the user's alone, as a runtime folder must be.
 #[cfg(target_os = "linux")]
-fn is_private_runtime_dir(meta: &fs::Metadata, uid: u32) -> bool {
-    meta.is_dir() && meta.uid() == uid && meta.mode() & PERMISSION_BITS == OWNER_ONLY_FOLDER
+fn runtime_dir_of(set: Option<std::ffi::OsString>, uid: u32) -> Option<PathBuf> {
+    let systemds = PathBuf::from(RUNTIME_FOLDERS).join(uid.to_string());
+    set.map(PathBuf::from)
+        .into_iter()
+        .chain([systemds])
+        .find(|dir| is_private_runtime_dir(dir, uid))
+}
+
+/// Whether the folder is the user's alone, at an absolute path, as a runtime folder must be, and short
+/// enough for the socket's path to fit a socket address, which the daemon could never bind otherwise.
+#[cfg(target_os = "linux")]
+fn is_private_runtime_dir(dir: &Path, uid: u32) -> bool {
+    dir.is_absolute()
+        && SocketAddr::from_pathname(dir.join(SOCKET_FILE)).is_ok()
+        && fs::metadata(dir)
+            .is_ok_and(|meta| meta.is_dir() && meta.uid() == uid && meta.mode() & PERMISSION_BITS == OWNER_ONLY_FOLDER)
 }
 
 /// A client's connection.
@@ -164,15 +178,67 @@ mod tests {
     #[test]
     fn only_a_folder_that_is_the_users_alone_counts_as_the_runtime_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let meta = || fs::metadata(dir.path()).unwrap();
-        let uid = meta().uid();
+        let uid = fs::metadata(dir.path()).unwrap().uid();
         let readable_by_all = 0o755;
 
         fs::set_permissions(dir.path(), Permissions::from_mode(OWNER_ONLY_FOLDER)).unwrap();
-        assert!(is_private_runtime_dir(&meta(), uid));
-        assert!(!is_private_runtime_dir(&meta(), uid + 1), "another user's folder");
+        assert!(is_private_runtime_dir(dir.path(), uid));
+        assert!(!is_private_runtime_dir(dir.path(), uid + 1), "another user's folder");
 
         fs::set_permissions(dir.path(), Permissions::from_mode(readable_by_all)).unwrap();
-        assert!(!is_private_runtime_dir(&meta(), uid));
+        assert!(!is_private_runtime_dir(dir.path(), uid));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdg_runtime_dir_counts_only_when_it_is_absolute_and_the_users_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let uid = fs::metadata(dir.path()).unwrap().uid();
+        // An ID no user has, so the fallback under /run/user is never there.
+        let nobodys = u32::MAX - 1;
+        let set = |path: &Path| Some(path.as_os_str().to_owned());
+
+        fs::set_permissions(dir.path(), Permissions::from_mode(OWNER_ONLY_FOLDER)).unwrap();
+        assert_eq!(runtime_dir_of(set(dir.path()), uid), Some(dir.path().to_owned()));
+        assert_eq!(runtime_dir_of(set(dir.path()), nobodys), None, "another user's folder");
+        assert_eq!(runtime_dir_of(set(Path::new("run/user")), nobodys), None);
+        assert_eq!(runtime_dir_of(set(Path::new("")), nobodys), None);
+
+        // The user's own `/run/user` folder may be found instead, as it should.
+        fs::set_permissions(dir.path(), Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(runtime_dir_of(set(dir.path()), uid), Some(dir.path().to_owned()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_relative_path_is_refused_even_when_it_points_to_a_private_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
+        let absolute = dir.path().canonicalize().unwrap();
+        let uid = fs::metadata(&absolute).unwrap().uid();
+        let cwd = std::env::current_dir().unwrap();
+        let mut relative: PathBuf = cwd.ancestors().skip(1).map(|_| "..").collect();
+        relative.push(absolute.strip_prefix("/").unwrap());
+        assert_eq!(relative.canonicalize().unwrap(), absolute);
+        assert!(is_private_runtime_dir(&absolute, uid));
+        assert!(!is_private_runtime_dir(&relative, uid));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_runtime_folder_that_cant_fit_a_unix_socket_address_is_skipped() {
+        use std::os::unix::net::SocketAddr;
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("r".repeat(120));
+        fs::create_dir(&runtime).unwrap();
+        fs::set_permissions(&runtime, Permissions::from_mode(0o700)).unwrap();
+        let uid = fs::metadata(&runtime).unwrap().uid();
+        assert!(SocketAddr::from_pathname(runtime.join("hotswap.sock")).is_err());
+
+        assert_ne!(
+            runtime_dir_of(Some(runtime.clone().into_os_string()), uid),
+            Some(runtime)
+        );
     }
 }

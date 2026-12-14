@@ -1,5 +1,9 @@
 //! The hotswap binary: the commands, the hook client, and the daemon.
 
+// The print macros panic when their stream can't be written, as when it is full or closed; the binary
+// writes through `output`, which reports or ignores that instead.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 mod cli;
 mod client;
 mod commands;
@@ -31,17 +35,14 @@ fn main() -> ExitCode {
         Ok(action) => action,
         Err(cli::Refused::NotInstalled(lines)) => {
             for line in &lines {
-                eprintln!("hotswap: {line}");
+                output::to_stderr(format_args!("hotswap: {line}"));
             }
             return ExitCode::FAILURE;
         }
         Err(error) => return fail(&error),
     };
     let result = match action {
-        Action::Print(text) => {
-            output::print(&text);
-            Ok(())
-        }
+        Action::Print(text) => output::print(&text).map_err(Error::from),
         Action::Hook(args) => return hook::run(&args),
         Action::Daemon => run_daemon(),
         Action::Send { request, view } => send(&request, &view),
@@ -55,7 +56,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         // A report says all there is to say, with its own headline.
         Err(Error::Output(Failed::Report(lines))) => {
-            eprintln!("{}", lines.join("\n"));
+            output::to_stderr(lines.join("\n"));
             ExitCode::FAILURE
         }
         // The command printed its result, which says what failed.
@@ -66,7 +67,7 @@ fn main() -> ExitCode {
 
 /// Prints an error as one line, `hotswap: <message>`, and exits 1.
 fn fail(error: &dyn Display) -> ExitCode {
-    eprintln!("hotswap: {error}");
+    output::to_stderr(format_args!("hotswap: {error}"));
     ExitCode::FAILURE
 }
 
@@ -109,15 +110,23 @@ fn sign_in(app: hotswap_core::model::App, environment: Environment) -> Result<()
 fn install(options: cli::InstallOptions) -> Result<(), Error> {
     let env = hotswap_adapters::Env::from_process()?;
     let service = SystemService::new(&env);
-    output::print_lines(&install::install(&env, &client::Client::new(&env), &service, options)?);
-    Ok(())
+    Ok(output::print_lines(&install::install(
+        &env,
+        &client::Client::new(&env),
+        &service,
+        options,
+    )?)?)
 }
 
 fn uninstall(purge: bool) -> Result<(), Error> {
     let env = hotswap_adapters::Env::from_process()?;
     let service = SystemService::new(&env);
-    output::print_lines(&install::uninstall(&env, &client::Client::new(&env), &service, purge)?);
-    Ok(())
+    Ok(output::print_lines(&install::uninstall(
+        &env,
+        &client::Client::new(&env),
+        &service,
+        purge,
+    )?)?)
 }
 
 /// Prints the report, and fails when a check failed.
@@ -134,6 +143,5 @@ fn doctor(environment: Environment) -> Result<(), Error> {
 
 fn endpoint(start: bool) -> Result<(), Error> {
     let env = hotswap_adapters::Env::from_process()?;
-    output::print(&api_endpoint::run(&client::Client::new(&env), start)?);
-    Ok(())
+    Ok(output::print(&api_endpoint::run(&client::Client::new(&env), start)?)?)
 }

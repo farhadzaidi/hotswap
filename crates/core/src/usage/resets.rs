@@ -7,6 +7,9 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::model::App;
+use crate::refusal::Refusal;
+
 /// The service's name for the 5-hour window, among the windows a reset clears.
 pub(crate) const FIVE_HOUR_WINDOW: &str = "five_hour";
 /// The service's name for the extra weekly usage a reset clears.
@@ -346,6 +349,27 @@ fn add_blocker(blockers: &mut Vec<Blocker>, blocker: Blocker) {
     }
 }
 
+/// For a request that names no app, the app that spends resets and has the account saved, from the apps it is
+/// saved for. `account` is how the request named it.
+///
+/// # Errors
+///
+/// Refuses when both apps that spend resets have the account, when only the desktop app has it, or when no
+/// app has it.
+pub fn reset_app(saved_for: &[App], account: &str) -> Result<App, Refusal> {
+    let spenders: Vec<App> = saved_for.iter().copied().filter(|&app| app.spends_resets()).collect();
+    match (spenders.as_slice(), saved_for) {
+        ([app], _) => Ok(*app),
+        ([_, _, ..], _) => Err(Refusal::AmbiguousAccount {
+            account: account.to_owned(),
+        }),
+        ([], [_, ..]) => Err(Refusal::DesktopResets),
+        ([], []) => Err(Refusal::NoMatchingAccount {
+            account: account.to_owned(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,6 +686,40 @@ mod tests {
         assert_eq!(
             resets(vec![starting]).changes().collect::<Vec<_>>(),
             [in_minutes(5), in_minutes(60)]
+        );
+    }
+
+    #[test]
+    fn a_reset_goes_to_the_one_app_that_spends_resets_and_has_the_account() {
+        assert_eq!(
+            reset_app(&[App::ClaudeCode, App::ClaudeDesktop], "work"),
+            Ok(App::ClaudeCode)
+        );
+        assert_eq!(reset_app(&[App::Codex], "work"), Ok(App::Codex));
+    }
+
+    #[test]
+    fn an_account_saved_for_both_apps_that_spend_resets_needs_the_app_named() {
+        assert_eq!(
+            reset_app(&[App::ClaudeCode, App::Codex], "work"),
+            Err(Refusal::AmbiguousAccount {
+                account: String::from("work")
+            })
+        );
+    }
+
+    #[test]
+    fn an_account_saved_only_for_the_desktop_app_has_no_resets_to_spend() {
+        assert_eq!(reset_app(&[App::ClaudeDesktop], "work"), Err(Refusal::DesktopResets));
+    }
+
+    #[test]
+    fn an_account_saved_for_no_app_matches_nothing() {
+        assert_eq!(
+            reset_app(&[], "work"),
+            Err(Refusal::NoMatchingAccount {
+                account: String::from("work")
+            })
         );
     }
 }

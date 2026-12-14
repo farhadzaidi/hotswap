@@ -63,13 +63,11 @@ impl<P: Ports> Engine<P> {
             return None;
         };
         let now = self.now();
+        let mut check = None;
         if new_login::reads_others(&usage, auto_swap, saved_logins, now) {
-            let others = self
-                .usage_targets(app)
-                .into_iter()
-                .filter(|(_, other)| other != key)
-                .collect();
-            reads.extend(self.read_usage(others, &actives, false).await);
+            let (others, checked) = self.read_others(app, key, &actives).await;
+            reads.extend(others);
+            check = Some(checked);
         }
         let candidates = self.candidates(app, &reads);
         let Some(out) = new_login::decide(&candidates, key, auto_swap, self.settings.early_switch(), now) else {
@@ -87,7 +85,8 @@ impl<P: Ports> Engine<P> {
             Then::Switch(to) => {
                 let to = to.key.clone();
                 let why = format!("{arrival}, the active account is out ({usage})");
-                match self.switch(app, Target::Saved(to), Trigger::UsageLimit, &why).await {
+                let check = self.checked(app, check).await;
+                match self.switch(check, Target::Saved(to), Trigger::UsageLimit, &why).await {
                     Ok(switched) => AfterOut::Switched {
                         to: switched.key,
                         warnings: switched.warnings,

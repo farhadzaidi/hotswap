@@ -57,9 +57,14 @@ impl<P: Ports> Engine<P> {
             }
         })?;
 
-        let job = Job::new(app, key.clone(), actives.get(&app));
+        let job = Job::new(app, key.clone(), actives.get(&app), true);
         let login = match calling_login(&*self.ports, &job).await {
-            Ok(login) => login,
+            Ok(calling) => {
+                if calling.renewed {
+                    self.record_renewal(app, &key, &calling.login);
+                }
+                calling.login
+            }
             // The fresh read just used this login, so it changed meanwhile.
             Err(Uncallable::NoUsableToken | Uncallable::Expired) => {
                 return Err(Refusal::ResetsUnknown { name }.into());
@@ -138,21 +143,5 @@ impl<P: Ports> Engine<P> {
                 login.usage.forget_reading();
             }
         }
-    }
-}
-
-/// For a request that names no app, the app that spends resets and has the account saved, from the apps it is
-/// saved for. `account` is how the request named it.
-pub(crate) fn reset_app(saved_for: &[App], account: &str) -> Result<App, Refusal> {
-    let spenders: Vec<App> = saved_for.iter().copied().filter(|&app| app.spends_resets()).collect();
-    match (spenders.as_slice(), saved_for) {
-        ([app], _) => Ok(*app),
-        ([_, _, ..], _) => Err(Refusal::AmbiguousAccount {
-            account: account.to_owned(),
-        }),
-        ([], [_, ..]) => Err(Refusal::DesktopResets),
-        ([], []) => Err(Refusal::NoMatchingAccount {
-            account: account.to_owned(),
-        }),
     }
 }

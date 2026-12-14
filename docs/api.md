@@ -119,7 +119,9 @@ client                                    daemon
   │ ◄───────────────────────────── event     only after `subscribed`, until either side closes
 ```
 
-- A client may send its hello and request without waiting for the daemon's hello.
+- A client may send its hello and request without waiting for the daemon's hello, unless the request
+  sets a field added later, such as a reset's `kind`: an older daemon would ignore the field, so that
+  request waits until the hello lists the field's capability.
 - A client sends nothing after its request. When it has its answer, or no longer wants it, it closes
   the connection.
 - The daemon closes the connection after an error, and after any result but `subscribed` and
@@ -616,7 +618,8 @@ service spent nothing; its `answer`, such as `cooldown`), and `reset_failed`.
 ```
 
 Lists saved `claude-code` logins whose token belongs to another account. It calls the service once per
-saved login, so run it on request, as `hotswap doctor` does.
+saved login, so run it on request, as `hotswap doctor` does. When a login can't be checked, as when
+Anthropic can't be reached, it fails with `internal` rather than leave that login out of the list.
 
 ## Settings
 

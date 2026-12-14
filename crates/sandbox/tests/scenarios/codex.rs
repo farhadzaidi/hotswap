@@ -92,6 +92,45 @@ async fn a_limit_on_an_out_account_switches_restarts_the_daemon_and_continues_th
     assert!(s.logged_line("codex: continued thread t1 on work"));
 }
 
+/// Nine hours on, so the saved logins' access tokens have expired while Codex has renewed its own, and
+/// hotswap can't tell whether the Codex app runs.
+async fn expired_and_unsure_whether_the_app_runs() -> Scenario {
+    let mut s = Scenario::two(CODEX).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    s.world.renew_active(CODEX);
+    s.world.open_app(CODEX);
+    s.world.fail_running_checks(CODEX);
+    s
+}
+
+#[tokio::test]
+async fn a_limit_checks_whether_the_app_runs_before_renewing_another_login_to_switch_to() {
+    let mut s = expired_and_unsure_whether_the_app_runs().await;
+    let work = s.world.saved_login(CODEX, "work").unwrap();
+    s.world.set_used(OPENAI, "personal", 100.0, 20.0);
+    hit_limit(&s, "t1");
+
+    s.hook(codex_stop("t1")).await;
+
+    assert!(s.logged_text("couldn't tell whether the app runs"));
+    assert_eq!(s.switches(CODEX), 0);
+    assert!(s.world.saved_login(CODEX, "work").unwrap().same_as(&work));
+}
+
+#[tokio::test]
+async fn an_early_check_checks_whether_the_app_runs_before_renewing_another_login_to_switch_to() {
+    let mut s = expired_and_unsure_whether_the_app_runs().await;
+    let work = s.world.saved_login(CODEX, "work").unwrap();
+    s.world.set_used(OPENAI, "personal", 92.0, 20.0);
+
+    s.hook(codex_stop("t1")).await;
+
+    // Unrenewed, work's usage is unknown, which an early switch doesn't move to.
+    assert!(s.logged_text("and no other account is better"));
+    assert_eq!(s.switches(CODEX), 0);
+    assert!(s.world.saved_login(CODEX, "work").unwrap().same_as(&work));
+}
+
 #[tokio::test]
 async fn a_switch_quits_a_running_codex_app_and_reopens_it_after_the_daemon_restarts() {
     let mut s = Scenario::two(CODEX).await;

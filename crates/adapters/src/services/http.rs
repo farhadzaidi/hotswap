@@ -1,7 +1,6 @@
 //! One HTTPS agent for both services: the OS trust store, a timeout per call, and how answers map to
 //! [`CallError`].
 
-use std::fmt::Write as _;
 use std::time::Duration;
 
 use hotswap_core::secret::Secret;
@@ -107,11 +106,7 @@ pub(super) fn request_id() -> Result<String, CallError> {
     getrandom::fill(&mut bytes).map_err(|error| CallError::Network(format!("no random bytes: {error}")))?;
     bytes[VERSION_BYTE] = (bytes[VERSION_BYTE] & !VERSION_BITS) | VERSION_4;
     bytes[VARIANT_BYTE] = (bytes[VARIANT_BYTE] & !VARIANT_BITS) | STANDARD_VARIANT;
-    let hex = bytes.iter().fold(String::new(), |mut hex, byte| {
-        // Writing to a `String` can't fail.
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    });
+    let hex = crate::hex(&bytes);
     let mut groups = Vec::with_capacity(UUID_GROUP_DIGITS.len());
     let mut rest = hex.as_str();
     for digits in UUID_GROUP_DIGITS {
@@ -179,7 +174,14 @@ fn answer<T: DeserializeOwned>(result: Result<Response<ureq::Body>, ureq::Error>
     if !status.is_success() {
         return Err(CallError::Status(status.as_u16()));
     }
-    let body = Secret::new(response.body_mut().read_to_vec().map_err(call_error)?);
+    // Past the success status the service has answered, so a body cut short or timed out is an answer
+    // that couldn't be read, not a call that never reached it.
+    let body = Secret::new(
+        response
+            .body_mut()
+            .read_to_vec()
+            .map_err(|error| CallError::BadAnswer(error.to_string()))?,
+    );
     // serde's messages can quote the body, which holds tokens, so only the position is kept.
     serde_json::from_slice(body.expose()).map_err(|error| {
         CallError::BadAnswer(format!(
@@ -202,10 +204,34 @@ fn call_error(error: ureq::Error) -> CallError {
 pub(crate) mod tests {
     //! A local server that answers one request with a canned response and reports what it received.
 
+    use std::io;
     use std::sync::mpsc;
     use std::thread;
 
     use tiny_http::{Header, Response, Server};
+
+    use super::{TokenAnswer, answer};
+    use hotswap_core::service::CallError;
+
+    #[test]
+    fn a_renewal_with_success_headers_and_a_cut_short_body_has_an_unreadable_answer() {
+        struct CutShort;
+
+        impl io::Read for CutShort {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::UnexpectedEof.into())
+            }
+        }
+
+        let response = ureq::http::Response::builder()
+            .status(200)
+            .body(ureq::Body::builder().reader(CutShort))
+            .unwrap();
+
+        let error = answer::<TokenAnswer>(Ok(response)).err();
+
+        assert!(matches!(error, Some(CallError::BadAnswer(_))), "{error:?}");
+    }
 
     /// One request as the server saw it.
     #[derive(Debug)]
@@ -297,5 +323,12 @@ pub(crate) mod tests {
         );
         assert!(groups[2].starts_with('4'), "{a}");
         assert!(matches!(&groups[3][..1], "8" | "9" | "a" | "b"), "{a}");
+        assert!(
+            groups
+                .iter()
+                .flat_map(|group| group.bytes())
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+            "{a}"
+        );
     }
 }

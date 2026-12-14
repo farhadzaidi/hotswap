@@ -92,12 +92,13 @@ fn report(client: &Client, environment: Environment) -> Result<Option<(Daemon, R
         return Ok(None);
     };
     let daemon = daemon(&listed);
-    let misfiled = match client.call_if_running(&Request::AccountsVerify)? {
-        Some(Reply {
-            outcome: Outcome::Verified { misfiled },
-            ..
-        }) => misfiled,
-        _ => Vec::new(),
+    let misfiled = match client.call_if_running(&Request::AccountsVerify) {
+        // The daemon answered but couldn't make the check, as when Anthropic can't be reached.
+        Err(ClientError::Refused(error)) => Err(error.message),
+        verified => match misfiled(verified?) {
+            Ok(misfiled) => Ok(misfiled),
+            Err(daemon) => return Ok(Some((daemon, Reports::new()))),
+        },
     };
     let Outcome::Accounts { accounts } = listed.outcome else {
         return Ok(Some((Daemon::OtherVersion, Reports::new())));
@@ -107,15 +108,27 @@ fn report(client: &Client, environment: Environment) -> Result<Option<(Daemon, R
         .into_iter()
         .filter_map(|entry| {
             let app = App::try_from(entry.app).ok()?;
-            let misfiled = misfiled
-                .iter()
-                .filter(|Misfiled { app, .. }| *app == entry.app)
-                .map(|misfiled| misfiled.account.clone())
-                .collect();
+            let misfiled = misfiled.as_ref().map_err(Clone::clone).map(|misfiled| {
+                misfiled
+                    .iter()
+                    .filter(|Misfiled { app, .. }| *app == entry.app)
+                    .map(|misfiled| misfiled.account.clone())
+                    .collect()
+            });
             Some((app, AppReport { entry, misfiled }))
         })
         .collect();
     Ok(Some((daemon, apps)))
+}
+
+/// The misfiled logins `accounts.verify` found. A daemon that stopped since the list, or answered something
+/// else, checked nothing, so that is what the report says rather than that none are misfiled.
+fn misfiled(verified: Option<Reply>) -> Result<Vec<Misfiled>, Daemon> {
+    match verified.map(|reply| reply.outcome) {
+        Some(Outcome::Verified { misfiled }) => Ok(misfiled),
+        Some(_) => Err(Daemon::OtherVersion),
+        None => Err(Daemon::NotRunning),
+    }
 }
 
 /// Whether the daemon that answered is this build, or another one that still serves it. A daemon that
@@ -223,6 +236,30 @@ mod tests {
                 .collect();
             assert_eq!(daemon(&reply_from(fewer)), Daemon::OtherVersion, "{missing}");
         }
+    }
+
+    #[test]
+    fn a_check_for_misfiled_logins_that_got_no_answer_is_not_a_clean_one() {
+        let misfiled = || Misfiled {
+            app: hotswap_protocol::accounts::App::ClaudeCode,
+            account: hotswap_protocol::accounts::AccountId {
+                key: "anthropic:work".into(),
+                name: "work".into(),
+            },
+        };
+        let verified = Reply {
+            outcome: Outcome::Verified {
+                misfiled: vec![misfiled()],
+            },
+            ..reply_from(capabilities())
+        };
+        assert_eq!(super::misfiled(Some(verified)), Ok(vec![misfiled()]));
+        assert_eq!(super::misfiled(None), Err(Daemon::NotRunning), "the daemon went away");
+        assert_eq!(
+            super::misfiled(Some(reply_from(capabilities()))),
+            Err(Daemon::OtherVersion),
+            "an answer this build doesn't expect"
+        );
     }
 
     #[test]

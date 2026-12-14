@@ -56,6 +56,8 @@ pub struct Uninstalled {
     pub daemon: DaemonStop,
     /// It deleted the saved logins, the vault key, and hotswap's folders.
     pub purged: bool,
+    /// Where the purge found a link in the vault and left it alone, as shown.
+    pub left_alone: Vec<String>,
     /// The OS, as Rust names it, which says how to stop a daemon by hand.
     pub os: &'static str,
 }
@@ -125,6 +127,12 @@ pub fn uninstalled(uninstalled: &Uninstalled) -> Vec<String> {
             "deleted your saved accounts and hotswap's files; each app stays signed in to the account it's using",
         ));
     }
+    lines.extend(uninstalled.left_alone.iter().map(|target| {
+        format!(
+            "left {target} alone, since a link led there; the saved logins in it can't be read now that the key \
+             is gone, so delete them yourself if you like"
+        )
+    }));
     lines
 }
 
@@ -432,6 +440,7 @@ mod tests {
             service_removed: false,
             daemon: DaemonStop::NotRunning,
             purged: false,
+            left_alone: vec![],
             os: "linux",
         };
         assert_eq!(uninstalled(&nothing), ["no hotswap hooks were installed"]);
@@ -440,6 +449,7 @@ mod tests {
             service_removed: true,
             daemon: DaemonStop::OtherVersion,
             purged: true,
+            left_alone: vec![String::from("~/Dropbox/vault")],
             os: "linux",
         };
         assert_eq!(
@@ -449,6 +459,8 @@ mod tests {
                 "removed the background service",
                 "a different hotswap version's daemon is still running; stop it with pkill -f 'hotswap daemon'",
                 "deleted your saved accounts and hotswap's files; each app stays signed in to the account it's using",
+                "left ~/Dropbox/vault alone, since a link led there; the saved logins in it can't be read now that \
+                 the key is gone, so delete them yourself if you like",
             ]
         );
         let windows = Uninstalled { os: "windows", ..all };

@@ -47,6 +47,22 @@ pub(crate) fn remove_optional(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes the folder with everything in it, or a link on its own, if it exists.
+pub(crate) fn remove_folder_optional(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Removes the folder if it exists and is empty. One that holds anything else is kept.
+pub(crate) fn remove_folder_if_empty(path: &Path) -> io::Result<()> {
+    match fs::remove_dir(path) {
+        Err(error) if !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty) => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Creates the folder and any missing parents, readable only by the user. An existing folder keeps its
 /// permissions.
 ///

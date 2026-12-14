@@ -77,6 +77,12 @@ pub fn renewal_rejected(error: &CallError) -> bool {
     )
 }
 
+/// Whether a failed renewal may still have ended the old tokens: the service answered success, so it may
+/// have issued new tokens in their place, but hotswap couldn't read them.
+pub fn renewal_may_have_ended_tokens(error: &CallError) -> bool {
+    matches!(error, CallError::BadAnswer(_))
+}
+
 /// Whether a failed profile call is worth another try: only when the service couldn't be reached. A
 /// rejected token means the account is unknown.
 pub fn retries_profile(error: &CallError) -> bool {
@@ -202,6 +208,20 @@ mod tests {
             network(),
         ] {
             assert!(!renewal_rejected(&error));
+        }
+    }
+
+    #[test]
+    fn only_an_unreadable_success_answer_may_have_ended_the_old_tokens() {
+        assert!(renewal_may_have_ended_tokens(&CallError::BadAnswer("x".into())));
+        for error in [
+            CallError::Status(400),
+            CallError::Status(500),
+            CallError::RateLimited { retry_after: None },
+            CallError::Timeout,
+            network(),
+        ] {
+            assert!(!renewal_may_have_ended_tokens(&error), "{error:?}");
         }
     }
 

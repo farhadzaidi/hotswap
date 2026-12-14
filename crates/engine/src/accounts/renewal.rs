@@ -74,6 +74,7 @@ impl<P: Ports> Engine<P> {
             Ok(None) => {}
             Err(RenewFailure::Expired) => self.mark_signed_out(APP, &key, SignedOutReason::Expired),
             Err(RenewFailure::Failed(reason)) => self.renewal_failed(&key, &name, reason),
+            Err(RenewFailure::Lost(failure)) => self.renewal_failed(&key, &name, failure.to_string()),
         }
     }
 

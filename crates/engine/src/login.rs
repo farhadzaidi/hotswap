@@ -59,6 +59,13 @@ pub(crate) enum LoginError {
         line: usize,
         column: usize,
     },
+    /// The app keeps a refresh token without the tokens it calls with, and can still renew them, so this
+    /// is a login, not an empty one.
+    #[error("the login holds a refresh token but no access token")]
+    NoAccessToken,
+    /// The part holds tokens, but none in a shape hotswap knows.
+    #[error("the login's {0} part holds no token hotswap can read")]
+    NoReadableToken(&'static str),
     /// A Codex login made with an API key, which hotswap doesn't manage.
     #[error("not a ChatGPT login")]
     NotChatGpt,
@@ -176,7 +183,10 @@ struct AccountFields {
 impl ClaudeCodeLogin {
     fn parse(parts: LoginParts) -> Result<Self, LoginError> {
         let oauth: OauthFields = read_part(&parts, part::OAUTH)?;
-        let access_token = oauth.access_token.ok_or(LoginError::Empty)?;
+        let access_token = oauth
+            .access_token
+            .ok_or_else(|| empty_unless_renewable(oauth.refresh_token.as_ref()))?;
+        let access_token = unless_blank(access_token, part::OAUTH)?;
         let named_account = match parts.get(part::ACCOUNT) {
             Some(_) => {
                 let account: AccountFields = read_part(&parts, part::ACCOUNT)?;
@@ -269,12 +279,18 @@ struct DesktopTokenFields {
 
 impl DesktopLogin {
     fn parse(parts: LoginParts) -> Result<Self, LoginError> {
-        let entries: Vec<(String, DesktopTokenFields)> = read_part::<Map<String, Value>>(&parts, part::OAUTH)?
+        let stored = read_part::<Map<String, Value>>(&parts, part::OAUTH)?;
+        if stored.is_empty() {
+            return Err(LoginError::Empty);
+        }
+        let entries: Vec<(String, DesktopTokenFields)> = stored
             .into_iter()
             .filter_map(|(key, value)| Some((key, DesktopTokenFields::deserialize(value).ok()?)))
+            .filter(|(_, fields)| !rules::is_blank_token(fields.token.expose()))
             .collect();
+        // Tokens that can't be read aren't no login: a sign-in would clear them unsaved.
         if entries.is_empty() {
-            return Err(LoginError::Empty);
+            return Err(LoginError::NoReadableToken(part::OAUTH));
         }
         if parts.get(part::COOKIES).is_none() {
             return Err(LoginError::MissingPart(part::COOKIES));
@@ -340,8 +356,9 @@ impl CodexLogin {
             return Err(LoginError::NotChatGpt);
         }
         let (Some(id_token), Some(access_token)) = (tokens.id_token, tokens.access_token) else {
-            return Err(LoginError::Empty);
+            return Err(empty_unless_renewable(tokens.refresh_token.as_ref()));
         };
+        let access_token = unless_blank(access_token, part::AUTH)?;
         Ok(Self {
             id_token,
             access_token,
@@ -371,6 +388,24 @@ impl CodexLogin {
         parts.insert(part::AUTH, to_bytes(&auth));
         Self::parse(parts)
     }
+}
+
+/// Why a login without the tokens it calls with isn't one: empty, unless a refresh token is left to renew
+/// them with.
+fn empty_unless_renewable(refresh_token: Option<&Secret<String>>) -> LoginError {
+    match refresh_token {
+        Some(_) => LoginError::NoAccessToken,
+        None => LoginError::Empty,
+    }
+}
+
+/// The access token, which mustn't be blank: a login holding a blank one is no more readable than one in an
+/// unknown shape.
+fn unless_blank(token: Secret<String>, part: &'static str) -> Result<Secret<String>, LoginError> {
+    if rules::is_blank_token(token.expose()) {
+        return Err(LoginError::NoReadableToken(part));
+    }
+    Ok(token)
 }
 
 fn read_part<T: DeserializeOwned>(parts: &LoginParts, name: &'static str) -> Result<T, LoginError> {
@@ -462,6 +497,39 @@ mod tests {
     fn a_claude_code_login_without_an_access_token_is_empty() {
         let result = Login::parse(App::ClaudeCode, parts(&[(part::OAUTH, json!({}))]));
         assert_eq!(result.unwrap_err(), LoginError::Empty);
+    }
+
+    #[test]
+    fn a_claude_code_login_with_only_a_refresh_token_is_not_empty() {
+        let result = Login::parse(App::ClaudeCode, parts(&[(part::OAUTH, json!({"refreshToken": "r1"}))]));
+        assert_eq!(result.unwrap_err(), LoginError::NoAccessToken);
+    }
+
+    #[test]
+    fn a_codex_login_with_only_a_refresh_token_is_not_empty() {
+        let auth = json!({"auth_mode": "chatgpt", "tokens": {"id_token": "id", "refresh_token": "r"}});
+        assert_eq!(codex(&auth).unwrap_err(), LoginError::NoAccessToken);
+    }
+
+    #[test]
+    fn a_claude_code_login_whose_access_token_is_blank_is_unreadable() {
+        let blank = |oauth: Value| Login::parse(App::ClaudeCode, parts(&[(part::OAUTH, oauth)])).unwrap_err();
+        assert_eq!(
+            blank(json!({"accessToken": ""})),
+            LoginError::NoReadableToken(part::OAUTH)
+        );
+        assert_eq!(
+            blank(json!({"accessToken": " ", "refreshToken": "r1"})),
+            LoginError::NoReadableToken(part::OAUTH)
+        );
+    }
+
+    #[test]
+    fn a_codex_login_whose_access_token_is_blank_is_unreadable() {
+        assert_eq!(
+            codex(&chatgpt_auth("")).unwrap_err(),
+            LoginError::NoReadableToken(part::AUTH)
+        );
     }
 
     #[test]
@@ -607,6 +675,51 @@ mod tests {
         };
         let order: Vec<&str> = login.tokens_to_try(now()).map(|t| t.expose().as_str()).collect();
         assert_eq!(order, ["t2", "t1"]);
+    }
+
+    #[test]
+    fn a_desktop_login_with_tokens_but_none_readable_is_not_empty() {
+        let with = |tokens: Value| {
+            let mut login = parts(&[(part::OAUTH, tokens)]);
+            login.insert(part::COOKIES, b"sqlite".to_vec());
+            Login::parse(App::ClaudeDesktop, login)
+        };
+        assert_eq!(with(json!({})).unwrap_err(), LoginError::Empty);
+        let error = with(json!({"k": {"value": "secret"}})).unwrap_err();
+        assert_eq!(error, LoginError::NoReadableToken(part::OAUTH));
+        assert!(!error.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn a_desktop_login_whose_only_token_is_blank_is_unreadable() {
+        let mut login = parts(&[(part::OAUTH, json!({"k": {"token": ""}}))]);
+        login.insert(part::COOKIES, b"sqlite".to_vec());
+        assert_eq!(
+            Login::parse(App::ClaudeDesktop, login).unwrap_err(),
+            LoginError::NoReadableToken(part::OAUTH)
+        );
+    }
+
+    #[test]
+    fn a_desktop_login_uses_the_readable_token_when_another_accounts_token_is_blank() {
+        let mut login = parts(&[(
+            part::OAUTH,
+            json!({
+                "acct:a|c:other:profile": {"token": " \t", "scopes": ["user:profile"]},
+                "acct:z|c:mine:usage": {"token": "usable"},
+            }),
+        )]);
+        login.insert(part::COOKIES, b"sqlite".to_vec());
+        let Login::ClaudeDesktop(login) = Login::parse(App::ClaudeDesktop, login).unwrap() else {
+            panic!("expected a desktop login");
+        };
+
+        assert_eq!(login.account(), Some(&AccountKey::new("z", "mine")));
+        let tokens: Vec<_> = login
+            .tokens_to_try(now())
+            .map(|token| token.expose().as_str())
+            .collect();
+        assert_eq!(tokens, ["usable"]);
     }
 
     #[test]

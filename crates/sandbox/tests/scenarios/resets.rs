@@ -5,14 +5,19 @@ use hotswap_core::model::{App, Service};
 use hotswap_core::output::messages;
 use hotswap_core::service::CallError;
 use hotswap_core::usage::resets::{Grant, Resets, SpendAnswer};
+use hotswap_engine::ports::{Ports, Vault};
 use hotswap_protocol::accounts::{self as api, AccountEntry, AfterReset, Usage};
 use hotswap_protocol::error::{ErrorCode, ErrorDetails};
 use hotswap_protocol::event::{Event, SwitchTrigger};
 use hotswap_protocol::reply::Outcome;
-use hotswap_protocol::request::Request;
+use hotswap_protocol::request::{AccountRef, Request};
 use hotswap_protocol::settings::AutoSwapSetting;
-use hotswap_sandbox::{Action, Reply, Scenario, Verdict, by_name, codex_stop, entry, environment, name, stop_failure};
+use hotswap_sandbox::{
+    Action, FakePorts, REFRESH_LIFETIME, Reply, Scenario, Verdict, by_name, codex_stop, entry, environment, key, name,
+    stop_failure,
+};
 use jiff::SignedDuration;
+use serde_json::Value;
 
 use crate::{out_until, secs};
 
@@ -180,6 +185,47 @@ async fn a_reset_is_spent_once_with_the_accounts_own_login_and_the_list_reads_it
             .any(|line| line.ends_with("claude-code: spent a banked reset (g1) on work")),
         "{:?}",
         s.world.log_lines()
+    );
+}
+
+#[tokio::test]
+async fn a_renewal_between_the_fresh_read_and_the_spend_is_recorded_even_if_the_spend_fails() {
+    let mut s = claude_code().await;
+    let app = App::ClaudeCode;
+    let service = Service::Anthropic;
+    let mut login = s.world.saved_login(app, "work").unwrap();
+    let mut oauth: Value = serde_json::from_slice(login.get("oauth").unwrap()).unwrap();
+    // The access token enters Claude Code's 60-second renewal window during the usage retry.
+    oauth["expiresAt"] = (s.world.now() + secs(61)).as_millisecond().into();
+    login.insert("oauth", serde_json::to_vec(&oauth).unwrap());
+    FakePorts::new(&s.world)
+        .vault()
+        .put(app, &key(service, "work"), &login)
+        .await
+        .unwrap();
+    s.world.queue_usage(service, "work", [Err(CallError::Status(503))]);
+    s.world.answer_spends(service, "work", Err(CallError::Timeout));
+    let renewed_at = s.world.now() + secs(2);
+
+    let reply = s.request(reset(Some(app), "work", None)).await;
+
+    assert_eq!(refused(&reply), ErrorCode::ResetFailed);
+    assert_eq!(s.world.usage_calls(service, "work"), 2);
+    assert_eq!(s.world.spends(service, "work"), ["g1"]);
+    assert!(!s.world.saved_login(app, "work").unwrap().same_as(&login));
+    let Ok(Outcome::Accounts { accounts }) = s
+        .request(Request::AccountsList {
+            apps: Some(vec![app.into()]),
+            refresh: false,
+            environment: None,
+        })
+        .await
+    else {
+        panic!("expected the accounts");
+    };
+    assert_eq!(
+        entry(&accounts, app, "work").expires_at,
+        Some((renewed_at + REFRESH_LIFETIME).into())
     );
 }
 
@@ -464,6 +510,37 @@ async fn a_name_saved_for_both_claude_code_and_codex_needs_the_app() {
 }
 
 #[tokio::test]
+async fn an_account_key_without_an_app_spends_with_its_service_when_names_match() {
+    let mut s = claude_code().await;
+    s.world.add_account(Service::OpenAi, "work");
+    s.sign_in(App::Codex, "work").await;
+    s.world
+        .set_resets(Service::OpenAi, "work", Some(resets(vec![credit("c1")])));
+    let request = Request::AccountsReset {
+        app: None,
+        account: AccountRef::Key(key(Service::OpenAi, "work").as_str().to_owned()),
+        kind: None,
+        reset_id: Some("c1".into()),
+        environment: None,
+    };
+
+    let reply = s.request(request).await;
+
+    assert!(
+        matches!(
+            reply,
+            Ok(Outcome::ResetSpent {
+                app: api::App::Codex,
+                ..
+            })
+        ),
+        "{reply:?}"
+    );
+    assert_eq!(s.world.spends(Service::OpenAi, "work"), ["c1"]);
+    assert_eq!(s.world.spends(Service::Anthropic, "work"), NONE);
+}
+
+#[tokio::test]
 async fn the_desktop_app_spends_no_resets_and_says_to_use_claude_code() {
     let mut s = Scenario::with_accounts(App::ClaudeDesktop, &["work"]).await;
     for request in [reset(Some(App::ClaudeDesktop), "work", None), reset(None, "work", None)] {
@@ -662,6 +739,28 @@ fn continued(s: &Scenario) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[tokio::test]
+async fn a_spend_checks_whether_the_app_runs_before_renewing_another_login_to_switch_to() {
+    let app = App::Codex;
+    let mut s = Scenario::with_accounts(app, &["work", "spare", "personal"]).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    s.world.renew_active(app);
+    s.world.set_used(Service::OpenAi, "personal", 100.0, 20.0);
+    s.world
+        .set_resets(Service::OpenAi, "spare", Some(resets(vec![credit("c1")])));
+    s.world.open_app(app);
+    s.world.fail_running_checks(app);
+    let work = s.world.saved_login(app, "work").unwrap();
+
+    let reply = s.request(reset(Some(app), "spare", Some("c1"))).await;
+
+    let (active, ..) = followed(&reply);
+    assert!(matches!(active, AfterReset::SwitchFailed { .. }), "{active:?}");
+    assert!(s.logged_text("couldn't tell whether the app runs"));
+    assert_eq!(s.switches(app), 0);
+    assert!(s.world.saved_login(app, "work").unwrap().same_as(&work));
 }
 
 /// Codex with `work` and `personal` saved and `personal` active, both out, and `work` holding a credit.

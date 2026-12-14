@@ -304,6 +304,63 @@ async fn desktop_sign_in_refuses_to_clear_a_login_it_cannot_save() {
 }
 
 #[tokio::test]
+async fn desktop_sign_in_refuses_to_clear_a_login_whose_tokens_it_cannot_read() {
+    let mut s = Scenario::new();
+    // Tokens in a shape hotswap doesn't know, as a newer app might write them.
+    let mut login = LoginParts::new();
+    login.insert(
+        part::OAUTH,
+        br#"{"acct:uuid-work|desktop:org-work:user:profile": {"value": "t"}}"#.to_vec(),
+    );
+    login.insert(part::COOKIES, b"cookies".to_vec());
+    s.world.set_active_login(App::ClaudeDesktop, login.clone());
+
+    let reply = s.start_sign_in(App::ClaudeDesktop).await;
+
+    assert_eq!(
+        reply.as_ref().map_err(|error| error.code).err(),
+        Some(ErrorCode::CannotSaveLogin)
+    );
+    assert!(s.world.active_login(App::ClaudeDesktop).unwrap().same_as(&login));
+    assert!(!s.world.actions().contains(&Action::ClearedLogin(App::ClaudeDesktop)));
+}
+
+#[tokio::test]
+async fn desktop_sign_in_keeps_the_saved_login_when_the_active_token_is_blank() {
+    let app = App::ClaudeDesktop;
+    let mut s = Scenario::with_accounts(app, &["work"]).await;
+    let saved = s.world.saved_login(app, "work").unwrap();
+    let mut active = saved.clone();
+    active.insert(
+        part::OAUTH,
+        br#"{"acct:uuid-work|desktop:org-work:user:profile": {"token": ""}}"#.to_vec(),
+    );
+    s.world.set_active_login(app, active.clone());
+
+    let error = s.start_sign_in(app).await.unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::CannotSaveLogin);
+    assert!(s.world.active_login(app).unwrap().same_as(&active));
+    assert!(s.world.saved_login(app, "work").unwrap().same_as(&saved));
+}
+
+#[tokio::test]
+async fn desktop_sign_in_that_cannot_tell_whether_the_app_runs_clears_nothing() {
+    let mut s = Scenario::with_accounts(App::ClaudeDesktop, &["work"]).await;
+    s.world.open_app(App::ClaudeDesktop);
+    s.world.fail_running_checks(App::ClaudeDesktop);
+
+    let reply = s.start_sign_in(App::ClaudeDesktop).await;
+
+    assert_eq!(
+        reply.as_ref().map_err(|error| error.code).err(),
+        Some(ErrorCode::Internal)
+    );
+    assert!(s.world.active_login(App::ClaudeDesktop).is_some());
+    assert!(!s.world.actions().contains(&Action::ClearedLogin(App::ClaudeDesktop)));
+}
+
+#[tokio::test]
 async fn a_cancelled_codex_sign_in_removes_its_folder_and_cant_be_finished() {
     let mut s = Scenario::with_accounts(App::Codex, &["work"]).await;
     let (sign_in, home) = start_codex_sign_in(&mut s).await;

@@ -13,7 +13,7 @@ use crate::accounts::listing::Seen;
 use crate::accounts::usage::{RenewFailure, renew, renew_if_expired};
 use crate::autoswap::codex::Usable;
 use crate::engine::{Engine, EngineError};
-use crate::login::Login;
+use crate::login::{Login, LoginError};
 use crate::notice::{Notice, Trigger};
 use crate::ports::{AppControl, LoginSlot, Ports};
 use crate::state::Switch;
@@ -30,6 +30,22 @@ pub(crate) enum Target {
     New(Login),
 }
 
+/// Whether hotswap could tell if the app runs, which a switch needs to know before anything it does that can
+/// renew a login: a check that failed fails the switch. Whether the app runs is asked again just before the
+/// switch quits it, since the app can open or quit during a usage read or a renewal.
+pub(crate) struct RunCheck {
+    app: App,
+    told: Result<(), EngineError>,
+}
+
+impl RunCheck {
+    /// Whether a switch can go ahead on this check. A renewal for one that can't would end a refresh token
+    /// for nothing.
+    pub(crate) fn passed(&self) -> bool {
+        self.told.is_ok()
+    }
+}
+
 /// What a switch did.
 pub(crate) struct Switched {
     /// The account switched from, when hotswap knew it.
@@ -42,20 +58,34 @@ pub(crate) struct Switched {
 }
 
 impl<P: Ports> Engine<P> {
-    /// Switches `app` to `target`. `trigger` says why to subscribers, and `why` says it in the log. Whatever
-    /// the switch stopped is brought back even when a step fails.
+    /// Checks whether the app runs, for a switch. A caller that reads usage to choose the switch's target
+    /// checks before that read, through [`Engine::read_to_switch`], since the read can renew logins.
+    pub(crate) async fn check_runs(&self, app: App) -> RunCheck {
+        RunCheck {
+            app,
+            told: self.is_open(app).await.map(drop),
+        }
+    }
+
+    /// Switches the checked app to `target`. `trigger` says why to subscribers, and `why` says it in the log.
+    /// Whatever the switch stopped is brought back even when a step fails.
     pub(crate) async fn switch(
         &mut self,
-        app: App,
+        check: RunCheck,
         target: Target,
         trigger: Trigger,
         why: &str,
     ) -> Result<Switched, EngineError> {
+        let app = check.app;
+        // A check that failed fails the switch before it renews the target.
+        check.told?;
         let (login, key) = match target {
             Target::Saved(key) => (self.prepare(app, &key).await?, Some(key)),
             Target::New(login) => (login, None),
         };
-        let reopen = self.reopen_as(app).await;
+        // Asked again, as the app may have opened or quit since the check: one running as the login is written
+        // could write its own back over it.
+        let reopen = self.reopen_as(app).await?;
         let result = self.switch_steps(app, login, key, reopen.is_some(), why).await;
         let warnings = self.restore(app, reopen).await;
         let (from, key, saved) = result?;
@@ -126,12 +156,16 @@ impl<P: Ports> Engine<P> {
         Ok((outgoing.key().cloned(), key, saved))
     }
 
-    /// The target's saved login, renewed first if it has expired.
+    /// The target's saved login, renewed first if it has expired, unless the app may hold it.
     async fn prepare(&mut self, app: App, key: &AccountKey) -> Result<Login, EngineError> {
         let login = self
             .load_saved(app, key)
             .await?
             .ok_or_else(|| EngineError::missing("find the saved login"))?;
+        // A renewal would end the refresh token the app may hold; the app renews the login itself.
+        if self.in_use(app, key, &login).await {
+            return Ok(login);
+        }
         match renew_if_expired(&*self.ports, key, &login).await {
             Ok(Some(renewed)) => {
                 self.record_renewal(app, key, &renewed);
@@ -147,6 +181,8 @@ impl<P: Ports> Engine<P> {
                 self.log(&format!("{app}: {reason}; switching to it anyway"));
                 Ok(login)
             }
+            // The renewal ended the saved tokens, so the app would be signed out on them.
+            Err(RenewFailure::Lost(failure)) => Err(EngineError::Failed(failure)),
         }
     }
 
@@ -178,6 +214,9 @@ impl<P: Ports> Engine<P> {
             Err(RenewFailure::Failed(reason)) => self.log(&format!(
                 "{app}: sessions still on {name} stay on it until they restart ({reason})"
             )),
+            Err(RenewFailure::Lost(failure)) => self.log(&format!(
+                "{app}: sessions still on {name} stay on it until they restart ({failure})"
+            )),
         }
     }
 
@@ -188,7 +227,11 @@ impl<P: Ports> Engine<P> {
             return true;
         }
         match self.ports.login_slot(app).read_active().await {
-            Ok(Some(parts)) => Login::parse(app, parts).is_ok_and(|active| active.shares_refresh_token(saved)),
+            Ok(Some(parts)) => match Login::parse(app, parts) {
+                Ok(active) => active.shares_refresh_token(saved),
+                Err(LoginError::Empty) => false,
+                Err(_) => true,
+            },
             Ok(None) => false,
             Err(_) => true,
         }
@@ -213,14 +256,16 @@ impl<P: Ports> Engine<P> {
         .into()
     }
 
-    pub(super) async fn is_open(&self, app: App) -> bool {
-        let Some(control) = self.ports.app_control(app) else {
-            return false;
-        };
-        control.is_running().await.unwrap_or_else(|error| {
-            self.log(&format!("{app}: couldn't tell whether the app runs: {error}"));
-            false
-        })
+    /// Whether the app runs. An app that may be running could write its login back over the one a change
+    /// writes, so a check that fails is an error, not a no.
+    pub(super) async fn is_open(&self, app: App) -> Result<bool, EngineError> {
+        match self.ports.app_control(app) {
+            Some(control) => control
+                .is_running()
+                .await
+                .map_err(EngineError::port("tell whether the app runs")),
+            None => Ok(false),
+        }
     }
 
     pub(super) async fn quit(&self, app: App) -> Result<bool, EngineError> {
@@ -232,11 +277,13 @@ impl<P: Ports> Engine<P> {
 
     /// Whether the app runs, and if it does, how a switch brings it back once it has quit it. The windows are
     /// counted only for an app whose reopening depends on them.
-    async fn reopen_as(&self, app: App) -> Option<Reopen> {
-        if !self.is_open(app).await {
-            return None;
+    async fn reopen_as(&self, app: App) -> Result<Option<Reopen>, EngineError> {
+        if !self.is_open(app).await? {
+            return Ok(None);
         }
-        let control = self.ports.app_control(app)?;
+        let Some(control) = self.ports.app_control(app) else {
+            return Ok(None);
+        };
         let shows_window = if Reopen::depends_on_window(app) {
             control
                 .shows_window()
@@ -246,7 +293,7 @@ impl<P: Ports> Engine<P> {
         } else {
             None
         };
-        Some(Reopen::after(app, shows_window))
+        Ok(Some(Reopen::after(app, shows_window)))
     }
 
     /// Brings back what a switch stopped: restarts Codex's background daemon, which reads the login only

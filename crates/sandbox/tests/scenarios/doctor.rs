@@ -2,10 +2,12 @@
 //! and `accounts.verify`.
 
 use hotswap_core::model::{App, Service};
+use hotswap_engine::ports::{Ports, Vault};
 use hotswap_protocol::accounts::{self as api, Accounts, ActiveAccount, AppEntry, Misfiled};
+use hotswap_protocol::error::ErrorCode;
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::Request;
-use hotswap_sandbox::{Scenario, key};
+use hotswap_sandbox::{FakePorts, Scenario, key};
 
 /// The snapshot `install` and `doctor` take: no usage read.
 async fn listed(s: &mut Scenario) -> Accounts {
@@ -88,5 +90,50 @@ async fn a_saved_claude_code_login_whose_token_belongs_to_another_account_is_rep
                 name: String::from("work"),
             },
         }]
+    );
+}
+
+#[tokio::test]
+async fn verification_doesnt_report_a_clean_result_when_anthropic_cant_identify_a_saved_login() {
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    s.world.misfile_saved_login(App::ClaudeCode, "personal", "work");
+    s.world.set_unreachable(Service::Anthropic, true);
+
+    let unavailable = s.request(Request::AccountsVerify).await;
+    assert!(s.logged_text("couldn't reach Anthropic to identify a login"));
+
+    s.world.set_unreachable(Service::Anthropic, false);
+    let recovered = verified(&mut s).await;
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].account.name, "work");
+    assert!(
+        !matches!(unavailable, Ok(Outcome::Verified { misfiled }) if misfiled.is_empty()),
+        "the daemon reported no misfiled logins without identifying the saved token"
+    );
+}
+
+#[tokio::test]
+async fn verification_fails_when_a_listed_login_is_missing_from_the_vault() {
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    let ports = FakePorts::new(&s.world);
+    ports
+        .vault()
+        .delete(App::ClaudeCode, &key(Service::Anthropic, "work"))
+        .await
+        .unwrap();
+
+    let accounts = listed(&mut s).await;
+    assert!(
+        app(&accounts, App::ClaudeCode)
+            .accounts
+            .iter()
+            .any(|login| login.name == "work")
+    );
+
+    let reply = s.request(Request::AccountsVerify).await;
+
+    assert!(
+        matches!(&reply, Err(error) if error.code == ErrorCode::Internal),
+        "{reply:?}"
     );
 }

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -29,6 +29,8 @@ const NONCE_LEN: usize = 24;
 const KEY_LEN: usize = 32;
 const KEY_SERVICE: &str = "hotswap";
 const KEY_ACCOUNT: &str = "vault-key";
+/// How many bytes of the account key's SHA-256 name its files: half, which is plenty to tell accounts apart.
+const FILE_ID_LEN: usize = 16;
 
 type Key = Arc<Secret<[u8; KEY_LEN]>>;
 
@@ -75,20 +77,17 @@ impl FileVault {
 
     /// Deletes the key, then every saved login. Only for when no daemon runs, since the daemon owns the
     /// vault. The key goes first: once it is gone, a saved login left behind can't be opened, and when it
-    /// can't be deleted, everything stays, so running the purge again finishes the job.
+    /// can't be deleted, everything stays, so running the purge again finishes the job. A vault or app folder
+    /// that is a link is removed as a link and never followed, since what it leads to may hold the user's
+    /// own files; returns where each such link led.
     ///
     /// # Errors
     ///
     /// Returns an error when the key or a saved login can't be removed.
-    pub(crate) fn purge(&self) -> Result<(), PortError> {
+    pub(crate) fn purge(&self) -> Result<Vec<PathBuf>, PortError> {
         self.0.key_item.delete()?;
         self.0.fallback_item.delete()?;
-        match fs::remove_dir_all(&self.0.dir) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err(io_error("remove the saved logins")(error))
-            }
-            _ => Ok(()),
-        }
+        remove_vault(&self.0.dir).map_err(io_error("remove the saved logins"))
     }
 
     async fn run<T: Send + 'static>(
@@ -166,11 +165,8 @@ impl Inner {
 
     /// The saved login's part names and files.
     fn part_files(&self, app: App, account: &AccountKey) -> Result<Vec<(String, PathBuf)>, PortError> {
-        let dir = self.dir.join(app.as_str());
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(io_error("list the vault")(error)),
+        let Some(entries) = list(&self.dir.join(app.as_str()))? else {
+            return Ok(Vec::new());
         };
         let prefix = format!("{}.", file_id(account));
         let mut parts = Vec::new();
@@ -186,12 +182,28 @@ impl Inner {
         Ok(parts)
     }
 
-    fn has_saved_logins(&self) -> bool {
-        fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|app| fs::read_dir(app.path()).is_ok_and(|mut parts| parts.next().is_some()))
+    /// Whether any app's folder holds a file. A vault that can't be listed is an error, not empty: a new
+    /// key then would orphan whatever it holds.
+    fn has_saved_logins(&self) -> Result<bool, PortError> {
+        let Some(apps) = list(&self.dir)? else {
+            return Ok(false);
+        };
+        for app in apps {
+            let app = app.map_err(io_error("list the vault"))?;
+            // Followed through a link, as reads are: logins they find must count here too.
+            let is_dir = match fs::metadata(app.path()) {
+                Ok(metadata) => metadata.is_dir(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => return Err(io_error("list the vault")(error)),
+            };
+            if !is_dir {
+                continue;
+            }
+            if list(&app.path())?.is_some_and(|mut parts| parts.next().is_some()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn key(&self) -> Result<Key, PortError> {
@@ -213,16 +225,59 @@ impl Inner {
             Ok(Some(stored)) => key_from(stored.expose()),
             // A store that hides the key, such as a locked or different Secret Service collection, looks
             // like one without it; a new key then would orphan the saved logins for good.
-            Ok(None) if self.has_saved_logins() => Err(PortError::new(
+            Ok(None) if self.has_saved_logins()? => Err(PortError::new(
                 "the password store has no vault key for the saved logins: unlock it, or run \
                  `hotswap uninstall --purge` to start over",
             )),
             Ok(None) => new_key_in(&self.key_item),
             // With nothing saved yet, keeping the key in the fallback loses nothing. With saved logins, a
-            // new key would orphan them, so the failure stands.
-            Err(_) if !self.has_saved_logins() => new_key_in(&self.fallback_item),
-            Err(error) => Err(error),
+            // new key would orphan them, so the failure stands, as it does when the vault can't be listed.
+            Err(error) => match self.has_saved_logins() {
+                Ok(false) => new_key_in(&self.fallback_item),
+                Ok(true) | Err(_) => Err(error),
+            },
         }
+    }
+}
+
+/// The entries of the folder `dir`, or `None` when there is no such folder.
+fn list(dir: &Path) -> Result<Option<fs::ReadDir>, PortError> {
+    match fs::read_dir(dir) {
+        Ok(entries) => Ok(Some(entries)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_error("list the vault")(error)),
+    }
+}
+
+/// Removes the vault folder `dir`: its app folders, then `dir` once that empties it. A link among them goes as
+/// a link, and where it led is returned.
+fn remove_vault(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    if let Some(target) = link_target(dir)? {
+        files::remove_folder_optional(dir)?;
+        return Ok(vec![target]);
+    }
+    let mut targets = Vec::new();
+    for app in App::ALL {
+        let folder = dir.join(app.as_str());
+        targets.extend(link_target(&folder)?);
+        files::remove_folder_optional(&folder)?;
+    }
+    files::remove_folder_if_empty(dir)?;
+    Ok(targets)
+}
+
+/// Where the link `path` leads, read from the link alone, or `None` when `path` is no link.
+fn link_target(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            let target = fs::read_link(path)?;
+            Ok(Some(match path.parent() {
+                Some(parent) => parent.join(target),
+                None => target,
+            }))
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(None),
     }
 }
 
@@ -287,9 +342,9 @@ fn additional_data(app: App, account: &AccountKey, part: &str) -> Vec<u8> {
     format!("{app}\n{account}\n{part}").into_bytes()
 }
 
-/// The file name stem for an account: half of its key's SHA-256, which is plenty to tell accounts apart.
+/// The file name stem for an account.
 fn file_id(account: &AccountKey) -> String {
-    hex(&Sha256::digest(account.as_str().as_bytes())[..16])
+    hex(&Sha256::digest(account.as_str().as_bytes())[..FILE_ID_LEN])
 }
 
 fn is_part_name(name: &str) -> bool {
@@ -417,9 +472,153 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = vault(dir.path());
         vault.put(App::Codex, &key(), &login()).await.unwrap();
-        vault.purge().unwrap();
+        assert_eq!(vault.purge().unwrap(), Vec::<PathBuf>::new());
         assert!(!dir.path().join("vault").exists());
         assert!(!dir.path().join("password-store").exists());
+    }
+
+    /// Moves the app's vault folder of the hotswap home `home` to `to`, and links it from where it was.
+    #[cfg(unix)]
+    fn move_and_link(home: &Path, app: App, to: &Path) {
+        let from = home.join("vault").join(app.as_str());
+        fs::rename(&from, to).unwrap();
+        std::os::unix::fs::symlink(to, &from).unwrap();
+    }
+
+    /// Every file under `dir`, with its contents.
+    #[cfg(unix)]
+    fn files_under(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(files_under(&path));
+            } else {
+                let contents = fs::read(&path).unwrap();
+                files.insert(path, contents);
+            }
+        }
+        files
+    }
+
+    /// Purges the vault of the hotswap home `home`, whose `link` leads to `target`, and checks that the
+    /// purge succeeds, deletes the key and the link, names `target`, and leaves every file in it as it was.
+    #[cfg(unix)]
+    fn purge_leaves_alone(vault: &FileVault, home: &Path, link: &Path, target: &Path) {
+        let before = files_under(target);
+        assert!(!before.is_empty());
+
+        assert_eq!(vault.purge().unwrap(), [target]);
+
+        assert_eq!(files_under(target), before);
+        assert!(fs::symlink_metadata(link).is_err());
+        assert!(!key_file(home).exists());
+    }
+
+    /// A vault in `dir/hs` with a saved Codex login, whose Codex folder is moved to `dir/synced` and linked.
+    #[cfg(unix)]
+    async fn vault_with_linked_codex_folder(dir: &Path) -> (FileVault, PathBuf, PathBuf) {
+        let home = dir.join("hs");
+        let vault = vault(&home);
+        vault.put(App::Codex, &key(), &login()).await.unwrap();
+        let synced = dir.join("synced");
+        move_and_link(&home, App::Codex, &synced);
+        assert!(vault.get(App::Codex, &key()).await.unwrap().unwrap().same_as(&login()));
+        (vault, home, synced)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_purge_unlinks_a_linked_app_folder_and_keeps_the_saved_logins_and_other_files_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, home, synced) = vault_with_linked_codex_folder(dir.path()).await;
+        fs::write(synced.join("notes.txt"), b"keep me").unwrap();
+
+        purge_leaves_alone(&vault, &home, &home.join("vault/codex"), &synced);
+        assert!(!home.join("vault").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_purge_keeps_a_manual_backup_in_a_linked_app_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, home, synced) = vault_with_linked_codex_folder(dir.path()).await;
+        fs::write(
+            synced.join(format!(".{}.oauth.backup.tmp", file_id(&key()))),
+            b"keep me",
+        )
+        .unwrap();
+
+        purge_leaves_alone(&vault, &home, &home.join("vault/codex"), &synced);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_purge_keeps_documents_with_hex_names_in_a_linked_app_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, home, synced) = vault_with_linked_codex_folder(dir.path()).await;
+        fs::write(synced.join("0123456789abcdef0123456789abcdef.json"), b"{}").unwrap();
+
+        purge_leaves_alone(&vault, &home, &home.join("vault/codex"), &synced);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_purge_keeps_what_an_app_link_into_the_vault_folder_leads_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("hs");
+        let vault = vault(&home);
+        vault.put(App::Codex, &key(), &login()).await.unwrap();
+        let link = home.join("vault/codex");
+        let archive = home.join("vault/archive");
+        fs::rename(&link, &archive).unwrap();
+        std::os::unix::fs::symlink("archive", &link).unwrap();
+        fs::write(archive.join("notes.txt"), b"keep me").unwrap();
+
+        purge_leaves_alone(&vault, &home, &link, &archive);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_purge_unlinks_an_app_folder_whose_target_cannot_be_reached() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("hs");
+        let vault = vault(&home);
+        vault.put(App::Codex, &key(), &login()).await.unwrap();
+        let parent = dir.path().join("synced");
+        fs::create_dir(&parent).unwrap();
+        let target = parent.join("codex");
+        move_and_link(&home, App::Codex, &target);
+        let before = files_under(&target);
+        let mode = fs::metadata(&parent).unwrap().permissions();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let purged = vault.purge();
+
+        fs::set_permissions(&parent, mode).unwrap();
+        assert_eq!(purged.unwrap(), [target.as_path()]);
+        assert_eq!(files_under(&target), before);
+        assert!(!home.join("vault").exists());
+        assert!(!key_file(&home).exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_purge_unlinks_a_linked_vault_folder_and_keeps_everything_it_led_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("hs");
+        let vault = vault(&home);
+        vault.put(App::Codex, &key(), &login()).await.unwrap();
+        vault.put(App::ClaudeCode, &key(), &login()).await.unwrap();
+        let synced = dir.path().join("synced");
+        fs::rename(home.join("vault"), &synced).unwrap();
+        std::os::unix::fs::symlink(&synced, home.join("vault")).unwrap();
+        fs::write(synced.join("notes.txt"), b"keep me").unwrap();
+        assert!(vault.get(App::Codex, &key()).await.unwrap().unwrap().same_as(&login()));
+
+        purge_leaves_alone(&vault, &home, &home.join("vault"), &synced);
     }
 
     #[tokio::test]
@@ -462,6 +661,95 @@ mod tests {
 
         assert!(vault(dir.path()).get(App::Codex, &key()).await.is_err());
         assert!(!key_file(dir.path()).exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_missing_key_is_not_replaced_when_an_apps_vault_folder_is_linked() {
+        let dir = tempfile::tempdir().unwrap();
+        vault(dir.path()).put(App::Codex, &key(), &login()).await.unwrap();
+        let app = dir.path().join("vault/codex");
+        let moved = dir.path().join("moved-codex");
+        fs::rename(&app, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &app).unwrap();
+        assert!(
+            vault(dir.path())
+                .get(App::Codex, &key())
+                .await
+                .unwrap()
+                .unwrap()
+                .same_as(&login())
+        );
+        fs::remove_file(key_file(dir.path())).unwrap();
+
+        assert!(vault(dir.path()).get(App::Codex, &key()).await.is_err());
+        assert!(!key_file(dir.path()).exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_password_store_does_not_create_a_fallback_key_for_a_linked_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("hs");
+        vault(&home).put(App::Codex, &key(), &login()).await.unwrap();
+        let app = home.join("vault/codex");
+        let moved = dir.path().join("moved-codex");
+        fs::rename(&app, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &app).unwrap();
+        fs::remove_file(key_file(&home)).unwrap();
+        let folders = Folders::moved_to(home);
+        let store = PasswordStore::Files(dir.path().join("no\0store"));
+        let vault = FileVault::new(&folders, &store);
+
+        assert!(vault.put(App::ClaudeCode, &key(), &login()).await.is_err());
+        assert!(!FileVault::key_in_folder_store(&folders));
+        assert!(!folders.data.join("vault/claude-code").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dangling_vault_folder_link_does_not_block_a_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("missing"), root.join("codex")).unwrap();
+
+        vault(dir.path()).put(App::ClaudeCode, &key(), &login()).await.unwrap();
+
+        assert!(key_file(dir.path()).is_file());
+    }
+
+    #[tokio::test]
+    async fn a_vault_that_cannot_be_listed_gets_no_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the vault folder belongs can't be listed, as a folder hotswap may not read.
+        fs::write(dir.path().join("vault"), b"").unwrap();
+
+        assert!(vault(dir.path()).put(App::Codex, &key(), &login()).await.is_err());
+        assert!(!key_file(dir.path()).exists());
+    }
+
+    #[tokio::test]
+    async fn without_a_password_store_a_vault_that_cannot_be_listed_gets_no_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::moved_to(dir.path().join("hs"));
+        fs::create_dir_all(&folders.data).unwrap();
+        fs::write(folders.data.join("vault"), b"").unwrap();
+        let unreachable = dir.path().join("no\0store");
+        let vault = FileVault::new(&folders, &PasswordStore::Files(unreachable));
+
+        assert!(vault.put(App::Codex, &key(), &login()).await.is_err());
+        assert!(!FileVault::key_in_folder_store(&folders));
+    }
+
+    #[tokio::test]
+    async fn a_stray_file_beside_the_apps_folders_is_not_a_saved_login() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("vault")).unwrap();
+        fs::write(dir.path().join("vault/.DS_Store"), b"").unwrap();
+
+        vault(dir.path()).put(App::Codex, &key(), &login()).await.unwrap();
+        assert!(key_file(dir.path()).exists());
     }
 
     #[tokio::test]

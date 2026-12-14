@@ -127,6 +127,12 @@ pub fn desktop_try_order(tokens: &[DesktopToken], now: Timestamp) -> Vec<usize> 
     order
 }
 
+/// Whether an access token is blank. A blank one authorizes nothing, so a login that holds one is one
+/// hotswap can't read, never one to save over a working copy.
+pub fn is_blank_token(token: &str) -> bool {
+    token.trim().is_empty()
+}
+
 /// Whether a Codex `auth.json` holds a ChatGPT login. hotswap manages only those, never API keys.
 pub fn is_chatgpt_login(auth_mode: Option<&str>, has_id_token: bool) -> bool {
     auth_mode == Some("chatgpt") && has_id_token
@@ -297,6 +303,13 @@ mod tests {
     fn expired_desktop_tokens_are_never_tried() {
         let tokens = [token(-1, true), token(0, false), token(1, false)];
         assert_eq!(desktop_try_order(&tokens, now()), vec![2]);
+    }
+
+    #[test]
+    fn a_token_of_only_whitespace_is_blank() {
+        assert!(is_blank_token(""));
+        assert!(is_blank_token(" \n"));
+        assert!(!is_blank_token("t"));
     }
 
     #[test]

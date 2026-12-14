@@ -3,7 +3,8 @@
 use std::rc::Rc;
 
 use hotswap_core::model::{App, Service};
-use hotswap_engine::ports::StoreFile;
+use hotswap_engine::ports::{Ports, StoreFile};
+use hotswap_engine::state::load_settings;
 use hotswap_engine::{Engine, Event, Inbox, Responder};
 use hotswap_protocol::accounts::{self as api, ActiveAccount, Usage};
 use hotswap_protocol::error::ErrorCode;
@@ -12,7 +13,7 @@ use hotswap_protocol::request::Request;
 use hotswap_protocol::settings::{AutoSwapSetting, EarlySwitch, SettingsView};
 use hotswap_sandbox::{FakePorts, Reply, Scenario, World, by_name, entry, key, stop_failure};
 
-use crate::refusal;
+use crate::{mins, out_until, refusal, wake};
 
 fn settings(reply: Reply) -> SettingsView {
     match reply {
@@ -177,6 +178,140 @@ async fn auto_swap_settings_are_saved_and_survive_a_restart() {
         .await
         .unwrap();
     assert!(!s.engine().settings().auto_swap(App::Codex));
+}
+
+#[test]
+fn start_up_uses_the_settings_already_read_and_still_loads_saved_state() {
+    let world = Rc::new(World::new());
+    world.write_file(StoreFile::Settings, br#"{"debug": {"early_switch": 70}}"#);
+    let ports = FakePorts::new(&world);
+    let settings = load_settings(ports.store()).unwrap();
+    world.write_file(StoreFile::Settings, b"{");
+    world.write_file(
+        StoreFile::State,
+        br#"{"version": 1, "continued_threads": {"thread": "2026-11-07T12:00:00Z"}}"#,
+    );
+
+    let engine = Engine::load_with(ports, settings.clone()).unwrap();
+
+    assert_eq!(engine.settings(), &settings);
+    assert!(engine.state().continued_threads.contains_key("thread"));
+}
+
+#[tokio::test]
+async fn a_settings_change_that_cant_be_saved_fails_and_changes_nothing() {
+    let mut s = Scenario::new();
+    s.world.fail_store_writes();
+
+    let reply = s.request(set_auto_swap(None, AutoSwapSetting::Off)).await;
+
+    assert_eq!(
+        reply.as_ref().map_err(|error| error.code).err(),
+        Some(ErrorCode::Internal)
+    );
+    assert_eq!(refusal(reply), "couldn't save the settings");
+    assert!(s.engine().settings().auto_swap(App::ClaudeCode));
+    assert!(s.logged_text("couldn't save the settings: the disk is full"));
+    let s = s.restart();
+    assert!(s.engine().settings().auto_swap(App::ClaudeCode));
+}
+
+#[tokio::test]
+async fn a_rename_that_cant_be_saved_fails_and_keeps_the_old_name() {
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    s.world.fail_store_writes();
+
+    let reply = s.request(rename(App::ClaudeCode, "work", "job")).await;
+
+    assert_eq!(
+        reply.as_ref().map_err(|error| error.code).err(),
+        Some(ErrorCode::Internal)
+    );
+    assert_eq!(refusal(reply), "couldn't save the state");
+    assert_eq!(s.engine().state().accounts[0].account.name.as_str(), "work");
+    let s = s.restart();
+    assert_eq!(s.engine().state().accounts[0].account.name.as_str(), "work");
+}
+
+#[tokio::test]
+async fn turning_off_auto_swap_for_an_app_keeps_its_wait_when_the_save_fails() {
+    let app = App::ClaudeCode;
+    let mut s = Scenario::two(app).await;
+    out_until(&s, Service::Anthropic, "personal", mins(180));
+    out_until(&s, Service::Anthropic, "work", mins(60));
+    let mut hook = s.start_hook(stop_failure("s1")).await;
+    assert_eq!(hook.verdict(), None);
+    let saved = s.world.file(StoreFile::Settings);
+    s.world.fail_store_writes();
+
+    let reply = s.request(set_auto_swap(Some(app), AutoSwapSetting::Off)).await;
+
+    assert_eq!(reply.unwrap_err().code, ErrorCode::Internal);
+    assert!(s.engine().settings().auto_swap(app));
+    assert_eq!(s.world.file(StoreFile::Settings), saved);
+    assert_eq!(hook.verdict(), None, "the failed setting must leave the hook waiting");
+    s.advance(mins(63)).await;
+    assert_eq!(hook.verdict(), Some(wake("work")));
+}
+
+#[tokio::test]
+async fn debug_changes_are_undone_together_when_the_settings_cant_be_saved() {
+    let mut s = Scenario::new();
+    let before = settings(s.request(Request::SettingsGet).await);
+    s.world.fail_store_writes();
+
+    let reply = s
+        .request(Request::SettingsSetDebug {
+            log: Some(true),
+            early_switch: Some(EarlySwitch::Off),
+        })
+        .await;
+
+    assert_eq!(reply.unwrap_err().code, ErrorCode::Internal);
+    assert_eq!(settings(s.request(Request::SettingsGet).await), before);
+    assert_eq!(settings(s.restart().request(Request::SettingsGet).await), before);
+}
+
+#[tokio::test]
+async fn a_successful_remove_doesnt_leave_the_account_listed_after_restart() {
+    let mut s = Scenario::two(App::Codex).await;
+    assert!(s.world.saved_login(App::Codex, "work").is_some());
+    s.world.fail_store_writes();
+
+    let reply = s.request(remove(App::Codex, "work")).await;
+    if matches!(reply, Ok(Outcome::Removed { .. })) {
+        assert!(s.world.saved_login(App::Codex, "work").is_none());
+        assert!(
+            s.restart()
+                .engine()
+                .state()
+                .accounts
+                .iter()
+                .all(|saved| saved.account.name.as_str() != "work"),
+            "a successful removal left a saved account with no login in the vault"
+        );
+    } else {
+        assert_eq!(reply.unwrap_err().code, ErrorCode::Internal);
+    }
+}
+
+#[tokio::test]
+async fn a_remove_whose_login_cant_be_deleted_fails_and_keeps_the_account() {
+    let mut s = Scenario::two(App::Codex).await;
+    s.world.fail_vault_writes();
+
+    let reply = s.request(remove(App::Codex, "work")).await;
+
+    assert_eq!(refusal(reply), "couldn't remove the saved login");
+    assert!(s.world.saved_login(App::Codex, "work").is_some());
+    let s = s.restart();
+    assert!(
+        s.engine()
+            .state()
+            .accounts
+            .iter()
+            .any(|saved| saved.account.name.as_str() == "work")
+    );
 }
 
 #[tokio::test]

@@ -8,13 +8,17 @@ use hotswap_core::paths::HOTSWAP_HOME_VAR;
 use hotswap_core::setup::ServiceState;
 use hotswap_engine::ports::PortError;
 
-use super::{ARGS, BackgroundService, Installation, ServiceSpec, write_file, xml_escape, xml_unescape};
+use super::{ARGS, BackgroundService, Installation, ServiceSpec, unless_gone, write_file, xml_escape, xml_unescape};
 use crate::env::Env;
 use crate::files;
 use crate::{command, io_error};
 
 /// The launchd agent's label.
 const LABEL: &str = "dev.hotswap.daemon";
+
+/// The exit code of `launchctl print` for a service launchd doesn't have. Any other failure, such as a
+/// refusal, leaves open whether it has it.
+const NO_SUCH_SERVICE: i32 = 113;
 
 /// launchd can refuse a new agent for a moment while the one it just removed winds down.
 const BOOTSTRAP_TRIES: u32 = 20;
@@ -76,21 +80,18 @@ impl BackgroundService for Launchd {
         if !self.is_installed() {
             return Ok(());
         }
-        if let Ok(uid) = user_id() {
-            let _ = launchctl(&bootout_args(&uid));
-        }
+        let uid = user_id()?;
+        unless_gone(launchctl(&bootout_args(&uid)), || {
+            command::output("launchctl", &print_args(&uid))
+                .is_ok_and(|printed| printed.status.code() == Some(NO_SUCH_SERVICE))
+        })?;
         files::remove_optional(&self.plist).map_err(io_error("remove the launchd agent"))
     }
 
     fn start(&self) -> Result<(), PortError> {
         let uid = user_id()?;
         // An agent that was unloaded by hand needs loading again; loading starts it.
-        launchctl(&kickstart_args(&uid, false)).or_else(|_| self.bootstrap(&uid))
-    }
-
-    fn restart(&self) -> Result<(), PortError> {
-        let uid = user_id()?;
-        launchctl(&kickstart_args(&uid, true)).or_else(|_| self.bootstrap(&uid))
+        launchctl(&kickstart_args(&uid)).or_else(|_| self.bootstrap(&uid))
     }
 }
 
@@ -115,14 +116,9 @@ fn bootout_args(uid: &str) -> Vec<String> {
     vec!["bootout".into(), target(uid)]
 }
 
-/// Starts the agent, or with `kill` stops a running one first and starts it again.
-fn kickstart_args(uid: &str, kill: bool) -> Vec<String> {
-    let mut args = vec!["kickstart".into()];
-    if kill {
-        args.push("-k".into());
-    }
-    args.push(target(uid));
-    args
+/// Starts the agent.
+fn kickstart_args(uid: &str) -> Vec<String> {
+    vec!["kickstart".into(), target(uid)]
 }
 
 fn print_args(uid: &str) -> Vec<String> {
@@ -182,6 +178,8 @@ fn recorded_home(plist: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::super::testing::with_fake_commands;
     use super::super::testing::{HOMES, env, env_at, spec, with_path};
     use super::*;
 
@@ -242,14 +240,7 @@ mod tests {
             ]
         );
         assert_eq!(bootout_args("501"), ["bootout", "gui/501/dev.hotswap.daemon"]);
-        assert_eq!(
-            kickstart_args("501", false),
-            ["kickstart", "gui/501/dev.hotswap.daemon"]
-        );
-        assert_eq!(
-            kickstart_args("501", true),
-            ["kickstart", "-k", "gui/501/dev.hotswap.daemon"]
-        );
+        assert_eq!(kickstart_args("501"), ["kickstart", "gui/501/dev.hotswap.daemon"]);
         assert_eq!(print_args("501"), ["print", "gui/501/dev.hotswap.daemon"]);
         assert_eq!(
             Launchd::new(&env(false, "/Users/u/.codex")).plist,
@@ -286,6 +277,67 @@ mod tests {
         assert_eq!(
             Launchd::new(&env_at(dir.path(), false)).installation(),
             Installation::Absent
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launchd_keeps_the_agent_when_it_cant_tell_whether_it_was_removed() {
+        with_fake_commands(
+            &[
+                ("id", "test \"$*\" = '-u' && printf '501\\n'"),
+                (
+                    "launchctl",
+                    r#"case "$*" in
+                        "bootout gui/501/dev.hotswap.daemon"|"print gui/501/dev.hotswap.daemon")
+                            printf 'Permission denied\n' >&2
+                            exit 1 ;;
+                        *) exit 99 ;;
+                    esac"#,
+                ),
+            ],
+            |home| {
+                let agent = Launchd::new(&env_at(home, false));
+                write_file(&agent.plist, &plist(&spec())).unwrap();
+
+                let result = agent.uninstall();
+
+                assert_eq!(
+                    std::fs::read_to_string(home.join("calls")).unwrap(),
+                    "-u\nbootout gui/501/dev.hotswap.daemon\nprint gui/501/dev.hotswap.daemon\n"
+                );
+                assert_eq!(
+                    (result.is_err(), agent.plist.is_file()),
+                    (true, true),
+                    "a denied lookup cannot confirm absence"
+                );
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launchd_removes_the_agents_file_when_launchd_answers_it_has_no_such_agent() {
+        with_fake_commands(
+            &[
+                ("id", "test \"$*\" = '-u' && printf '501\\n'"),
+                (
+                    "launchctl",
+                    r#"case "$*" in
+                        "bootout gui/501/dev.hotswap.daemon") exit 3 ;;
+                        "print gui/501/dev.hotswap.daemon") exit 113 ;;
+                        *) exit 99 ;;
+                    esac"#,
+                ),
+            ],
+            |home| {
+                let agent = Launchd::new(&env_at(home, false));
+                write_file(&agent.plist, &plist(&spec())).unwrap();
+
+                agent.uninstall().unwrap();
+
+                assert!(!agent.plist.exists());
+            },
         );
     }
 }

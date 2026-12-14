@@ -33,6 +33,12 @@ pub enum Failed {
     Shown,
 }
 
+/// Writes a line to standard error. When that fails there is nowhere left to say so, and the command
+/// still exits with its own code rather than panic, as `eprintln!` would.
+pub fn to_stderr(line: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
 /// How text is drawn: in color or not, and in which time zone.
 struct Format {
     style: Style,
@@ -132,9 +138,9 @@ pub fn show(reply: &Reply, view: &View, env: &Env) -> Result<(), Failed> {
         lines.push_str(line);
         lines.push('\n');
     }
-    print(&lines);
+    print(&lines)?;
     for warning in text.warnings {
-        eprintln!("{warning}");
+        to_stderr(warning);
     }
     text.failure.map_or(Ok(()), |failure| Err(Failed::Message(failure)))
 }
@@ -155,30 +161,108 @@ pub fn refused(error: ApiError, view: &View) -> Failed {
 }
 
 /// Prints text as it is.
-pub fn print(text: &str) {
-    // A closed standard output, such as a pager that quit, has nowhere to report to.
-    let _ = io::stdout().lock().write_all(text.as_bytes());
+///
+/// # Errors
+///
+/// Returns an error when standard output can't take it, such as a file on a full disk.
+pub fn print(text: &str) -> Result<(), Failed> {
+    write_out(&mut io::stdout().lock(), text)
+}
+
+/// Writes all of the text, so a command whose output was cut short doesn't exit as if it was all there.
+fn write_out(out: &mut impl Write, text: &str) -> Result<(), Failed> {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        // A reader that went away, such as a pager that quit, wants no more, which is no failure.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(Failed::Message(format!("couldn't write the output: {error}"))),
+        Ok(()) => Ok(()),
+    }
 }
 
 /// Prints each line, ending the last one too.
-pub fn print_lines(lines: &[String]) {
+///
+/// # Errors
+///
+/// Returns an error when standard output can't take them.
+pub fn print_lines(lines: &[String]) -> Result<(), Failed> {
     let mut text = lines.join("\n");
     text.push('\n');
-    print(&text);
+    print(&text)
 }
 
 /// Prints a command's lines, then fails the command when they say it failed.
 ///
 /// # Errors
 ///
-/// Returns `Failed::Shown` when the printout failed.
+/// Returns `Failed::Shown` when the printout failed, or an error when standard output can't take it.
 pub fn finish(printout: &Printout) -> Result<(), Failed> {
-    print_lines(&printout.lines);
+    print_lines(&printout.lines)?;
     if printout.failed { Err(Failed::Shown) } else { Ok(()) }
 }
 
 #[cfg(test)]
 mod tests {
+    /// Standard output that fails every write with `kind`.
+    struct FailingOutput(io::ErrorKind);
+
+    impl Write for FailingOutput {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn output_that_cant_be_written_fails_the_command_unless_its_reader_went_away() {
+        assert_eq!(
+            write_out(&mut FailingOutput(io::ErrorKind::StorageFull), "{}\n"),
+            Err(Failed::Message(String::from(
+                "couldn't write the output: no storage space"
+            )))
+        );
+        assert_eq!(write_out(&mut FailingOutput(io::ErrorKind::BrokenPipe), "{}\n"), Ok(()));
+        let mut written = Vec::new();
+        assert_eq!(write_out(&mut written, "{}\n"), Ok(()));
+        assert_eq!(written, b"{}\n");
+    }
+
+    struct BufferedOutput {
+        written: Vec<u8>,
+        flush_error: io::ErrorKind,
+    }
+
+    impl Write for BufferedOutput {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(self.flush_error.into())
+        }
+    }
+
+    #[test]
+    fn failing_to_flush_complete_output_fails_unless_the_reader_went_away() {
+        for (flush_error, expected) in [
+            (
+                io::ErrorKind::StorageFull,
+                Err(Failed::Message("couldn't write the output: no storage space".into())),
+            ),
+            (io::ErrorKind::BrokenPipe, Ok(())),
+        ] {
+            let mut output = BufferedOutput {
+                written: Vec::new(),
+                flush_error,
+            };
+            assert_eq!(write_out(&mut output, "{}\n"), expected);
+            assert_eq!(output.written, b"{}\n");
+        }
+    }
+
     use std::path::PathBuf;
 
     use hotswap_adapters::Folders;

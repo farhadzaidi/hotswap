@@ -1,7 +1,6 @@
 //! Codex sign-in folders: a private `CODEX_HOME` for each `codex login`, in `<data>/sign-in/`.
 
 use std::fs::{self, DirBuilder};
-use std::io;
 use std::path::{Path, PathBuf};
 
 use hotswap_engine::ports::{LoginParts, PortError, SignInHomes};
@@ -66,21 +65,14 @@ impl SignInHomes for CodexSignInHomes {
 
     fn remove(&self, home: &Path) -> Result<(), PortError> {
         self.check(home)?;
-        remove_folder(home).map_err(io_error("remove a sign-in folder"))?;
+        files::remove_folder_optional(home).map_err(io_error("remove a sign-in folder"))?;
         // The folder that holds them goes too once it is empty; one still in use stays.
         let _ = fs::remove_dir(&self.base);
         Ok(())
     }
 
     fn remove_all(&self) -> Result<(), PortError> {
-        remove_folder(&self.base).map_err(io_error("remove the sign-in folders"))
-    }
-}
-
-fn remove_folder(folder: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(folder) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+        files::remove_folder_optional(&self.base).map_err(io_error("remove the sign-in folders"))
     }
 }
 

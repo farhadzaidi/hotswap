@@ -6,7 +6,7 @@ use hotswap_core::paths::HOTSWAP_HOME_VAR;
 use hotswap_core::setup::ServiceState;
 use hotswap_engine::ports::PortError;
 
-use super::{ARGS, BackgroundService, DESCRIPTION, Installation, ServiceSpec, xml_escape};
+use super::{ARGS, BackgroundService, DESCRIPTION, Installation, ServiceSpec, unless_gone, xml_escape};
 use crate::env::{APP_FOLDER, Env};
 use crate::files::{self, Owner};
 use crate::{command, io_error};
@@ -91,25 +91,31 @@ impl BackgroundService for TaskScheduler {
         if !self.is_installed() {
             return Ok(());
         }
-        // Each fails only when the task is gone or not running already.
+        // Ending fails when the task isn't running, and a daemon it leaves running is stopped after this.
         let _ = schtasks(&["/end", "/tn", &self.name]);
-        let _ = schtasks(&["/delete", "/tn", &self.name, "/f"]);
+        unless_gone(schtasks(&["/delete", "/tn", &self.name, "/f"]), || {
+            command::output("schtasks", &["/query", "/tn", &self.name])
+                .is_ok_and(|queried| !queried.status.success() && no_such_task(&queried.stderr))
+        })?;
         files::remove_optional(&self.definition).map_err(io_error("remove the logon task's definition"))
     }
 
     fn start(&self) -> Result<(), PortError> {
         schtasks(&["/run", "/tn", &self.name])
     }
-
-    fn restart(&self) -> Result<(), PortError> {
-        // Ending fails when the task isn't running, which leaves nothing to stop.
-        let _ = schtasks(&["/end", "/tn", &self.name]);
-        self.start()
-    }
 }
 
 fn schtasks(args: &[&str]) -> Result<(), PortError> {
     command::run("schtasks", args).map(drop)
+}
+
+/// Whether `schtasks /query`'s error output says there is no such task. It exits 1 for every failure, a
+/// refusal too, so only its message tells them apart. The message is Windows' own for a missing file, in
+/// English; in another language a missing task reads as unknown, so `uninstall` fails and keeps the
+/// task's definition rather than guess.
+fn no_such_task(stderr: &[u8]) -> bool {
+    const NOT_FOUND: &str = "The system cannot find the file specified.";
+    String::from_utf8_lossy(stderr).contains(NOT_FOUND)
 }
 
 /// The task's name: the service's, with the user's, since every user's tasks share one folder.
@@ -178,6 +184,8 @@ fn utf16_file(text: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::super::testing::with_fake_commands;
     use std::path::Path;
 
     use super::super::testing::{env, env_at, spec};
@@ -258,5 +266,71 @@ mod tests {
         assert!(default.is_installed());
         assert_eq!(moved.installation(), Installation::OtherHome);
         assert!(!moved.is_installed());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn task_scheduler_keeps_the_definition_when_it_cant_tell_whether_the_task_was_removed() {
+        with_fake_commands(
+            &[(
+                "schtasks",
+                r#"case "$*" in
+                    "/end /tn hotswap") exit 0 ;;
+                    "/delete /tn hotswap /f"|"/query /tn hotswap")
+                        printf 'Access is denied.\n' >&2
+                        exit 1 ;;
+                    *) exit 99 ;;
+                esac"#,
+            )],
+            |home| {
+                let task = TaskScheduler::new(&env_at(home, false));
+                files::create_private_dir(task.definition.parent().unwrap()).unwrap();
+                files::write_atomic(&task.definition, &utf16_file(&task_xml(&spec(), "jo")), Owner::Private).unwrap();
+
+                let result = task.uninstall();
+
+                assert_eq!(
+                    std::fs::read_to_string(home.join("calls")).unwrap(),
+                    "/end /tn hotswap\n/delete /tn hotswap /f\n/query /tn hotswap\n"
+                );
+                assert_eq!(
+                    (result.is_err(), task.definition.is_file()),
+                    (true, true),
+                    "a denied query cannot confirm absence"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn only_schtaskss_missing_file_message_says_there_is_no_such_task() {
+        assert!(no_such_task(b"ERROR: The system cannot find the file specified.\r\n"));
+        assert!(!no_such_task(b"ERROR: Access is denied.\r\n"));
+        assert!(!no_such_task(b""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn task_scheduler_removes_the_definition_when_schtasks_answers_there_is_no_such_task() {
+        with_fake_commands(
+            &[(
+                "schtasks",
+                r#"case "$*" in
+                    "/end /tn hotswap"|"/delete /tn hotswap /f"|"/query /tn hotswap")
+                        printf 'ERROR: The system cannot find the file specified.\r\n' >&2
+                        exit 1 ;;
+                    *) exit 99 ;;
+                esac"#,
+            )],
+            |home| {
+                let task = TaskScheduler::new(&env_at(home, false));
+                files::create_private_dir(task.definition.parent().unwrap()).unwrap();
+                files::write_atomic(&task.definition, &utf16_file(&task_xml(&spec(), "jo")), Owner::Private).unwrap();
+
+                task.uninstall().unwrap();
+
+                assert!(!task.definition.exists());
+            },
+        );
     }
 }

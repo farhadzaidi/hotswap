@@ -3,12 +3,11 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use hotswap_core::paths::{
-    CLAUDE_FOLDER, CLAUDE_JSON_FILE, CLAUDE_SETTINGS_FILE, CODEX_FOLDER, CODEX_HOME_VAR, HOTSWAP_HOME_VAR,
-    SETTINGS_FILE,
+    CLAUDE_FOLDER, CLAUDE_JSON_FILE, CLAUDE_SETTINGS_FILE, CODEX_FOLDER, CODEX_HOME_VAR, HOTSWAP_HOME_VAR, LOCK_FILE,
+    LOG_FILE, PATH_VAR, SETTINGS_FILE, SOCKET_FILE,
 };
 use hotswap_engine::ports::{PortError, SignInHomes};
 use sha2::{Digest, Sha256};
@@ -88,18 +87,11 @@ impl Env {
     }
 }
 
-/// The variable that lists the folders programs are found in.
-pub(crate) const PATH_VAR: &str = "PATH";
 /// The variable that lists, on Windows, the extensions a program is found by.
 const PATHEXT_VAR: &str = "PATHEXT";
 
 /// The name of hotswap's folders inside the OS's own app folders.
 pub(crate) const APP_FOLDER: &str = "hotswap";
-
-/// The daemon's lock in the state folder, held while it runs.
-pub const LOCK_FILE: &str = "hotswap.lock";
-/// The daemon's socket.
-pub const SOCKET_FILE: &str = "hotswap.sock";
 
 impl Env {
     /// Where `install` puts the binary, which the hooks and the service run. It is the same for every
@@ -199,7 +191,7 @@ impl Folders {
 
     /// The daemon's log.
     pub fn log(&self) -> PathBuf {
-        self.data.join("hotswap.log")
+        self.data.join(LOG_FILE)
     }
 
     /// hotswap's `settings.json`.
@@ -214,27 +206,57 @@ impl Folders {
         Some(crate::hex(&Sha256::digest(home.as_os_str().as_encoded_bytes())[..8]))
     }
 
-    /// Removes hotswap's files from both folders, then each folder once it is empty. A folder that holds
-    /// anything else is kept. Only for when no daemon runs.
+    /// Takes the lock that makes its holder these folders' only daemon, or `None` when a daemon holds it.
+    /// The OS drops the lock when the process ends, however it ends.
     ///
     /// # Errors
     ///
-    /// Returns an error when a file or folder can't be removed.
-    pub fn purge(&self, store: &PasswordStore) -> Result<(), PortError> {
-        FileVault::new(self, store).purge()?;
+    /// Returns an error when the folder or the lock file can't be made, or the lock can't be asked for.
+    pub fn lock_daemon(&self) -> Result<Option<fs::File>, PortError> {
+        files::create_private_dir(&self.data).map_err(io_error("create hotswap's folder"))?;
+        let mut options = fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, files::mode::OWNER_ONLY_FILE);
+        let file = options
+            .open(self.data.join(LOCK_FILE))
+            .map_err(io_error("open hotswap.lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(io_error("lock hotswap.lock")(error)),
+        }
+    }
+
+    /// Removes hotswap's files from both folders, then each folder once it is empty. A folder that holds
+    /// anything else is kept. Deletes nothing while a daemon runs, since the daemon owns these files.
+    /// Returns where each link in the vault led, which is left alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a daemon runs, or a file or folder can't be removed.
+    pub fn purge(&self, store: &PasswordStore) -> Result<Vec<PathBuf>, PortError> {
+        // Held until the files are gone, so a daemon that starts meanwhile finds it taken and leaves
+        // instead of using files as they go.
+        let Some(lock) = self.lock_daemon()? else {
+            return Err(PortError::new(
+                "a hotswap daemon is running, so nothing was deleted; run the command again",
+            ));
+        };
+        let left_alone = FileVault::new(self, store).purge()?;
         FileStore::new(self).remove_all()?;
         CodexSignInHomes::new(self).remove_all()?;
-        for name in [LOCK_FILE, SOCKET_FILE] {
+        // The lock file goes last: once it is unlinked, another daemon can lock a new one at the same path
+        // even while this one is held, so it protects nothing after that.
+        for name in [SOCKET_FILE, LOCK_FILE] {
             files::remove_optional(&self.data.join(name)).map_err(io_error("remove a file"))?;
         }
+        // Closed before the folder goes, which can't while a file in it is open.
+        drop(lock);
         for folder in [&self.data, &self.config] {
-            match fs::remove_dir(folder) {
-                Ok(()) => {}
-                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty) => {}
-                Err(error) => return Err(io_error("remove hotswap's folder")(error)),
-            }
+            files::remove_folder_if_empty(folder).map_err(io_error("remove hotswap's folder"))?;
         }
-        Ok(())
+        Ok(left_alone)
     }
 }
 
@@ -277,7 +299,14 @@ mod tests {
             .put(App::Codex, &AccountKey::new("u", "o"), &login)
             .await
             .unwrap();
-        for name in ["settings.json", "state.json", "hotswap.log", "hotswap.log.1", LOCK_FILE] {
+        for name in [
+            "settings.json",
+            "state.json",
+            "hotswap.log",
+            "hotswap.log.1",
+            "hotswap.lock",
+            "hotswap.sock",
+        ] {
             fs::write(home.join(name), b"x").unwrap();
         }
         CodexSignInHomes::new(&folders).create().unwrap();
@@ -289,6 +318,48 @@ mod tests {
         fs::write(home.join("notes.txt"), b"mine").unwrap();
         folders.purge(&store).unwrap();
         assert_eq!(left_in(&home), ["notes.txt"]);
+    }
+
+    #[tokio::test]
+    async fn purge_deletes_nothing_while_a_daemon_holds_the_lock() {
+        use hotswap_core::model::{AccountKey, App};
+        use hotswap_engine::ports::{LoginParts, Vault};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("hs");
+        let folders = Folders::moved_to(home.clone());
+        let store = PasswordStore::new(&folders, true);
+        let vault = FileVault::new(&folders, &store);
+        let account = AccountKey::new("u", "o");
+        let mut login = LoginParts::new();
+        login.insert("auth", b"{}".to_vec());
+        vault.put(App::Codex, &account, &login).await.unwrap();
+        // As a daemon that is starting holds it, before its socket is there.
+        let daemon = fs::File::create(home.join(LOCK_FILE)).unwrap();
+        daemon.try_lock().unwrap();
+
+        assert!(folders.purge(&store).is_err());
+        assert!(vault.get(App::Codex, &account).await.unwrap().is_some());
+
+        drop(daemon);
+        folders.purge(&store).unwrap();
+        assert!(!home.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn purge_keeps_the_lock_file_until_it_has_removed_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("hs");
+        let folders = Folders::moved_to(home.clone());
+        let store = PasswordStore::new(&folders, true);
+        // A directory where the socket belongs makes removing it fail.
+        fs::create_dir_all(home.join("hotswap.sock")).unwrap();
+
+        assert!(folders.purge(&store).is_err());
+
+        assert!(home.join("hotswap.lock").is_file());
+        assert!(folders.lock_daemon().unwrap().is_some());
     }
 
     #[test]

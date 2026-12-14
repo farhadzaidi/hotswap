@@ -41,6 +41,26 @@ async fn at_the_early_percentage_it_switches_to_the_account_with_the_most_room_w
 }
 
 #[tokio::test]
+async fn an_early_check_reuses_other_accounts_usage_and_reads_only_its_own_app() {
+    let mut s = Scenario::two(CODE).await;
+    s.world.add_account(Service::OpenAi, "codex-user");
+    s.sign_in(App::Codex, "codex-user").await;
+    s.advance(mins(1)).await;
+    s.world.set_used(ANTHROPIC, "personal", 92.0, 20.0);
+    s.world.set_used(ANTHROPIC, "work", 20.0, 20.0);
+    s.list(Some(CODE)).await;
+    s.world.set_used(ANTHROPIC, "work", 95.0, 95.0);
+    s.world.forget_usage_calls(ANTHROPIC);
+    s.world.forget_usage_calls(Service::OpenAi);
+
+    assert_eq!(s.hook(stop("s1")).await, Verdict::Done);
+
+    assert_eq!(active(&s).as_deref(), Some("work"));
+    assert_eq!(s.world.usage_calls(ANTHROPIC, "work"), 0);
+    assert_eq!(s.world.usage_calls(Service::OpenAi, "codex-user"), 0);
+}
+
+#[tokio::test]
 async fn the_check_runs_at_most_every_five_minutes_across_sessions() {
     let mut s = Scenario::two(CODE).await;
     s.world.set_used(ANTHROPIC, "personal", 50.0, 20.0);

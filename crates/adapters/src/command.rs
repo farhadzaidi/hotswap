@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use hotswap_engine::ports::PortError;
 
@@ -12,11 +12,7 @@ use crate::io_error;
 /// Runs `program` and returns what it printed. A failure carries the last line of its error output.
 pub(crate) fn run<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S]) -> Result<String, PortError> {
     let program = Path::new(program.as_ref());
-    let output = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(io_error(&format!("run {}", program.display())))?;
+    let output = output(program, args)?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -27,6 +23,17 @@ pub(crate) fn run<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S]) -> Re
         output.status,
         stderr.lines().last().unwrap_or_default().trim()
     )))
+}
+
+/// Runs `program` and returns how it exited and what it printed, for a caller that reads a failure's exit
+/// code or message. An error means it couldn't be run at all.
+pub(crate) fn output<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: &[S]) -> Result<Output, PortError> {
+    let program = Path::new(program.as_ref());
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(io_error(&format!("run {}", program.display())))
 }
 
 /// Where a program named without a folder is looked for: the folders on `PATH`, and on Windows the

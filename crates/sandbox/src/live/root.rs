@@ -8,16 +8,15 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hotswap_core::paths::{CODEX_FOLDER, CODEX_HOME_VAR, HOTSWAP_HOME_VAR};
+use hotswap_core::paths::{CODEX_FOLDER, CODEX_HOME_VAR, HOTSWAP_HOME_VAR, LOG_FILE, PATH_VAR, SOCKET_FILE};
 
 use super::{SandboxError, io_error};
 use crate::logins::AppHomes;
 
 /// The variable that names the sandbox a stand-in runs in.
 pub const ROOT_VAR: &str = "HOTSWAP_SANDBOX";
-/// The variables that name the home folder and where programs are found.
+/// The variable that names the home folder.
 pub(super) const HOME_VAR: &str = "HOME";
-pub(super) const PATH_VAR: &str = "PATH";
 /// The sandbox's temporary folder, which `TMPDIR` names.
 pub(super) const TMP_FOLDER: &str = "tmp";
 /// The login name inside the sandbox, which names Claude Code's password-store item.
@@ -128,11 +127,11 @@ impl Root {
     }
 
     pub fn socket(&self) -> PathBuf {
-        self.hotswap_home().join("hotswap.sock")
+        self.hotswap_home().join(SOCKET_FILE)
     }
 
     pub fn log(&self) -> PathBuf {
-        self.hotswap_home().join("hotswap.log")
+        self.hotswap_home().join(LOG_FILE)
     }
 
     /// The fake services' accounts.

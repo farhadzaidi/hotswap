@@ -35,6 +35,12 @@ const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
 const RETRY_FIRST_MS = 500;
 const RETRY_LONGEST_MS = 30_000;
 
+/**
+ * The optional request fields added after their request kind, as `<request kind>.<field>`. A daemon that
+ * doesn't list one among its capabilities ignores the field, and would carry out another request.
+ */
+const ADDED_FIELDS = ["accounts.reset.kind"];
+
 const run = promisify(execFile);
 
 /**
@@ -263,7 +269,8 @@ export function createClient({ hotswap, client = { name: "hotswap.mjs", version:
 
 /**
  * Opens a connection and makes one request. The client's hello goes first; the request follows once the
- * daemon's hello says it speaks this API version and handles the request's kind.
+ * daemon's hello says it speaks this API version and handles the request's kind and each added field it
+ * sets.
  *
  * @returns {Promise<{ messages: AsyncGenerator<object>, close: () => void }>} The daemon's messages after
  *   its hello, and how to close the connection.
@@ -281,7 +288,7 @@ async function connect(hotswap, client, request, signal) {
     socket.write(frame({ type: "hello", api_version: API_VERSION, client }));
     const messages = readMessages(socket);
     const { value: hello } = await messages.next();
-    checkHello(hello, request.type);
+    checkHello(hello, needs(request));
     socket.write(frame(request));
     return { messages, close };
   } catch (error) {
@@ -291,8 +298,17 @@ async function connect(hotswap, client, request, signal) {
   }
 }
 
+/** The capabilities a daemon needs to carry out `request` as sent: its kind, and each added field it sets. */
+function needs(request) {
+  const fields = Object.keys(request)
+    .filter((field) => request[field] != null)
+    .map((field) => `${request.type}.${field}`)
+    .filter((field) => ADDED_FIELDS.includes(field));
+  return [request.type, ...fields];
+}
+
 /** Refuses a daemon this client can't talk to, with the error the daemon itself would answer. */
-function checkHello(hello, kind) {
+function checkHello(hello, needs) {
   if (hello?.type !== "hello") {
     throw new Error("the daemon closed the connection before its hello");
   }
@@ -303,8 +319,9 @@ function checkHello(hello, kind) {
       details: { type: "unsupported_version", api_version: hello.api_version },
     });
   }
-  if (!hello.capabilities.includes(kind)) {
-    throw new ApiError({ code: "unknown_request", message: `this hotswap daemon doesn't handle ${kind}; update hotswap` });
+  const missing = needs.find((need) => !hello.capabilities.includes(need));
+  if (missing) {
+    throw new ApiError({ code: "unknown_request", message: `this hotswap daemon doesn't handle ${missing}; update hotswap` });
   }
 }
 

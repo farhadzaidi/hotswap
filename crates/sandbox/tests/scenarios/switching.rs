@@ -380,6 +380,142 @@ async fn a_switch_is_logged_with_both_accounts() {
 }
 
 #[tokio::test]
+async fn a_switch_that_cannot_tell_whether_the_app_runs_leaves_its_login_alone() {
+    let mut s = Scenario::two(App::ClaudeDesktop).await;
+    s.world.open_app(App::ClaudeDesktop);
+    s.world.fail_running_checks(App::ClaudeDesktop);
+    let active = s.world.active_login(App::ClaudeDesktop).unwrap();
+
+    let Err(error) = s.use_account(App::ClaudeDesktop, "work").await else {
+        panic!("expected the switch to fail");
+    };
+
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert!(!s.world.actions().contains(&Action::WroteLogin(App::ClaudeDesktop)));
+    assert!(s.world.active_login(App::ClaudeDesktop).unwrap().same_as(&active));
+    assert!(s.logged_text("couldn't tell whether the app runs: the process list can't be read"));
+    // Listing only reads, so it goes on as if the app were closed.
+    s.list(Some(App::ClaudeDesktop)).await;
+}
+
+#[tokio::test]
+async fn a_codex_switch_checks_whether_the_app_runs_before_renewing_the_target() {
+    let mut s = Scenario::two(App::Codex).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    s.world.open_app(App::Codex);
+    s.world.fail_running_checks(App::Codex);
+    let work = s.world.saved_login(App::Codex, "work").unwrap();
+
+    let error = s.use_account(App::Codex, "work").await.unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(s.switches(App::Codex), 0);
+    assert!(s.world.saved_login(App::Codex, "work").unwrap().same_as(&work));
+}
+
+#[tokio::test]
+async fn codex_next_checks_whether_the_app_runs_before_renewing_the_target() {
+    let app = App::Codex;
+    let mut s = Scenario::two(app).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    s.world.open_app(app);
+    s.world.fail_running_checks(app);
+    let work = s.world.saved_login(app, "work").unwrap();
+    let active = s.world.active_login(app).unwrap();
+
+    let error = s.next(app).await.unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert!(s.logged_text("couldn't tell whether the app runs"));
+    assert_eq!(s.switches(app), 0);
+    assert!(s.world.active_login(app).unwrap().same_as(&active));
+    assert!(s.world.saved_login(app, "work").unwrap().same_as(&work));
+}
+
+#[tokio::test]
+async fn codex_next_renews_an_expired_choice_when_the_app_check_succeeds() {
+    let app = App::Codex;
+    let mut s = Scenario::two(app).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    s.world.renew_active(app);
+    s.world.open_app(app);
+    s.world.set_used(Service::OpenAi, "personal", 80.0, 70.0);
+    s.world.set_used(Service::OpenAi, "work", 10.0, 20.0);
+    let work = s.world.saved_login(app, "work").unwrap();
+
+    let reply = s.next(app).await;
+
+    assert_eq!(switched_to(&reply), "work");
+    assert_eq!(s.world.usage_calls(Service::OpenAi, "work"), 1);
+    let renewed = s.world.saved_login(app, "work").unwrap();
+    assert!(!World::same_tokens(app, &work, &renewed));
+    assert!(s.world.active_login(app).unwrap().same_as(&renewed));
+    assert_eq!(
+        s.world.actions(),
+        [
+            Action::Quit(app),
+            Action::WroteLogin(app),
+            Action::RestartDaemon,
+            Action::Open(app)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn codex_next_quits_an_app_that_opens_while_usage_is_being_read() {
+    let app = App::Codex;
+    let mut s = Scenario::two(app).await;
+    s.world.set_used(Service::OpenAi, "personal", 80.0, 70.0);
+    s.world.set_used(Service::OpenAi, "work", 10.0, 20.0);
+    s.world
+        .queue_usage(Service::OpenAi, "work", [Err(CallError::Status(503))]);
+    let world = s.world.clone();
+    assert!(!world.app_running(app));
+
+    // The fake clock yields while waiting to retry the usage call.
+    let (reply, ()) = tokio::join!(biased; s.next(app), async {
+        assert_eq!(world.usage_calls(Service::OpenAi, "work"), 1);
+        world.open_app(app);
+    });
+
+    assert_eq!(switched_to(&reply), "work");
+    assert_eq!(world.usage_calls(Service::OpenAi, "work"), 2);
+    assert_eq!(
+        world.actions(),
+        [
+            Action::Quit(app),
+            Action::WroteLogin(app),
+            Action::RestartDaemon,
+            Action::Open(app)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn codex_next_leaves_the_login_alone_when_the_second_process_check_fails() {
+    let app = App::Codex;
+    let mut s = Scenario::two(app).await;
+    s.world.open_app(app);
+    s.world.set_used(Service::OpenAi, "personal", 80.0, 70.0);
+    s.world.set_used(Service::OpenAi, "work", 10.0, 20.0);
+    s.world
+        .queue_usage(Service::OpenAi, "work", [Err(CallError::Status(503))]);
+    let world = s.world.clone();
+    let active = world.active_login(app).unwrap();
+
+    let (reply, ()) = tokio::join!(biased; s.next(app), async {
+        assert_eq!(world.usage_calls(Service::OpenAi, "work"), 1);
+        world.fail_running_checks(app);
+    });
+
+    assert_eq!(reply.unwrap_err().code, ErrorCode::Internal);
+    assert_eq!(world.usage_calls(Service::OpenAi, "work"), 2);
+    assert_eq!(world.actions(), []);
+    assert!(world.app_running(app));
+    assert!(world.active_login(app).unwrap().same_as(&active));
+}
+
+#[tokio::test]
 async fn a_claude_code_switch_renews_the_outgoing_login_so_sessions_still_on_it_move_over() {
     let mut s = Scenario::two(App::ClaudeCode).await;
     let before = s.world.saved_login(App::ClaudeCode, "personal").unwrap();

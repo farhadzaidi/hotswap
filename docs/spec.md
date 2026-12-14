@@ -128,7 +128,8 @@ code or test names. A retired ID is never used again, and neither are the retire
 - **ACCT-07** `hotswap <app> remove <name>` forgets that app's saved login for the account. The
   account itself goes when no saved login is left. hotswap refuses to remove the active login and says
   to switch to another account first. An absent app (`INST-06`) has no active login, so any of its saved
-  logins can go, and what it left on disk isn't read.
+  logins can go, and what it left on disk isn't read. When the updated state can't be saved, or the saved
+  login can't be deleted, `remove` fails and the account stays, with its login.
 - **ACCT-09** `list` is a reserved name, because `hotswap reset list` shows the banked resets
   (`RESET-17`): with an account named `list`, the command would be ambiguous. `rename` refuses it, and a
   new account whose name would be `list` is saved as `list2`. An account saved as `list` by an older
@@ -172,13 +173,23 @@ code or test names. A retired ID is never used again, and neither are the retire
 - **LOGIN-06** When a saved login's access token has expired, hotswap renews it with its refresh token
   before it uses the login. For `claude-code`, a token that expires within 60 seconds counts as
   expired. hotswap saves the renewed login before it makes any other call, because the old refresh
-  token stops working.
-- **LOGIN-07** hotswap never renews the login an app is using, because the app renews it itself. A
-  saved login whose refresh token matches the app's current one counts as in use, even when hotswap
-  can't name the active account. While its access token is expired, its usage reads as unknown.
+  token stops working. Whatever made the renewal, and whatever the call it was for answers, hotswap then
+  records the new refresh token's expiry, or none when the service names none, and forgets an earlier
+  failed renewal.
+- **LOGIN-07** hotswap never renews the login an app is using, because the app renews it itself, not
+  even to switch to it: a switch then writes the saved login as it is. A saved login whose refresh token matches the app's current one counts as in use, even when hotswap
+  can't name the active account. While its access token is expired, its usage reads as unknown. While
+  the app has a login hotswap can't read, any saved login may be the one in use, so none of that app's
+  is renewed until the app's login can be read; an expired one's usage reads as unknown. A login that
+  still holds a refresh token but no access token is such a login, not an empty one: the app can renew
+  it. So is one whose access token is blank, in every app: a blank token authorizes nothing, and saving
+  that login would replace a working saved copy.
 - **LOGIN-08** A renewal that the token endpoint rejects (`400`, `401`, or `403`) means the login has
   expired (`OUT-01`). A rate limit, a server error, or a network failure is temporary and changes
-  nothing.
+  nothing. New tokens that hotswap can't apply or save are different: they have already ended the saved
+  ones, so a switch to that login fails before it changes the app's login. A success answer hotswap
+  can't read counts the same, since the service may have issued new tokens in it: one it can't parse,
+  and one whose body is cut short or times out after the success status.
 - **LOGIN-09** A saved `claude-code` login holds three parts:
   1. `claudeAiOauth` from Claude Code's credential store (`PLAT-02`).
   2. `oauthAccount` from `~/.claude.json`.
@@ -290,7 +301,8 @@ code or test names. A retired ID is never used again, and neither are the retire
   hotswap does not verify the token's signature. It only reads whom the token names.
 - **IDENT-04** hotswap tries a profile call that fails on the network up to three times, waiting
   0.5 seconds and then 1 second between tries. It then reports that it couldn't reach the service.
-  A rejected token means the account is unknown.
+  A rejected token means the account is unknown. An answer that can't be read, even one cut short
+  after its status, is not tried again.
 
 ## Usage (`USAGE`)
 
@@ -616,7 +628,15 @@ hotswap shows them in the list and spends one on request. It never spends one on
   accounts are approved between steps 2 and 3 (`LOGIN-13`), and the outgoing login is renewed after the
   switch (`SWITCH-08`).
 - **SWITCH-04** hotswap waits up to 20 seconds for an app to quit. If the app is still running, the
-  switch fails with "The <app> did not quit. Quit it yourself and try again."
+  switch fails with "The <app> did not quit. Quit it yourself and try again." When hotswap can't tell
+  whether the app runs, the switch fails before step 1, as does a desktop sign-in (`SIGNIN-03`): an app
+  left running could write its login back. Every switch, by hand or automatic, checks whether the app
+  runs before anything it does that can renew a login (`LOGIN-06`): before it reads other accounts' usage
+  to choose the target, or else before it renews the target. When the check fails, that read renews no
+  saved login, so an expired one's usage reads as unknown, and a switch it chooses fails having
+  renewed nothing. That check only guards the renewals: the app can open or quit while usage is read or
+  the target renewed, so the switch asks again just before step 1, and quits and reopens the app as it
+  finds it then.
 - **SWITCH-05** The success message is `<app>: switched to <name> (<email> · 5h 18%, 7d 40%)`,
   including the windows that are known. Under it:
   - when the account is out, which `use` allows without asking, a line says so and when it is back, as
@@ -686,7 +706,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
   4. It says: sign in to the next account in the app, then run `hotswap claude-desktop list` to save
      it.
 
-  If hotswap can't save the current login, it refuses and changes nothing.
+  If hotswap can't save the current login, it refuses and changes nothing. `oauth:` entries that hold
+  tokens hotswap can't read, or only blank ones (`LOGIN-07`), are a login it can't save, not an empty
+  one.
 - **SIGNIN-04** The interactive sign-in runs in the client's own process, because it needs your
   terminal and browser, or a host's window. The daemon saves the outgoing login before it, and reads
   and saves the new login after it, so no login crosses the API (`API-21`). The CLI and hosts use the
@@ -1096,7 +1118,10 @@ session until you answer it. So hotswap switches before the active account reach
   of the hidden commands, none of the `debug` overrides, and not `install --no-service`, which the
   sandbox and tests use.
 - **CLI-02** An error prints one line, `hotswap: <message>`, and exits 1. An unknown command says to run
-  `hotswap help`. A command that needs an app and has none prints its usage and the list of apps.
+  `hotswap help`. A command that needs an app and has none prints its usage and the list of apps. Output
+  that can't all be written, such as to a full disk, is an error too; a reader that went away, such as a
+  pager that quit, is not. An error that can't be written to standard error goes unsaid, and the command
+  still exits with its code.
 - **CLI-03** `help` works on any machine and needs no daemon. `hotswap` with no arguments prints the help.
 - **CLI-04** Every other command talks to the daemon. If no daemon answers, the command starts it,
   through the background service when it is installed for this home (`DMN-08`) and directly otherwise,
@@ -1312,7 +1337,8 @@ session until you answer it. So hotswap switches before the active account reach
   with `waits` off holds nothing, so its follow-up goes on (`API-53`).
 - **DMN-06** The daemon keeps its state across restarts: accounts, settings, usage readings, marks,
   handled notes, continued threads, and left wakes. A wait in progress ends with the restart, and its
-  hook client exits 0.
+  hook client exits 0. A rename or a settings change is saved before the daemon answers it; one it
+  can't save changes nothing and fails with `internal` (`API-40`).
 - **DMN-07** While nothing happens, the daemon uses no CPU. Only a watched file changing, a request, or
   a timer it set wakes it. It sets timers for waits, and, only while a client subscribes to events, for
   the next moment an app's entry changes by time alone (`API-46`). While Codex runs, its rollouts
@@ -1355,7 +1381,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 - **API-04** The daemon sends its `hello` as soon as a client connects: the API version, its own
   version, its run ID, and its capabilities. The client sends its own `hello`: the API version it
   speaks, and its name and version. A client may send its hello and its request without waiting for
-  the daemon's hello.
+  the daemon's hello, unless the request sets a field added later (`API-12`).
 - **API-05** A connection carries one request. The daemon answers it with one result or one error, and
   may send progress messages before that. A subscription's result is followed by events until either
   side closes the connection. A hold's result (`API-79`) is followed by nothing, and its connection stays
@@ -1390,7 +1416,8 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   added after its version began, as `<request kind>.<field>`. A client checks a capability before it
   relies on it.
 - **API-12** The daemon ignores request fields it doesn't know. So a client sends a field that was
-  added later only when the daemon lists its capability.
+  added later only when the daemon lists its capability: it waits for the daemon's hello, and sends a
+  request that sets one only once the hello lists it.
 - **API-13** A client ignores fields it doesn't know, and progress and events of kinds it doesn't know.
   Every enum value the daemon sends is open: a client shows or skips a value it doesn't know, and never
   fails on it.
@@ -1496,7 +1523,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   names the account by key and name. A switch's result also carries the account it switched from, and
   the warnings of `SWITCH-05`, each as a code and a message.
 - **API-34** `accounts.verify` lists the saved `claude-code` logins whose unexpired token belongs to
-  another account, for `doctor` (`INST-05`).
+  another account, for `doctor` (`INST-05`). When a saved login can't be read or is missing from the
+  vault, or Anthropic can't be reached to say whom its token belongs to, it fails (`internal`,
+  `couldn't check the saved logins`) rather than count that login as filed right.
 - **API-66** `accounts.reset` spends one banked reset (`RESET-08`–`RESET-15`). It names the account,
   optionally the app, and what to spend: a `kind`, or a `reset_id`, not both. A request that names
   neither spends a full reset, as one with `kind` `full` does, so no request spends a Fable reset or
@@ -1766,15 +1795,24 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   - removes `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` from `env` in `~/.claude/settings.json`, but only while
     it still holds `1`, the value `install` writes, and drops `env` when nothing is left in it. The
     approvals in `~/.claude.json` stay;
-  - stops and removes the background service, but only when this home installed it. A daemon of
-    another version can't be asked to stop, so `uninstall` names the command that stops it:
-    `pkill -f 'hotswap daemon'`, or on Windows `taskkill /f /im hotswap.exe`.
+  - stops and removes the background service, but only when this home installed it. When the service
+    manager can't remove it, `uninstall` fails and keeps the service's file, so running it again finishes
+    the job, unless the service manager answers that it has no such service. A lookup that fails another
+    way, such as one that is refused, doesn't count as that answer. A daemon of another version can't be asked to stop, so `uninstall` names
+    the command that stops it: `pkill -f 'hotswap daemon'`, or on Windows `taskkill /f /im hotswap.exe`.
 
   `--purge` also deletes the vault key, every saved login, and hotswap's files, in that order: without
   the key a saved login left behind can't be opened, and when the key can't be deleted, nothing is, so
-  running it again finishes the job. A folder is removed only when nothing but hotswap's files was in
-  it. The logins the apps use now stay as they are: `deleted your saved accounts and hotswap's files;
-  each app stays signed in to the account it's using`.
+  running it again finishes the job. A purge never follows a link: when the vault's folder, or an app's
+  folder in it, is a link, it removes the link and leaves what the link leads to alone, since that may
+  hold the user's own files. Saved logins there can't be read without the key, so the purge still
+  succeeds, and names each such place: `left <path> alone, since a link led there; the saved logins in it
+  can't be read now that the key is gone, so delete them yourself if you like`.
+  It holds the daemon's lock while it deletes, so a daemon that starts meanwhile leaves at once; when a
+  daemon already holds the lock, such as one still starting, nothing is deleted and `uninstall` fails.
+  A folder is removed only when nothing but hotswap's files was in it. The logins the apps use now stay
+  as they are: `deleted your saved accounts and hotswap's files; each app stays signed in to the account
+  it's using`.
 - **INST-05** `hotswap doctor` prints a report, and exits 1 when any check fails. It never starts the
   daemon, which judges each app's setup (`APP-02`), so without a running daemon an app's setup and
   accounts are unknown and go unsaid. The report shows what the user must fix (`✗`, a failure) or should
@@ -1840,7 +1878,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
       command; a login hotswap can't name fails, with `hotswap <app> list` to check again;
     - for the desktop app, a chat that is signed out warns (`DESK-03`);
     - for `claude-code`, a saved login whose unexpired token belongs to another account fails, with the
-      commands that repair it;
+      commands that repair it. When the daemon couldn't check (`API-34`), that warns, in the daemon's
+      words: `couldn't check the saved logins; the log says why: <log>, so a login saved under the wrong
+      account would go unnoticed`;
     - each signed-out login fails, as `<name> is signed out`, or `<name>'s login expired` when that is
       the reason, with `sign in again with hotswap <app> login`;
     - each login that expired fails, and each that expires within 3 days warns, with the date. A
@@ -1898,8 +1938,10 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 - **SEC-01** Saved logins live only in the vault. Each saved login is a file encrypted with an
   authenticated cipher. The key lives in the OS password store: the Keychain on macOS, Credential
   Manager on Windows, and the Secret Service on Linux. Where no password store is available, the key
-  lives in the folder store (`SET-04`), and `doctor` warns about it. Two hotswap homes (`HOTSWAP_HOME`) never
-  share saved logins or a key. On macOS the key's item trusts `/usr/bin/security` (`PLAT-05`), so any program
+  lives in the folder store (`SET-04`), and `doctor` warns about it. hotswap makes a new key only when it
+  finds the vault holds no saved login: with saved logins, or a vault it can't list, a missing or unreadable
+  key is an error, since a new one would leave those logins unreadable. Two hotswap homes (`HOTSWAP_HOME`)
+  never share saved logins or a key. On macOS the key's item trusts `/usr/bin/security` (`PLAT-05`), so any program
   running as you can read it without a prompt, as it can Claude Code's own login.
 - **SEC-02** No other hotswap file holds a token. The identity cache holds only token hashes.
 - **SEC-03** Secrets never appear in the log, in errors, in process arguments, in debug output, or in
@@ -1944,7 +1986,10 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   | Password store | Keychain | Secret Service | Credential Manager |
 
   With `HOTSWAP_HOME` set, the socket stays in that folder, and on Windows the pipe's name adds a hash
-  of that folder, so a second home never reaches another home's daemon.
+  of that folder, so a second home never reaches another home's daemon. On Linux the socket goes in the
+  first of `$XDG_RUNTIME_DIR` and `/run/user/<uid>` whose path is absolute, whose folder is the user's
+  alone (owned by the user, mode `0700`), and whose `hotswap.sock` fits a socket address (107 bytes), else
+  in the state folder.
 
 - **PLAT-02** Claude Code's credential store:
   - **macOS:** the Keychain generic password with service `Claude Code-credentials` and account `$USER`

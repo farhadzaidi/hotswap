@@ -1,8 +1,6 @@
 //! The password store: the OS's (the Keychain, Credential Manager, or the Secret Service), or a private
 //! folder with one file per item, as on a machine that has none.
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use hotswap_core::secret::Secret;
@@ -182,12 +180,7 @@ impl PasswordItem {
 }
 
 fn remove_if_empty(folder: &Path) -> Result<(), PortError> {
-    match fs::remove_dir(folder) {
-        Err(error) if !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty) => {
-            Err(io_error("remove the password store folder")(error))
-        }
-        _ => Ok(()),
-    }
+    files::remove_folder_if_empty(folder).map_err(io_error("remove the password store folder"))
 }
 
 /// A password-store error, without the secret some of them carry.
@@ -204,6 +197,8 @@ fn describe(error: &os::Error) -> PortError {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn store(dir: &Path) -> PasswordStore {

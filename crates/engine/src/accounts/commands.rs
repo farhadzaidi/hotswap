@@ -16,7 +16,7 @@ use crate::accounts::usage::Reads;
 use crate::answer::{Answer, Used};
 use crate::engine::{Engine, EngineError};
 use crate::notice::Trigger;
-use crate::ports::{Ports, Processes, Vault};
+use crate::ports::{Ports, Processes, StoreFile, Vault};
 
 impl<P: Ports> Engine<P> {
     pub(crate) async fn use_account(&mut self, app: App, key: &AccountKey) -> Result<Used, EngineError> {
@@ -31,8 +31,9 @@ impl<P: Ports> Engine<P> {
         {
             return Err(self.signed_out_refusal(app, key));
         }
+        let check = self.check_runs(app).await;
         let switched = self
-            .switch(app, Target::Saved(key.clone()), Trigger::Command, "use")
+            .switch(check, Target::Saved(key.clone()), Trigger::Command, "use")
             .await?;
         Ok(self.switched_by_hand(app, switched, None).await)
     }
@@ -49,8 +50,8 @@ impl<P: Ports> Engine<P> {
         }
         let current = active.key().cloned();
         let actives = BTreeMap::from([(app, active)]);
-        let reads = self
-            .read_usage(keys.into_iter().map(|key| (app, key)).collect(), &actives, false)
+        let (reads, check) = self
+            .read_to_switch(app, keys.into_iter().map(|key| (app, key)).collect(), &actives)
             .await;
         let candidates = self.candidates(app, &reads);
         let now = self.now();
@@ -73,7 +74,7 @@ impl<P: Ports> Engine<P> {
             }
             .into());
         };
-        let switched = self.switch(app, Target::Saved(key), Trigger::Command, "next").await?;
+        let switched = self.switch(check, Target::Saved(key), Trigger::Command, "next").await?;
         Ok(self.switched_by_hand(app, switched, Some(why)).await)
     }
 
@@ -118,6 +119,13 @@ impl<P: Ports> Engine<P> {
             .ok_or_else(|| EngineError::missing("find the account"))?;
         let old = std::mem::replace(&mut saved.account.name, new.clone());
         let has_claude_code = saved.logins.contains_key(&App::ClaudeCode);
+        // A name kept only in memory would go back at the next restart, after the client heard it changed.
+        if let Err(error) = self.save(StoreFile::State) {
+            if let Some(saved) = self.state.account_mut(service, &key) {
+                saved.account.name = old;
+            }
+            return Err(error);
+        }
         self.log(&format!("{service}: {}", messages::renamed(&old, &new)));
         if has_claude_code {
             self.approve_session_moves().await;
@@ -138,18 +146,30 @@ impl<P: Ports> Engine<P> {
         if !absent && self.save_active(app, SaveReason::Refresh).await?.key() == Some(&key) {
             return Err(Refusal::ActiveLogin { app, name }.into());
         }
-        self.ports
-            .vault()
-            .delete(app, &key)
-            .await
-            .map_err(EngineError::port("remove the saved login"))?;
         let service = app.service();
+        let before = self.state.accounts.clone();
         if let Some(saved) = self.state.account_mut(service, &key) {
             saved.logins.remove(&app);
         }
         self.state
             .accounts
             .retain(|saved| saved.account.service != service || saved.account.key != key || !saved.logins.is_empty());
+        // The state is saved before the login is deleted: a deleted login can't be put back, and a state
+        // that still lists it would bring the account back after a restart with no login to switch to.
+        // When either step fails the account stays, and the step's end saves it again.
+        let deleted = match self.save(StoreFile::State) {
+            Ok(()) => self
+                .ports
+                .vault()
+                .delete(app, &key)
+                .await
+                .map_err(EngineError::port("remove the saved login")),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = deleted {
+            self.state.accounts = before;
+            return Err(error);
+        }
         self.log(&messages::removed(app, &name));
         if app == App::ClaudeCode {
             self.forget_session_moves(key.clone()).await;

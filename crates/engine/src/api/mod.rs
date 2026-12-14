@@ -6,6 +6,7 @@
 mod errors;
 mod events;
 mod holds;
+mod responder;
 mod results;
 mod snapshot;
 
@@ -17,101 +18,21 @@ use hotswap_core::model::{AccountKey, AccountName, App};
 use hotswap_core::refusal::Refusal;
 use hotswap_core::session;
 use hotswap_core::settings::EarlySwitch;
-use hotswap_core::usage::resets::{Kind, Which};
+use hotswap_core::usage::resets::{Kind, Which, reset_app};
 use hotswap_protocol::accounts as api;
-use hotswap_protocol::reply::{self as api_reply, DaemonMessage, Outcome};
+use hotswap_protocol::reply::{DaemonMessage, Outcome};
 use hotswap_protocol::request::{AccountRef, Environment, Request};
 use hotswap_protocol::session::{TurnEnded, TurnOutcome};
 use hotswap_protocol::settings::{self as api_settings, AutoSwapSetting};
-use tokio::sync::mpsc;
-use tokio::sync::mpsc::error::TrySendError;
 
 pub(crate) use self::errors::Rejection;
 pub(crate) use self::events::Subscriptions;
 pub(crate) use self::holds::Holds;
-use crate::accounts::reset::reset_app;
-use crate::answer::{Answer, Progress, Used};
+pub use self::responder::{Responder, Responses};
+use crate::answer::{Answer, Used};
 use crate::autoswap::hook::{TurnEnd, TurnKind};
 use crate::engine::Engine;
 use crate::ports::Ports;
-
-/// How many messages can wait for one client. A unary request never comes near it: its answer is a single
-/// message, after a little progress. A subscription that falls this far behind is ended.
-const RESPONDER_CAPACITY: usize = 256;
-
-/// Where a request's messages go, in order, and when it ends. The engine only offers a message and never
-/// waits for the client, so a slow client can't hold the loop. A handler that can't answer yet keeps the
-/// responder in a timer, and a subscription keeps it among the subscribers; the loop carries on
-/// with other events meanwhile.
-#[derive(Debug)]
-pub struct Responder(mpsc::Sender<DaemonMessage>);
-
-/// Where a request's messages arrive. It ends once the engine has dropped the responder.
-pub type Responses = mpsc::Receiver<DaemonMessage>;
-
-/// Why a message wasn't queued for its client.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Unsent {
-    /// The client fell so far behind that its queue is full.
-    Full,
-    /// The client went away.
-    Closed,
-}
-
-impl Responder {
-    /// A responder, and where its messages arrive.
-    pub fn new() -> (Self, Responses) {
-        let (sender, receiver) = mpsc::channel(RESPONDER_CAPACITY);
-        (Self(sender), receiver)
-    }
-
-    /// Sends where the request stands, before its result.
-    pub(crate) fn progress(&self, progress: Progress) {
-        let progress = match progress {
-            Progress::Settling { until } => api_reply::Progress::Settling { until: until.into() },
-            Progress::Waiting { until, back_at } => api_reply::Progress::Waiting {
-                until: until.into(),
-                back_at: back_at.into(),
-            },
-        };
-        // Progress is only news: a client that went away needs none, and a unary request never fills
-        // the queue.
-        let _ = self.offer(DaemonMessage::Progress { progress });
-    }
-
-    /// Sends the request's result or error, its last message.
-    fn finish(self, message: DaemonMessage) {
-        // A client that went away needs no answer, and an answer always finds room in the queue.
-        let _ = self.offer(message);
-    }
-
-    /// Answers a `daemon.shutdown`, which reaches the loop apart from other requests.
-    pub(crate) fn shutting_down(self) {
-        self.finish(DaemonMessage::Result {
-            result: Outcome::ShuttingDown,
-        });
-    }
-
-    /// Queues a message for the client, or says why it can't.
-    fn offer(&self, message: DaemonMessage) -> Result<(), Unsent> {
-        self.0.try_send(message).map_err(|error| match error {
-            TrySendError::Full(_) => Unsent::Full,
-            TrySendError::Closed(_) => Unsent::Closed,
-        })
-    }
-
-    /// Whether the client has gone away, such as a hook whose session ended while its answer waited.
-    pub(crate) fn is_closed(&self) -> bool {
-        self.0.is_closed()
-    }
-
-    /// Returns once the client has gone away. It keeps a handle of its own on the channel, so it can be kept
-    /// beside the responder; the connection ends only once both are dropped.
-    pub(crate) fn closed(&self) -> impl Future<Output = ()> + 'static {
-        let sender = self.0.clone();
-        async move { sender.closed().await }
-    }
-}
 
 impl<P: Ports> Engine<P> {
     /// Handles a request. A handler that answers later, from a timer, takes the responder along.
@@ -155,10 +76,14 @@ impl<P: Ports> Engine<P> {
                 Ok(which) => self.accounts_reset(app, &account, which, environment.as_ref()).await,
                 Err(rejection) => Err(rejection),
             },
-            Request::AccountsVerify => Ok(Answer::Verified(self.verify().await)),
+            Request::AccountsVerify => self.verify().await.map(Answer::Verified).map_err(Rejection::from),
             Request::SettingsGet => Ok(Answer::Settings),
-            Request::SettingsSetAutoSwap { app, value } => self.settings_set_auto_swap(app, value),
-            Request::SettingsSetDebug { log, early_switch } => self.settings_set_debug(log, early_switch),
+            Request::SettingsSetAutoSwap { app, value } => {
+                self.change_settings(|engine| engine.settings_set_auto_swap(app, value))
+            }
+            Request::SettingsSetDebug { log, early_switch } => {
+                self.change_settings(|engine| engine.settings_set_debug(log, early_switch))
+            }
             Request::SessionTurnEnded(turn) => match turn_end(turn).and_then(|turn| self.waits_if_held(turn)) {
                 // The verdict may wait for hours, so the handler sends it itself.
                 Ok(turn) => return self.turn_ended(turn, responder).await,
@@ -302,8 +227,8 @@ impl<P: Ports> Engine<P> {
         }
     }
 
-    /// Changes the debug settings given. The early switch goes first, so a value that breaks a rule
-    /// changes nothing.
+    /// Changes the debug settings given. An early switch that breaks a rule fails the request, and
+    /// `change_settings` then undoes every change it made.
     fn settings_set_debug(
         &mut self,
         log: Option<bool>,

@@ -10,11 +10,11 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hotswap_core::paths::{CODEX_HOME_VAR, HOTSWAP_HOME_VAR, SETTINGS_FILE};
+use hotswap_core::paths::{CODEX_HOME_VAR, HOTSWAP_HOME_VAR, LOCK_FILE, PATH_VAR, SETTINGS_FILE};
 use jiff::Timestamp;
 use serde_json::json;
 
-use super::root::{HOME_VAR, PATH_VAR, Root, TMP_FOLDER, runs_in};
+use super::root::{HOME_VAR, Root, TMP_FOLDER, runs_in};
 use super::stand_in::{
     APP_SERVER, CLAUDE_STAND_IN, CODEX_STAND_IN, HOTSWAP_STAND_IN, INSTALL, LISTEN_FLAG, MANAGED_DAEMON_FLAG,
     NO_SERVICE_FLAG,
@@ -236,7 +236,7 @@ fn stop(root: &Root) {
 /// Asks the daemon to stop, as SIGTERM would, and waits until its process lets go of its lock.
 fn shut_down_daemon(root: &Root) {
     if super::ask_daemon_to_stop(&root.socket(), START_WAIT) {
-        let lock = root.hotswap_home().join("hotswap.lock");
+        let lock = root.hotswap_home().join(LOCK_FILE);
         let _ = wait_for("the daemon to stop", || {
             File::open(&lock)
                 .is_ok_and(|file| file.try_lock_shared().is_ok())

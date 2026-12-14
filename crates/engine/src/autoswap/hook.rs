@@ -17,7 +17,7 @@ use hotswap_core::time::format_time;
 use jiff::Timestamp;
 
 use crate::accounts::capture::Active;
-use crate::accounts::switch::Target;
+use crate::accounts::switch::{RunCheck, Target};
 use crate::accounts::usage::Reads;
 use crate::answer::{Answer, DoneReason, Progress};
 use crate::api::Responder;
@@ -287,10 +287,12 @@ impl<P: Ports> Engine<P> {
         });
         let auto_swap = self.settings.auto_swap(app);
         let targets = self.usage_targets(app);
-        let reads = if limit::reads_usage(auto_swap, targets.len()) {
-            self.read_usage(targets, &BTreeMap::from([(app, active)]), false).await
+        let actives = BTreeMap::from([(app, active)]);
+        let (reads, check) = if limit::reads_usage(auto_swap, targets.len()) {
+            let (reads, check) = self.read_to_switch(app, targets, &actives).await;
+            (reads, Some(check))
         } else {
-            Reads::new()
+            (Reads::new(), None)
         };
         let candidates = self.candidates(app, &reads);
         let last_switch = self.last_switch(app);
@@ -338,22 +340,21 @@ impl<P: Ports> Engine<P> {
                     AfterLimit::Done(no_wake_reason(&reason))
                 }
             }
-            Outcome::Switch { to } => match self
-                .switch(
-                    app,
-                    Target::Saved(to),
-                    Trigger::UsageLimit,
-                    &format!("limit hit, {reason}"),
-                )
-                .await
-            {
-                Ok(_) => AfterLimit::Wake(FailedOn(key)),
-                Err(error) => {
-                    let error = self.describe(&error);
-                    self.log(&format!("{app}: limit hit on {label}, and the switch failed: {error}"));
-                    AfterLimit::Done(DoneReason::SwitchFailed)
+            Outcome::Switch { to } => {
+                let check = self.checked(app, check).await;
+                let logged = format!("limit hit, {reason}");
+                match self
+                    .switch(check, Target::Saved(to), Trigger::UsageLimit, &logged)
+                    .await
+                {
+                    Ok(_) => AfterLimit::Wake(FailedOn(key)),
+                    Err(error) => {
+                        let error = self.describe(&error);
+                        self.log(&format!("{app}: limit hit on {label}, and the switch failed: {error}"));
+                        AfterLimit::Done(DoneReason::SwitchFailed)
+                    }
                 }
-            },
+            }
             Outcome::Wait { until, first_back } => {
                 let now = self.now();
                 let tz = self.ports.clock().time_zone();
@@ -540,6 +541,30 @@ impl<P: Ports> Engine<P> {
             .logins(app)
             .map(|(saved, _)| (app, saved.account.key.clone()))
             .collect()
+    }
+
+    /// The cached usage of the app's saved logins other than the active one, for a check that has read the
+    /// active one's and now compares it with the rest to choose a switch's target.
+    pub(super) async fn read_others(
+        &mut self,
+        app: App,
+        active: &AccountKey,
+        actives: &BTreeMap<App, Active>,
+    ) -> (Reads, RunCheck) {
+        let others = self
+            .usage_targets(app)
+            .into_iter()
+            .filter(|(_, other)| other != active)
+            .collect();
+        self.read_to_switch(app, others, actives).await
+    }
+
+    /// `check`, or else a new one, for a switch whose choice read no other account's usage.
+    pub(super) async fn checked(&self, app: App, check: Option<RunCheck>) -> RunCheck {
+        match check {
+            Some(check) => check,
+            None => self.check_runs(app).await,
+        }
     }
 
     pub(crate) fn last_switch(&self, app: App) -> Option<Timestamp> {

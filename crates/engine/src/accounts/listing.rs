@@ -98,6 +98,11 @@ impl<P: Ports> Engine<P> {
             }
         };
         let has_login = !matches!(active, Active::None);
-        login::chat_signed_out(has_login, self.is_open(app).await, chat_session)
+        // The list only shows this, so a check that fails reads as closed and changes nothing.
+        let open = self.is_open(app).await.unwrap_or_else(|error| {
+            self.log(&format!("{app}: {}", self.describe(&error)));
+            false
+        });
+        login::chat_signed_out(has_login, open, chat_session)
     }
 }

@@ -21,6 +21,7 @@ use hotswap_protocol::event::{Event, SwitchTrigger};
 use hotswap_protocol::frame::{encode, read_frame, write_frame};
 use hotswap_protocol::hello::{API_VERSION, ClientHello, ClientInfo, DaemonHello, DaemonInfo};
 use hotswap_protocol::reply::{DaemonMessage, Outcome, Progress};
+use hotswap_protocol::request::Request;
 use hotswap_protocol::sign_in::SignInStep;
 use serde_json::{Value, json};
 use support::{Account, Machine, Run};
@@ -55,8 +56,9 @@ fn error_for(machine: &Machine, message: &Value) -> (ErrorCode, Option<ErrorDeta
     }
 }
 
-/// A daemon of another build that says hello with these capabilities, then reads whatever comes.
-fn fake_daemon(machine: &Machine, api_version: u32, capabilities: Vec<String>) -> thread::JoinHandle<()> {
+/// A daemon of another build that says hello with these capabilities, then collects the client's hello and
+/// its request, if one comes, until the client closes the connection. It answers nothing.
+fn fake_daemon(machine: &Machine, api_version: u32, capabilities: Vec<String>) -> thread::JoinHandle<Vec<Value>> {
     let listener = UnixListener::bind(machine.socket()).unwrap();
     thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -69,7 +71,15 @@ fn fake_daemon(machine: &Machine, api_version: u32, capabilities: Vec<String>) -
             capabilities,
         });
         write_frame(&mut stream, &hello).unwrap();
-        let _ = stream.read(&mut [0; 64]);
+        let mut received = Vec::new();
+        while let Ok(message) = read_frame::<_, Value>(&mut stream) {
+            let request = message["type"] != "hello";
+            received.push(message);
+            if request {
+                break;
+            }
+        }
+        received
     })
 }
 
@@ -527,6 +537,23 @@ fn a_daemon_that_lacks_a_request_the_command_sends_is_reported_with_how_to_fix_i
         "hotswap: the daemon is a different hotswap version; restart it with hotswap install\n"
     );
     old_daemon.join().unwrap();
+}
+
+#[test]
+fn a_reset_of_a_kind_is_not_sent_to_a_daemon_that_would_ignore_the_kind() {
+    let machine = Machine::new();
+    // Every request kind, but not the reset's later `kind` field: such a daemon would spend another reset.
+    let capabilities = Request::KINDS.iter().map(|kind| (*kind).to_owned()).collect();
+    let old_daemon = fake_daemon(&machine, API_VERSION, capabilities);
+    let run = machine.run("reset work weekly");
+    assert_eq!(run.code, Some(1));
+    assert_eq!(
+        run.stderr,
+        "hotswap: the daemon is a different hotswap version; restart it with hotswap install\n"
+    );
+    let received = old_daemon.join().unwrap();
+    let types: Vec<_> = received.iter().map(|message| &message["type"]).collect();
+    assert_eq!(types, ["hello"], "{received:?}");
 }
 
 #[test]

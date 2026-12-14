@@ -1,9 +1,12 @@
 //! The example Node.js client, `docs/examples/node/hotswap.mjs`, run by Node against a live sandbox's
 //! daemon as a host would run it: it finds the daemon through the sandbox's `hotswap`, lists the accounts,
 //! follows a switch as events, holds a session, gets a verdict for a session that hit a limit, and reports
-//! a refusal's code. Where Node.js isn't on `PATH`, the test says so and passes.
+//! a refusal's code. Against a stand-in for an older daemon, it sends no reset whose `kind` that daemon
+//! would ignore. Where Node.js isn't on `PATH`, the tests say so and pass.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -11,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::{Teardown, assert_nothing_left, build_hotswap, sandbox, sandbox_root};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// How long the example gets to print what a step expects. Generous, because it only runs out when the
 /// step fails.
@@ -90,6 +93,82 @@ fn the_node_example_lists_follows_a_switch_holds_a_session_gets_a_verdict_and_re
     assert_nothing_left(&root);
 }
 
+#[test]
+fn the_node_example_sends_no_reset_of_a_kind_to_a_daemon_that_would_ignore_the_kind() {
+    let Some(node) = node_on_path() else {
+        eprintln!("skipped: node isn't on PATH, so the example Node.js client can't run");
+        return;
+    };
+    let root = sandbox_root("node-old");
+    std::fs::create_dir_all(&root).unwrap();
+    let socket = root.join("old.sock");
+    // A daemon of an older build: it handles resets, but not the `kind` that names which one to spend.
+    let listener = UnixListener::bind(&socket).unwrap();
+    let old_daemon = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let hello = json!({
+            "type": "hello",
+            "api_version": 1,
+            "daemon": {"version": "0.0.1", "run_id": "old"},
+            "capabilities": ["accounts.list", "accounts.reset"],
+        });
+        write_message(&mut stream, &hello);
+        // It answers nothing: the client's hello, then a request if one comes, and the connection closes.
+        let mut received = Vec::new();
+        while let Some(message) = read_message(&mut stream) {
+            let request = message["type"] != "hello";
+            received.push(message);
+            if request {
+                break;
+            }
+        }
+        received
+    });
+    // Stands in for `hotswap api endpoint`, naming the old daemon's socket.
+    let hotswap = root.join("hotswap");
+    let endpoint = json!({"endpoint": {"type": "unix", "path": socket}, "owner_checked": true});
+    std::fs::write(&hotswap, format!("#!/bin/sh\necho '{endpoint}'\n")).unwrap();
+    std::fs::set_permissions(&hotswap, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let reset = r#"{"name": "work", "kind": "weekly"}"#;
+    let refused = Command::new(node)
+        .arg(example_script())
+        .arg(&hotswap)
+        .args(["request", "accounts.reset", reset])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("accounts.reset.kind"), "{stderr}");
+    let received = old_daemon.join().unwrap();
+    let types: Vec<_> = received.iter().map(|message| &message["type"]).collect();
+    assert_eq!(types, ["hello"], "{received:?}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Writes one API message: its length as 4 bytes, little-endian, then its JSON.
+fn write_message(stream: &mut UnixStream, message: &Value) {
+    let body = message.to_string();
+    let length = u32::try_from(body.len()).unwrap();
+    stream.write_all(&length.to_le_bytes()).unwrap();
+    stream.write_all(body.as_bytes()).unwrap();
+}
+
+/// Reads one API message, or `None` once the connection ends.
+fn read_message(stream: &mut UnixStream) -> Option<Value> {
+    let mut length = [0; 4];
+    stream.read_exact(&mut length).ok()?;
+    let mut body = vec![0; usize::try_from(u32::from_le_bytes(length)).unwrap()];
+    stream.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+/// The example client.
+fn example_script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/node/hotswap.mjs")
+}
+
 /// The `node` a host would find on `PATH`.
 fn node_on_path() -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
@@ -105,7 +184,7 @@ struct Example<'a> {
 
 impl Example<'_> {
     fn command(&self, args: &[&str]) -> Command {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/node/hotswap.mjs");
+        let script = example_script();
         // The sandbox's guarded `hotswap`, by its path: the user's own may come first on the outer `PATH`.
         let hotswap = self.root.join("bin/hotswap");
         let mut command = sandbox(self.root);

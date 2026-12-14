@@ -78,6 +78,8 @@ pub struct World {
     pub(crate) rollout_watchers: RefCell<Vec<EventSender>>,
     /// The transcripts the engine watches now, and where it hears of their writes.
     pub(crate) transcript_watch: RefCell<Option<(BTreeSet<PathBuf>, EventSender)>>,
+    /// The next change to the transcripts watched fails.
+    pub(crate) transcript_watch_fails: Cell<bool>,
     /// The processes the fake OS reports, by pid, each with the environment it started with.
     pub(crate) processes: RefCell<BTreeMap<u32, BTreeMap<String, String>>>,
     /// The command lines of the processes the fake OS reports, by pid.
@@ -91,6 +93,10 @@ pub struct World {
     pub(crate) refresh_expiry_unknown: Cell<bool>,
     /// The apps whose login can't be written.
     pub(crate) unwritable_logins: RefCell<BTreeSet<App>>,
+    /// Saving a login to the vault fails.
+    pub(crate) vault_unwritable: Cell<bool>,
+    /// Saving `state.json` or `settings.json` fails.
+    pub(crate) store_unwritable: Cell<bool>,
     /// The apps whose login reads never return.
     pub(crate) stalled_logins: RefCell<BTreeSet<App>>,
     /// Each app's setup as its files tell it, or why they can't be read, where a test changed it.
@@ -147,6 +153,8 @@ pub(crate) struct AppProcess {
     pub(crate) running: Running,
     pub(crate) refuses_to_quit: bool,
     pub(crate) restore_fails: bool,
+    /// Asking whether the app runs fails.
+    pub(crate) check_fails: bool,
 }
 
 /// Whether an app runs, and how.
@@ -181,6 +189,7 @@ impl World {
             watchers: RefCell::default(),
             rollout_watchers: RefCell::default(),
             transcript_watch: RefCell::default(),
+            transcript_watch_fails: Cell::new(false),
             processes: RefCell::default(),
             command_lines: RefCell::default(),
             transcripts: RefCell::default(),
@@ -188,6 +197,8 @@ impl World {
             continue_fails: Cell::new(false),
             refresh_expiry_unknown: Cell::new(false),
             unwritable_logins: RefCell::default(),
+            vault_unwritable: Cell::new(false),
+            store_unwritable: Cell::new(false),
             stalled_logins: RefCell::default(),
             setups: RefCell::default(),
             sign_in_homes: RefCell::default(),
@@ -462,6 +473,11 @@ impl World {
         self.vault.borrow_mut().insert((app, key(app.service(), under)), login);
     }
 
+    /// The app's login becomes `login`, as when the app writes its files by itself. Nothing is notified.
+    pub fn set_active_login(&self, app: App, login: LoginParts) {
+        self.active.borrow_mut().insert(app, login);
+    }
+
     /// The app's login is gone, as after logging out.
     pub fn log_out(&self, app: App) {
         self.active.borrow_mut().remove(&app);
@@ -554,6 +570,11 @@ impl World {
         self.apps.borrow_mut().entry(app).or_default().refuses_to_quit = true;
     }
 
+    /// Asking the OS whether the app runs fails from now on.
+    pub fn fail_running_checks(&self, app: App) {
+        self.apps.borrow_mut().entry(app).or_default().check_fails = true;
+    }
+
     /// Reopening the app and restarting Codex's daemon fail.
     pub fn fail_restore(&self, app: App) {
         self.apps.borrow_mut().entry(app).or_default().restore_fails = true;
@@ -567,6 +588,16 @@ impl World {
     /// Writing the app's login fails from now on, so every switch of the app fails.
     pub fn fail_login_writes(&self, app: App) {
         self.unwritable_logins.borrow_mut().insert(app);
+    }
+
+    /// Saving or deleting a login in the vault fails from now on.
+    pub fn fail_vault_writes(&self) {
+        self.vault_unwritable.set(true);
+    }
+
+    /// Saving `state.json` or `settings.json` fails from now on, as on a full disk.
+    pub fn fail_store_writes(&self) {
+        self.store_unwritable.set(true);
     }
 
     /// Reading the app's login never returns from now on, as a password-store read does while a prompt
@@ -690,6 +721,11 @@ impl World {
             // The scenario holds the receiver for as long as the world exists.
             let _ = events.send(Event::TranscriptsWritten(vec![path]));
         }
+    }
+
+    /// The next transcript watch fails to watch its last file, as when the system runs out of watches.
+    pub fn fail_next_transcript_watch(&self) {
+        self.transcript_watch_fails.set(true);
     }
 
     /// The transcripts the engine watches now.

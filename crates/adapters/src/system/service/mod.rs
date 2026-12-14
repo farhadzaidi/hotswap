@@ -16,7 +16,9 @@ use hotswap_engine::ports::PortError;
 pub use self::launchd::Launchd;
 pub use self::systemd::Systemd;
 pub use self::task_scheduler::TaskScheduler;
-use crate::env::{Env, PATH_VAR};
+use hotswap_core::paths::PATH_VAR;
+
+use crate::env::Env;
 use crate::files::{self, Owner};
 use crate::io_error;
 
@@ -68,11 +70,12 @@ pub trait BackgroundService {
     /// Returns an error when the file can't be written or the service manager refuses it.
     fn install(&self, spec: &ServiceSpec) -> Result<(), PortError>;
 
-    /// Stops the service and removes its file, when it is this home's.
+    /// Stops the service and removes its file, when it is this home's. The file goes only once the service
+    /// manager no longer has the service, since it marks the service as this home's to remove.
     ///
     /// # Errors
     ///
-    /// Returns an error when the file can't be removed.
+    /// Returns an error when the service manager can't remove the service, or the file can't be removed.
     fn uninstall(&self) -> Result<(), PortError>;
 
     /// Starts the installed service.
@@ -81,13 +84,6 @@ pub trait BackgroundService {
     ///
     /// Returns an error when the service manager can't start it.
     fn start(&self) -> Result<(), PortError>;
-
-    /// Stops the running program and starts it again.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the service manager can't restart it.
-    fn restart(&self) -> Result<(), PortError>;
 
     /// The user whose services the service manager stops while they are logged out, so the service doesn't
     /// keep switching then; `None` when it keeps them running, when that is unknown, and on OSes where a
@@ -138,10 +134,6 @@ impl BackgroundService for Unsupported {
     }
 
     fn start(&self) -> Result<(), PortError> {
-        Err(Self::error())
-    }
-
-    fn restart(&self) -> Result<(), PortError> {
         Err(Self::error())
     }
 }
@@ -200,6 +192,17 @@ fn write_file(path: &Path, contents: &str) -> Result<(), PortError> {
         files::create_private_dir(folder).map_err(io_error("create the service's folder"))?;
     }
     files::write_atomic(path, contents.as_bytes(), Owner::Private).map_err(io_error("write the service's file"))
+}
+
+/// What a command that stops or removes the service came to. A failure counts as done only when the
+/// service manager answers that it has no such service; any other failure stands, so the caller keeps the
+/// service's file and the next `uninstall` tries again. A lookup that fails some other way, such as when
+/// it is refused, says nothing about whether the service is there.
+fn unless_gone(result: Result<(), PortError>, confirmed_gone: impl FnOnce() -> bool) -> Result<(), PortError> {
+    match result {
+        Err(_) if confirmed_gone() => Ok(()),
+        result => result,
+    }
 }
 
 fn xml_escape(text: &str) -> String {
@@ -277,6 +280,49 @@ mod testing {
         }
     }
 
+    /// Runs a backend test with a PATH containing only its temporary stand-ins.
+    #[cfg(unix)]
+    pub(super) fn with_fake_commands(scripts: &[(&str, &str)], check: impl FnOnce(&Path)) {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        const FAKE_HOME: &str = "HOTSWAP_SERVICE_TEST_HOME";
+        let script = |body: &str| format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/calls\"\n{body}\n");
+        if let Some(home) = std::env::var_os(FAKE_HOME) {
+            assert_eq!(std::env::var_os("PATH").as_ref(), Some(&home));
+            assert_eq!(std::env::var_os("HOME").as_ref(), Some(&home));
+            let home = Path::new(&home);
+            for (name, body) in scripts {
+                assert_eq!(fs::read_to_string(home.join(name)).unwrap(), script(body));
+            }
+            check(home);
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in scripts {
+            let stub = dir.path().join(name);
+            fs::write(&stub, script(body)).unwrap();
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let thread = std::thread::current();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", thread.name().unwrap(), "--include-ignored", "--nocapture"])
+            .env_clear()
+            .env(FAKE_HOME, dir.path())
+            .env("HOME", dir.path())
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(dir.path().join("calls").exists(), "the child never called a stub");
+    }
+
     pub(super) fn spec() -> ServiceSpec {
         ServiceSpec::new(
             PathBuf::from("/Users/u/.local/bin/hotswap"),
@@ -335,6 +381,18 @@ mod tests {
         assert_eq!(
             Installation::ThisHome.state(|| true),
             ServiceState::Installed { loaded: true }
+        );
+    }
+
+    #[test]
+    fn a_failed_removal_counts_as_done_only_when_the_service_manager_confirms_it_has_no_such_service() {
+        let failed = || Err(PortError::new("launchctl failed (exit status: 5): Input/output error"));
+        let unasked = || panic!("asked whether a service that was removed is still there");
+        assert_eq!(unless_gone(Ok(()), unasked), Ok(()));
+        assert_eq!(unless_gone(failed(), || true), Ok(()));
+        assert_eq!(
+            unless_gone(failed(), || false),
+            Err(PortError::new("launchctl failed (exit status: 5): Input/output error"))
         );
     }
 

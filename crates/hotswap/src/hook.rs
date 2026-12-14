@@ -37,7 +37,7 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     match verdict(turn) {
         Some(Outcome::Continue { message, .. }) => {
-            eprintln!("{message}");
+            crate::output::to_stderr(message);
             ExitCode::from(WAKE_EXIT)
         }
         _ => ExitCode::SUCCESS,

@@ -9,7 +9,7 @@ use hotswap_sandbox::{Scenario, Verdict, World, headless, name, stop, stop_failu
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::{limit_note, secs, wake};
+use crate::{limit_note, mins, out_until, secs, wake};
 
 const CODE: App = App::ClaudeCode;
 const ANTHROPIC: Service = Service::Anthropic;
@@ -76,6 +76,49 @@ async fn the_transcripts_of_held_wakes_are_watched_only_while_they_are_held() {
     s.advance(secs(65)).await;
 
     assert_eq!(hook.verdict(), Some(wake("work")));
+    assert!(s.world.watched_transcripts().is_empty());
+}
+
+#[tokio::test]
+async fn a_transcript_watch_that_failed_is_tried_again_at_the_next_step() {
+    let mut s = personal_out().await;
+    s.world.fail_next_transcript_watch();
+    let mut hook = s.start_hook(stop_failure("s1")).await;
+    assert!(s.world.watched_transcripts().is_empty());
+    assert!(s.logged_text("claude-code: couldn't watch the transcripts of held wakes: no watches left"));
+
+    s.list(None).await;
+
+    assert_eq!(s.world.watched_transcripts(), [World::transcript_path("s1")].into());
+    s.advance(secs(10)).await;
+    let at = s.world.now();
+    record(&mut s, "s1", &login_changed(at)).await;
+    assert_eq!(hook.verdict(), Some(wake("work")));
+}
+
+#[tokio::test]
+async fn a_partly_installed_transcript_watch_is_removed_when_both_wakes_end() {
+    let mut s = personal_out().await;
+    out_until(&s, ANTHROPIC, "personal", mins(180));
+    out_until(&s, ANTHROPIC, "work", mins(60));
+    let mut first = s.start_hook(stop_failure("s1")).await;
+    let mut second = s.start_hook(stop_failure("s2")).await;
+    assert!(s.world.watched_transcripts().is_empty());
+
+    s.world.fail_next_transcript_watch();
+    s.advance(mins(61)).await;
+    assert_eq!(
+        s.world.watched_transcripts(),
+        [World::transcript_path("s1")].into(),
+        "{:?}",
+        s.world.log_lines()
+    );
+    assert!(s.logged_text("couldn't watch the transcripts of held wakes: no watches left"));
+
+    s.advance(secs(65)).await;
+
+    assert_eq!(first.verdict(), Some(wake("work")));
+    assert_eq!(second.verdict(), Some(wake("work")));
     assert!(s.world.watched_transcripts().is_empty());
 }
 

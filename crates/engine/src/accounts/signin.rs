@@ -288,8 +288,9 @@ impl<P: Ports> Engine<P> {
         if self.codex_identity(&login).is_none() {
             return Err(Refusal::AccountUnconfirmed { app: App::Codex }.into());
         }
+        let check = self.check_runs(App::Codex).await;
         let switched = self
-            .switch(App::Codex, Target::New(Login::Codex(login)), Trigger::SignIn, "login")
+            .switch(check, Target::New(Login::Codex(login)), Trigger::SignIn, "login")
             .await?;
         Ok(self
             .signed_in(
@@ -336,7 +337,7 @@ impl<P: Ports> Engine<P> {
     /// reopening the app couldn't bring back.
     async fn desktop_sign_in(&mut self) -> Result<Vec<Restore>, EngineError> {
         let app = App::ClaudeDesktop;
-        let was_open = self.is_open(app).await;
+        let was_open = self.is_open(app).await?;
         if let Err(error) = self.clear_desktop_login(was_open).await {
             self.restore(app, was_open.then_some(Reopen::Shown)).await;
             return Err(error);

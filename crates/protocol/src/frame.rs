@@ -126,26 +126,41 @@ mod tests {
 
     #[test]
     fn a_message_of_exactly_8_mb_is_accepted() {
-        assert_eq!(
-            body_length(u32::try_from(MAX_FRAME_BYTES).unwrap().to_le_bytes()).unwrap(),
-            MAX_FRAME_BYTES
-        );
+        assert_eq!(body_length(8_388_608_u32.to_le_bytes()).unwrap(), 8_388_608);
     }
 
     #[test]
     fn a_length_over_8_mb_is_refused_before_the_body_is_read() {
-        let prefix = u32::try_from(MAX_FRAME_BYTES + 1).unwrap().to_le_bytes();
+        let prefix = 8_388_609_u32.to_le_bytes();
         let result: Result<Value, _> = read_frame(&mut Cursor::new(prefix));
-        assert!(matches!(result, Err(FrameError::TooLarge(length)) if length == MAX_FRAME_BYTES + 1));
+        assert!(matches!(result, Err(FrameError::TooLarge(8_388_609))));
+    }
+
+    #[test]
+    fn a_message_of_exactly_8_mb_is_sent() {
+        // A JSON string's two quotes make its body two bytes longer than its text.
+        let bytes = encode(&"x".repeat(8_388_606)).unwrap();
+        assert_eq!(bytes.len(), 4 + 8_388_608);
+    }
+
+    #[test]
+    fn a_full_size_json_object_counts_utf8_bytes_in_both_directions() {
+        let message = json!({"text": "é".repeat(4_194_298) + "x"});
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &message).unwrap();
+
+        assert_eq!(bytes.len(), 8_388_612);
+        assert_eq!(&bytes[..4], &[0, 0, 128, 0]);
+        assert_eq!(read_frame::<_, Value>(&mut Cursor::new(bytes)).unwrap(), message);
     }
 
     #[test]
     fn a_message_over_8_mb_is_not_sent() {
-        let message = "x".repeat(MAX_FRAME_BYTES);
+        let message = "x".repeat(8_388_607);
         let mut bytes = Vec::new();
         assert!(matches!(
             write_frame(&mut bytes, &message),
-            Err(FrameError::TooLarge(_))
+            Err(FrameError::TooLarge(8_388_609))
         ));
         assert_eq!(bytes, b"", "nothing is written");
     }

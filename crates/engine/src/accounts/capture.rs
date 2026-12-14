@@ -9,7 +9,7 @@ use hotswap_core::model::{Account, AccountKey, App, SignedOut, SignedOutReason};
 use hotswap_core::naming::new_name;
 use hotswap_core::output::messages;
 use hotswap_core::secret::Secret;
-use hotswap_core::service::{PROFILE_RETRY_DELAYS, retries_profile};
+use hotswap_core::service::{CallError, PROFILE_RETRY_DELAYS, retries_profile};
 use hotswap_core::switching::new_login::Arrival;
 use hotswap_core::switching::retention::{self, is_kept};
 use hotswap_core::time::shift;
@@ -338,6 +338,15 @@ impl<P: Ports> Engine<P> {
     /// Whom an Anthropic access token belongs to: from the cache, else the profile endpoint, which is
     /// tried again when it can't be reached.
     pub(super) async fn profile(&mut self, token: &Secret<String>) -> Option<Identity> {
+        self.profile_or_unreachable(token).await.ok().flatten()
+    }
+
+    /// `profile`, telling a token Anthropic didn't identify (`None`) from one it couldn't be asked about
+    /// (the error), for a caller that must not take the second as an answer.
+    pub(super) async fn profile_or_unreachable(
+        &mut self,
+        token: &Secret<String>,
+    ) -> Result<Option<Identity>, CallError> {
         let hash = token_hash(token);
         let now = self.now();
         if let Some(cached) = self
@@ -346,7 +355,7 @@ impl<P: Ports> Engine<P> {
             .get(&hash)
             .filter(|cached| is_kept(cached.at, retention::IDENTITY, now))
         {
-            return Some(cached.identity.clone());
+            return Ok(Some(cached.identity.clone()));
         }
         let mut delays = PROFILE_RETRY_DELAYS.into_iter();
         let identity = loop {
@@ -355,13 +364,13 @@ impl<P: Ports> Engine<P> {
                 Err(error) if retries_profile(&error) => {
                     let Some(delay) = delays.next() else {
                         self.log(&format!("couldn't reach Anthropic to identify a login: {error}"));
-                        return None;
+                        return Err(error);
                     };
                     self.sleep(delay).await;
                 }
                 Err(error) => {
                     self.debug(|| format!("Anthropic didn't identify a login: {error}"));
-                    return None;
+                    return Ok(None);
                 }
             }
         };
@@ -373,7 +382,7 @@ impl<P: Ports> Engine<P> {
                 at,
             },
         );
-        Some(identity)
+        Ok(Some(identity))
     }
 
     /// Files a new saved login under its account, creating the account with a new name if it is new.

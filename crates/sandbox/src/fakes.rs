@@ -176,6 +176,9 @@ impl Store for FakeStore {
     }
 
     fn save(&self, file: StoreFile, contents: &[u8]) -> Result<(), PortError> {
+        if self.0.store_unwritable.get() {
+            return Err(PortError::new("the disk is full"));
+        }
         self.0.files.borrow_mut().insert(file, contents.to_vec());
         Ok(())
     }
@@ -194,11 +197,17 @@ impl Vault for FakeVault {
     }
 
     async fn put(&self, app: App, account: &AccountKey, login: &LoginParts) -> Result<(), PortError> {
+        if self.0.vault_unwritable.get() {
+            return Err(PortError::new("the vault is read-only"));
+        }
         self.0.vault.borrow_mut().insert((app, account.clone()), login.clone());
         Ok(())
     }
 
     async fn delete(&self, app: App, account: &AccountKey) -> Result<(), PortError> {
+        if self.0.vault_unwritable.get() {
+            return Err(PortError::new("the vault is read-only"));
+        }
         self.0.vault.borrow_mut().remove(&(app, account.clone()));
         Ok(())
     }
@@ -289,6 +298,15 @@ impl FakeAppControl {
 
 impl AppControl for FakeAppControl {
     async fn is_running(&self) -> Result<bool, PortError> {
+        if self
+            .world
+            .apps
+            .borrow()
+            .get(&self.app)
+            .is_some_and(|process| process.check_fails)
+        {
+            return Err(PortError::new("the process list can't be read"));
+        }
         Ok(self.world.app_running(self.app))
     }
 
@@ -613,7 +631,11 @@ impl Watcher for FakeWatcher {
     }
 
     fn watch_transcripts(&self, files: &[PathBuf], events: EventSender) -> Result<(), PortError> {
+        let (files, result) = match (self.0.transcript_watch_fails.take(), files.split_last()) {
+            (true, Some((_, others))) => (others, Err(PortError::new("no watches left"))),
+            _ => (files, Ok(())),
+        };
         *self.0.transcript_watch.borrow_mut() = (!files.is_empty()).then(|| (files.iter().cloned().collect(), events));
-        Ok(())
+        result
     }
 }

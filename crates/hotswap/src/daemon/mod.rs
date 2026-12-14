@@ -6,15 +6,13 @@
 mod connection;
 mod signals;
 
-use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hotswap_adapters::{Env, FileStore, LOCK_FILE, RealPorts, SystemClock, create_private_dir};
+use hotswap_adapters::{Env, FileStore, RealPorts, SystemClock};
 use hotswap_core::stop::{BACKGROUND, DRAIN};
-use hotswap_engine::ports::Store;
+use hotswap_engine::ports::{PortError, Store};
 use hotswap_engine::state::LoadError;
 use hotswap_engine::{Engine, EventReceiver, Inbox, Stops, log_line};
 use hotswap_protocol::frame::{FrameError, encode};
@@ -43,6 +41,8 @@ pub enum DaemonError {
     },
     #[error("couldn't write the daemon's hello: {0}")]
     Hello(#[source] FrameError),
+    #[error(transparent)]
+    Lock(PortError),
 }
 
 fn io_error(what: &'static str) -> impl FnOnce(io::Error) -> DaemonError {
@@ -68,8 +68,8 @@ pub fn run(env: &Env) -> Result<(), DaemonError> {
 }
 
 fn start(env: &Env, log: &Log) -> Result<(), DaemonError> {
-    let Some(_lock) = lock(&env.folders.data)? else {
-        eprintln!("hotswap: a daemon is already running");
+    let Some(_lock) = env.folders.lock_daemon().map_err(DaemonError::Lock)? else {
+        crate::output::to_stderr("hotswap: a daemon is already running");
         return Ok(());
     };
     let address = endpoint::address(env);
@@ -78,9 +78,9 @@ fn start(env: &Env, log: &Log) -> Result<(), DaemonError> {
     // Signals are caught first, on a thread of their own, so a stop works from here on.
     let progress = Progress::default();
     signals::start(inbox.clone(), log.clone(), address.file(), progress.clone())?;
-    // The ports are built from the settings; the engine then loads its own copy.
-    let ports = RealPorts::new(env, &local::settings(env)?);
-    let mut engine = Engine::load(ports)?;
+    let settings = local::settings(env)?;
+    let ports = RealPorts::new(env, &settings);
+    let mut engine = Engine::load_with(ports, settings)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -101,24 +101,6 @@ fn start(env: &Env, log: &Log) -> Result<(), DaemonError> {
     progress.set(Phase::Ending);
     runtime.shutdown_timeout(BACKGROUND.unsigned_abs());
     result
-}
-
-/// Takes the lock that makes this the folders' only daemon, or `None` when another daemon holds it. The
-/// OS drops the lock when the process ends, however it ends.
-fn lock(data: &Path) -> Result<Option<File>, DaemonError> {
-    create_private_dir(data).map_err(io_error("create hotswap's folder"))?;
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, hotswap_adapters::mode::OWNER_ONLY_FILE);
-    let file = options
-        .open(data.join(LOCK_FILE))
-        .map_err(io_error("open hotswap.lock"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(io_error("lock hotswap.lock")(error)),
-    }
 }
 
 /// The engine's ends of its channels.

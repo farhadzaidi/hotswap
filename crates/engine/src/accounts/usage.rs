@@ -6,14 +6,17 @@ use std::collections::BTreeMap;
 
 use hotswap_core::login::{access_expired, token_expiry};
 use hotswap_core::model::{AccountKey, App, SignedOutReason};
-use hotswap_core::service::{self, CallError, USAGE_RETRY_DELAY, renewal_rejected, retries_usage};
+use hotswap_core::service::{
+    self, CallError, USAGE_RETRY_DELAY, renewal_may_have_ended_tokens, renewal_rejected, retries_usage,
+};
 use hotswap_core::time::{format_time, shift};
 use hotswap_core::usage::cache::Read;
 use hotswap_core::usage::{UsageRead, UsageReport};
 use jiff::Timestamp;
 
 use crate::accounts::capture::Active;
-use crate::engine::Engine;
+use crate::accounts::switch::RunCheck;
+use crate::engine::{Engine, Failure};
 use crate::join::join_all;
 use crate::login::Login;
 use crate::ports::{Anthropic, Clock, OpenAi, Ports, Vault};
@@ -29,14 +32,20 @@ pub(super) struct Job<'a> {
     /// never does.
     active: Option<&'a Login>,
     active_is_this: bool,
+    /// The app has a login that couldn't be read, which may be this account's.
+    active_unreadable: bool,
+    /// The saved login may be renewed for the call.
+    renews: bool,
 }
 
 impl<'a> Job<'a> {
-    pub(super) fn new(app: App, key: AccountKey, active: Option<&'a Active>) -> Self {
+    pub(super) fn new(app: App, key: AccountKey, active: Option<&'a Active>, renews: bool) -> Self {
         Self {
             app,
             active_is_this: active.and_then(Active::key) == Some(&key),
             active: active.and_then(Active::login),
+            active_unreadable: matches!(active, Some(Active::Unknown(None))),
+            renews,
             key,
         }
     }
@@ -56,7 +65,11 @@ enum Fetched {
 /// Why a saved login couldn't be renewed.
 pub(super) enum RenewFailure {
     Expired,
+    /// The service didn't renew it, so the saved login still works.
     Failed(String),
+    /// The service issued new tokens, or may have, which end the saved ones, but they couldn't be read,
+    /// applied, or saved.
+    Lost(Failure),
 }
 
 impl<P: Ports> Engine<P> {
@@ -67,6 +80,30 @@ impl<P: Ports> Engine<P> {
         targets: Vec<(App, AccountKey)>,
         actives: &BTreeMap<App, Active>,
         fresh: bool,
+    ) -> Reads {
+        self.read_usage_renewing(targets, actives, fresh, true).await
+    }
+
+    /// Checks whether the app runs, then reads usage for the app's `targets` to choose a switch's target. When
+    /// a switch can't go ahead on the check, the read renews no saved login, so nothing is renewed for it.
+    pub(crate) async fn read_to_switch(
+        &mut self,
+        app: App,
+        targets: Vec<(App, AccountKey)>,
+        actives: &BTreeMap<App, Active>,
+    ) -> (Reads, RunCheck) {
+        let check = self.check_runs(app).await;
+        let reads = self.read_usage_renewing(targets, actives, false, check.passed()).await;
+        (reads, check)
+    }
+
+    /// Reads usage as [`Engine::read_usage`] does, renewing expired saved logins only when `renews`.
+    async fn read_usage_renewing(
+        &mut self,
+        targets: Vec<(App, AccountKey)>,
+        actives: &BTreeMap<App, Active>,
+        fresh: bool,
+        renews: bool,
     ) -> Reads {
         let now = self.now();
         let mut reads = Reads::new();
@@ -79,11 +116,15 @@ impl<P: Ports> Engine<P> {
                 self.debug(|| format!("{app}: usage for {}: {}", self.label(app, &key), describe(&read)));
                 reads.insert((app, key), read);
             } else {
-                jobs.push(Job::new(app, key, actives.get(&app)));
+                jobs.push(Job::new(app, key, actives.get(&app), renews));
             }
         }
         let fetched = join_all(jobs.iter().map(|job| fetch(&*self.ports, job))).await;
-        for (job, fetched) in jobs.into_iter().zip(fetched) {
+        for (job, (fetched, renewed)) in jobs.into_iter().zip(fetched) {
+            // The renewal stands whatever the call it was for answered.
+            if let Some(renewed) = &renewed {
+                self.record_renewal(job.app, &job.key, renewed);
+            }
             let read = self.record(job.app, &job.key, fetched);
             reads.insert((job.app, job.key), read);
         }
@@ -157,19 +198,31 @@ fn describe(read: &Read) -> String {
     }
 }
 
-/// One login's usage call, with only the ports borrowed so several run at once.
-async fn fetch<P: Ports>(ports: &P, job: &Job<'_>) -> Fetched {
+/// One login's usage call, with only the ports borrowed so several run at once, and the saved login when
+/// it was renewed for the call.
+async fn fetch<P: Ports>(ports: &P, job: &Job<'_>) -> (Fetched, Option<Login>) {
     match calling_login(ports, job).await {
-        Ok(login) => call_usage(ports, &login, ports.clock().now()).await,
-        Err(Uncallable::NoUsableToken) => Fetched::NoUsableToken,
-        Err(Uncallable::Expired) => Fetched::LoginExpired,
-        Err(Uncallable::Failed(reason)) => Fetched::Failed(reason),
+        Ok(calling) => {
+            let fetched = call_usage(ports, &calling.login, ports.clock().now()).await;
+            (fetched, calling.renewed.then(|| calling.login.into_owned()))
+        }
+        Err(Uncallable::NoUsableToken) => (Fetched::NoUsableToken, None),
+        Err(Uncallable::Expired) => (Fetched::LoginExpired, None),
+        Err(Uncallable::Failed(reason)) => (Fetched::Failed(reason), None),
     }
+}
+
+/// The login to call a service with for a saved account.
+pub(super) struct Calling<'a> {
+    pub(super) login: Cow<'a, Login>,
+    /// The saved login was renewed for the call, and saved; its state is the caller's to record.
+    pub(super) renewed: bool,
 }
 
 /// Why a saved account's login can't be called with.
 pub(super) enum Uncallable {
-    /// The app uses it, and its access token has expired; the app renews it, hotswap never does.
+    /// Its access token has expired, and hotswap doesn't renew it: the app uses it, or may, and renews it
+    /// itself, or it is read for a switch that can't go ahead.
     NoUsableToken,
     /// Its renewal was refused.
     Expired,
@@ -179,7 +232,7 @@ pub(super) enum Uncallable {
 
 /// The login to call the services with for a saved account: the app's active login when it is the
 /// account's, else the saved login, renewed first when its access token has expired.
-pub(super) async fn calling_login<'a, P: Ports>(ports: &P, job: &Job<'a>) -> Result<Cow<'a, Login>, Uncallable> {
+pub(super) async fn calling_login<'a, P: Ports>(ports: &P, job: &Job<'a>) -> Result<Calling<'a>, Uncallable> {
     let now = ports.clock().now();
     let saved = match ports.vault().get(job.app, &job.key).await {
         Ok(Some(stored)) => Login::parse(job.app, stored)
@@ -194,12 +247,29 @@ pub(super) async fn calling_login<'a, P: Ports>(ports: &P, job: &Job<'a>) -> Res
         .filter(|active| job.active_is_this || active.shares_refresh_token(&saved));
     match in_use {
         Some(active) if access_expired(job.app, access_expiry(ports, active), now) => Err(Uncallable::NoUsableToken),
-        Some(active) => Ok(Cow::Borrowed(active)),
+        Some(active) => Ok(Calling {
+            login: Cow::Borrowed(active),
+            renewed: false,
+        }),
+        // A renewal would end the refresh token the app may hold, signing it out, or would be for a switch
+        // that can't go ahead.
+        None if (job.active_unreadable || !job.renews)
+            && access_expired(job.app, access_expiry(ports, &saved), now) =>
+        {
+            Err(Uncallable::NoUsableToken)
+        }
         None => match renew_if_expired(ports, &job.key, &saved).await {
-            Ok(Some(renewed)) => Ok(Cow::Owned(renewed)),
-            Ok(None) => Ok(Cow::Owned(saved)),
+            Ok(Some(renewed)) => Ok(Calling {
+                login: Cow::Owned(renewed),
+                renewed: true,
+            }),
+            Ok(None) => Ok(Calling {
+                login: Cow::Owned(saved),
+                renewed: false,
+            }),
             Err(RenewFailure::Expired) => Err(Uncallable::Expired),
             Err(RenewFailure::Failed(reason)) => Err(Uncallable::Failed(reason)),
+            Err(RenewFailure::Lost(failure)) => Err(Uncallable::Failed(failure.to_string())),
         },
     }
 }
@@ -283,6 +353,12 @@ pub(super) async fn renew<P: Ports>(ports: &P, key: &AccountKey, login: &Login) 
     let tokens = match tokens {
         Ok(tokens) => tokens,
         Err(error) if renewal_rejected(&error) => return Err(RenewFailure::Expired),
+        Err(source) if renewal_may_have_ended_tokens(&source) => {
+            return Err(RenewFailure::Lost(Failure::Call {
+                what: "renew the login",
+                source,
+            }));
+        }
         Err(error) => return Err(RenewFailure::Failed(format!("couldn't renew the login: {error}"))),
     };
     let renewed = match login {
@@ -290,11 +366,21 @@ pub(super) async fn renew<P: Ports>(ports: &P, key: &AccountKey, login: &Login) 
         Login::Codex(codex) => codex.renewed(&tokens, now).map(Login::Codex),
         Login::ClaudeDesktop(_) => return Ok(None),
     }
-    .map_err(|error| RenewFailure::Failed(format!("couldn't apply the renewed tokens: {error}")))?;
+    .map_err(|source| {
+        RenewFailure::Lost(Failure::Login {
+            what: "apply the renewed tokens",
+            source,
+        })
+    })?;
     ports
         .vault()
         .put(renewed.app(), key, renewed.parts())
         .await
-        .map_err(|error| RenewFailure::Failed(format!("couldn't save the renewed login: {error}")))?;
+        .map_err(|source| {
+            RenewFailure::Lost(Failure::Port {
+                what: "save the renewed login",
+                source,
+            })
+        })?;
     Ok(Some(renewed))
 }

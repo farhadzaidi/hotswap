@@ -56,13 +56,11 @@ impl<P: Ports> Engine<P> {
         let actives = BTreeMap::from([(app, active)]);
         let mut reads = self.read_usage(vec![(app, key.clone())], &actives, false).await;
         let current = self.candidates(app, &reads).into_iter().find(|login| login.key == key);
+        let mut check = None;
         if reset::reads_others(auto_swap, current.as_ref(), threshold, self.now()) {
-            let others = self
-                .usage_targets(app)
-                .into_iter()
-                .filter(|(_, other)| other != &key)
-                .collect();
-            reads.extend(self.read_usage(others, &actives, false).await);
+            let (others, checked) = self.read_others(app, &key, &actives).await;
+            reads.extend(others);
+            check = Some(checked);
         }
         let candidates = self.candidates(app, &reads);
         let input = SpentInput {
@@ -80,8 +78,9 @@ impl<P: Ports> Engine<P> {
             AfterSpend::Switch(switch) => (switch.to.key.clone(), switch.reason),
         };
         let why = format!("a reset was spent on {}, and {reason}", self.label(app, spent));
+        let check = self.checked(app, check).await;
         match self
-            .switch(app, Target::Saved(to.clone()), Trigger::Command, &why)
+            .switch(check, Target::Saved(to.clone()), Trigger::Command, &why)
             .await
         {
             Ok(switched) => AfterSpent::Switched {

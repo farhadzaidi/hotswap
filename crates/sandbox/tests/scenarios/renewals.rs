@@ -14,14 +14,15 @@ fn days(days: i64) -> SignedDuration {
     SignedDuration::from_hours(days * 24)
 }
 
-/// What the engine remembers about the account's saved `claude-code` login.
+/// What the engine remembers about the account's saved `claude-code` login, which must be there: a missing
+/// login would make every cleared mark look cleared.
 fn meta(s: &Scenario, handle: &str) -> LoginMeta {
     let accounts = &s.engine().state().accounts;
     let saved = accounts.iter().find(|saved| saved.account.name.to_string() == handle);
-    saved
-        .and_then(|saved| saved.logins.get(&CODE))
-        .map(|login| login.meta.clone())
-        .unwrap_or_default()
+    let Some(login) = saved.and_then(|saved| saved.logins.get(&CODE)) else {
+        panic!("{handle} has no saved claude-code login");
+    };
+    login.meta.clone()
 }
 
 /// Lets time pass until `by` after `work`'s renewal comes due, 5 days before its refresh token expires, and
@@ -49,6 +50,21 @@ async fn a_saved_login_is_renewed_five_days_before_it_expires_and_the_active_one
     assert_eq!(meta(&s, "work").expires_at, Some(s.world.now() + REFRESH_LIFETIME));
     assert!(s.world.saved_login(CODE, "personal").unwrap().same_as(&personal));
     assert!(!s.logged_text("renewed personal's login"));
+}
+
+#[tokio::test]
+async fn a_login_the_app_may_use_is_not_renewed_while_the_apps_login_cannot_be_read() {
+    let mut s = Scenario::two(CODE).await;
+    // The app moved to work's login by itself, with account details that can't be read.
+    let mut moved = s.world.saved_login(CODE, "work").unwrap();
+    moved.insert("account", b"{".to_vec());
+    s.world.set_active_login(CODE, moved);
+    let work = s.world.saved_login(CODE, "work").unwrap();
+
+    until_work_is_due(&mut s, SignedDuration::ZERO).await;
+
+    assert!(s.world.saved_login(CODE, "work").unwrap().same_as(&work));
+    assert!(!s.logged_text("renewed work's login"));
 }
 
 #[tokio::test]
@@ -86,6 +102,38 @@ async fn a_renewal_that_fails_on_the_server_is_tried_again_a_day_later() {
 
     assert!(s.logged_line("claude-code: renewed work's login before it expires"));
     assert_eq!(meta(&s, "work").renewal_failed, None);
+}
+
+#[tokio::test]
+async fn a_renewal_for_a_usage_read_records_the_new_expiry_and_clears_an_earlier_failure() {
+    let mut s = Scenario::two(CODE).await;
+    s.world.set_renewal(ANTHROPIC, "work", Some(CallError::Status(503)));
+    until_work_is_due(&mut s, SignedDuration::ZERO).await;
+    assert!(meta(&s, "work").renewal_failed.is_some());
+    s.world.set_renewal(ANTHROPIC, "work", None);
+    // The renewal stands even when the call it was for fails.
+    s.world.set_usage(ANTHROPIC, "work", Err(CallError::Status(500)));
+    let renewed_at = s.world.now();
+
+    s.list(Some(CODE)).await;
+
+    let work = meta(&s, "work");
+    assert_eq!(work.renewal_failed, None);
+    assert_eq!(work.expires_at, Some(renewed_at + REFRESH_LIFETIME));
+}
+
+#[tokio::test]
+async fn a_renewal_for_a_usage_read_that_names_no_expiry_drops_the_old_one() {
+    let mut s = Scenario::two(CODE).await;
+    assert!(meta(&s, "work").expires_at.is_some());
+    let before = s.world.saved_login(CODE, "work").unwrap();
+    s.world.hide_refresh_expiry();
+    s.advance(SignedDuration::from_hours(9)).await;
+
+    s.list(Some(CODE)).await;
+
+    assert_eq!(meta(&s, "work").expires_at, None);
+    assert!(!s.world.saved_login(CODE, "work").unwrap().same_as(&before));
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use hotswap_engine::ports::PortError;
 
 use super::{ARGS, BackgroundService, DESCRIPTION, Installation, ServiceSpec, write_file};
 use crate::env::Env;
-use crate::files;
+use crate::files::{self, Owner};
 use crate::{command, io_error};
 
 /// The systemd user unit's name.
@@ -62,18 +62,23 @@ impl BackgroundService for Systemd {
         if !self.is_installed() {
             return Ok(());
         }
-        // Fails only when the unit isn't known, which leaves nothing to stop.
-        let _ = systemctl(&["disable", "--now", UNIT]);
+        // The unit's file is there, so systemd knows the unit, and a failure means it may still be enabled.
+        systemctl(&["disable", "--now", UNIT])?;
+        let contents = files::read_optional(&self.unit).map_err(io_error("read the systemd unit"))?;
         files::remove_optional(&self.unit).map_err(io_error("remove the systemd unit"))?;
-        systemctl(&["daemon-reload"])
+        // Until a reload, systemd still has the unit loaded. The file goes back when the reload fails, so
+        // the next uninstall sees the unit as installed and reloads again.
+        systemctl(&["daemon-reload"]).inspect_err(|_| {
+            if let Some(contents) = &contents {
+                // The reload's failure is the one to report; a unit that can't be put back is no worse
+                // off than one that wasn't.
+                let _ = files::write_atomic(&self.unit, contents, Owner::Private);
+            }
+        })
     }
 
     fn start(&self) -> Result<(), PortError> {
         systemctl(&["start", UNIT])
-    }
-
-    fn restart(&self) -> Result<(), PortError> {
-        systemctl(&["restart", UNIT])
     }
 
     /// systemd stops a user's units when the user's last session ends, unless lingering is on.
@@ -175,6 +180,11 @@ fn systemd_unquote(word: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::fs;
+
+    #[cfg(unix)]
+    use super::super::testing::with_fake_commands;
     use super::super::testing::{HOMES, env, env_at, spec, with_path};
     use super::*;
 
@@ -271,6 +281,67 @@ mod tests {
         assert_eq!(
             Systemd::new(&env_at(dir.path(), false)).installation(),
             Installation::Absent
+        );
+    }
+
+    #[cfg(unix)]
+    fn with_fake_systemctl(script: &str, check: impl FnOnce(&Systemd, &std::path::Path)) {
+        with_fake_commands(&[("systemctl", script)], |home| {
+            let env = env_at(home, false);
+            let service = Systemd::new(&env);
+            write_file(&service.unit, &unit(&spec())).unwrap();
+            check(&service, home);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_systemd_disable_failure_keeps_the_unit_for_another_uninstall() {
+        with_fake_systemctl(
+            r#"case "$*" in
+                "--user disable --now hotswap.service") test -f "$HOME/allow-disable" ;;
+                "--user daemon-reload") exit 0 ;;
+                *) exit 99 ;;
+            esac"#,
+            |service, home| {
+                assert!(service.uninstall().is_err());
+                assert!(service.unit.is_file());
+                assert_eq!(
+                    fs::read_to_string(home.join("calls")).unwrap(),
+                    "--user disable --now hotswap.service\n"
+                );
+                fs::write(home.join("allow-disable"), "").unwrap();
+                service.uninstall().unwrap();
+                assert!(!service.unit.exists());
+                assert_eq!(
+                    fs::read_to_string(home.join("calls")).unwrap(),
+                    "--user disable --now hotswap.service\n--user disable --now hotswap.service\n--user daemon-reload\n"
+                );
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_retries_a_failed_systemd_reload() {
+        with_fake_systemctl(
+            r#"case "$*" in
+                "--user disable --now hotswap.service") exit 0 ;;
+                "--user daemon-reload") test -f "$HOME/allow-reload" ;;
+                *) exit 99 ;;
+            esac"#,
+            |service, home| {
+                assert!(service.uninstall().is_err());
+                assert_eq!(
+                    fs::read_to_string(home.join("calls")).unwrap(),
+                    "--user disable --now hotswap.service\n--user daemon-reload\n"
+                );
+                fs::write(home.join("allow-reload"), "").unwrap();
+                service.uninstall().unwrap();
+                let calls = fs::read_to_string(home.join("calls")).unwrap();
+                assert_eq!(calls.lines().filter(|line| *line == "--user daemon-reload").count(), 2);
+                assert!(!service.unit.exists());
+            },
         );
     }
 }

@@ -227,11 +227,12 @@ pub struct HookFacts {
 }
 
 /// What the daemon reports about one app: its entry in the accounts snapshot, with its setup problem,
-/// and the saved logins whose unexpired token belongs to another account.
+/// and the saved logins whose unexpired token belongs to another account, or why the daemon couldn't
+/// check them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppReport {
     pub entry: AppEntry,
-    pub misfiled: Vec<AccountId>,
+    pub misfiled: Result<Vec<AccountId>, String>,
 }
 
 /// The `hotswap` section. What passes and only says how hotswap works inside goes unsaid.
@@ -447,10 +448,19 @@ fn account_checks(app: App, report: &AppReport, now: Timestamp, tz: &TimeZone, c
     if entry.chat_signed_out {
         checks.push(warn("chat is signed out in the desktop app").fix("sign in to chat in the app"));
     }
+    // Only Claude Code's saved logins are checked for the account they belong to.
+    if let Err(reason) = &report.misfiled
+        && app == App::ClaudeCode
+    {
+        checks.push(warn(format!(
+            "{reason}, so a login saved under the wrong account would go unnoticed"
+        )));
+    }
+    let misfiled = report.misfiled.as_deref().unwrap_or_default();
     for account in &entry.accounts {
         let name = &account.name;
         let again = messages::sign_in_again(app);
-        if report.misfiled.iter().any(|misfiled| misfiled.key == account.key) {
+        if misfiled.iter().any(|misfiled| misfiled.key == account.key) {
             checks.push(
                 fail(format!("{name}'s saved login is for a different account"))
                     .fix(format!("remove it with hotswap {app} remove {name}, then {again}")),
@@ -595,7 +605,7 @@ mod tests {
                 active,
                 ..entry(app.into(), logins)
             },
-            misfiled: vec![],
+            misfiled: Ok(vec![]),
         }
     }
 
@@ -1055,10 +1065,10 @@ mod tests {
             login("work"),
         ];
         let mut report = report(App::ClaudeCode, saved("work"), logins);
-        report.misfiled = vec![AccountId {
+        report.misfiled = Ok(vec![AccountId {
             key: String::from("key-work"),
             name: String::from("work"),
-        }];
+        }]);
         let section = section(&app_facts(App::ClaudeCode, report));
         assert_eq!(
             lines(&section)[2..],
@@ -1079,6 +1089,24 @@ mod tests {
                  login",
             ]
         );
+    }
+
+    #[test]
+    fn a_check_for_misfiled_logins_the_daemon_couldnt_make_warns_for_claude_code_only() {
+        let unchecked = |app| AppReport {
+            misfiled: Err(String::from("couldn't check the saved logins")),
+            ..report(app, saved("work"), vec![login("work"), login("home")])
+        };
+        let code = section(&app_facts(App::ClaudeCode, unchecked(App::ClaudeCode)));
+        assert_eq!(
+            lines(&code)[2..],
+            [
+                "  ✓ 2 saved accounts, using work",
+                "  ! couldn't check the saved logins, so a login saved under the wrong account would go unnoticed",
+            ]
+        );
+        let codex = section(&app_facts(App::Codex, unchecked(App::Codex)));
+        assert_eq!(lines(&codex)[2..], ["  ✓ 2 saved accounts, using work"]);
     }
 
     /// Claude Code with `work` and `personal` saved, under keys that name an organization, and this config.

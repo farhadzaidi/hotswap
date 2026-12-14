@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::ports::PortError;
+use crate::ports::{PortError, Store, StoreFile};
 
 /// The `state.json` format this build writes. Version 2 keeps signed-out reasons as codes.
 const STATE_VERSION: u32 = 2;
@@ -286,6 +286,22 @@ fn signed_out_reasons_to_codes(state: &mut Value) {
         };
         *reason = Value::from(code);
     }
+}
+
+/// The settings in the store, or the defaults when there is no file yet.
+///
+/// # Errors
+///
+/// Returns an error when the file can't be read, is malformed, or breaks a rule.
+pub fn load_settings(store: &impl Store) -> Result<Settings, LoadError> {
+    let bytes = store.load(StoreFile::Settings).map_err(|source| LoadError::Read {
+        file: SETTINGS_FILE,
+        source,
+    })?;
+    Ok(bytes
+        .map(|bytes| decode_settings(&bytes))
+        .transpose()?
+        .unwrap_or_default())
 }
 
 /// Reads `settings.json` and checks its rules.

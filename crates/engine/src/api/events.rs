@@ -18,7 +18,8 @@ use hotswap_protocol::request::Environment;
 use hotswap_protocol::settings::SettingsView;
 use jiff::Timestamp;
 
-use super::{Responder, Unsent};
+use super::Responder;
+use super::responder::Unsent;
 use crate::accounts::usage::Reads;
 use crate::engine::Engine;
 use crate::notice::{Notice, Trigger};

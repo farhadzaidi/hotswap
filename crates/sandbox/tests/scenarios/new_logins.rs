@@ -11,6 +11,7 @@ use hotswap_protocol::request::Request;
 use hotswap_protocol::settings::AutoSwapSetting;
 use hotswap_protocol::sign_in::{AfterSignedInOut, SignInStep, SignedInOut};
 use hotswap_sandbox::{Action, Reply, Scenario, key};
+use jiff::SignedDuration;
 
 use crate::{mins, out_until};
 
@@ -234,6 +235,25 @@ async fn a_noticed_login_to_an_out_account_switches_away() {
     s.login_file_changed(CODE).await;
     assert_eq!(s.world.usage_calls(ANTHROPIC, "syed3"), 1);
     assert_eq!(s.switches(CODE), 1);
+}
+
+#[tokio::test]
+async fn a_noticed_codex_login_that_is_out_checks_whether_the_app_runs_before_renewing_another_login() {
+    let mut s = Scenario::two(CODEX).await;
+    s.world.add_account(OPENAI, "syed3");
+    s.advance(SignedDuration::from_hours(9)).await;
+    out_until(&s, OPENAI, "syed3", mins(100));
+    s.world.open_app(CODEX);
+    s.world.fail_running_checks(CODEX);
+    let work = s.world.saved_login(CODEX, "work").unwrap();
+    let personal = s.world.saved_login(CODEX, "personal").unwrap();
+
+    s.sign_in(CODEX, "syed3").await;
+
+    assert!(s.logged_text("couldn't tell whether the app runs"));
+    assert_eq!(s.world.active_handle(CODEX).as_deref(), Some("syed3"));
+    assert!(s.world.saved_login(CODEX, "work").unwrap().same_as(&work));
+    assert!(s.world.saved_login(CODEX, "personal").unwrap().same_as(&personal));
 }
 
 #[tokio::test]

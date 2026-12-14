@@ -3,11 +3,13 @@
 
 use hotswap_core::model::{App, Service};
 use hotswap_core::service::CallError;
+use hotswap_engine::ports::{Ports, Vault};
 use hotswap_protocol::accounts::{SignedOutReason, Usage};
 use hotswap_protocol::error::ErrorCode;
 use hotswap_protocol::reply::Outcome;
-use hotswap_sandbox::{Action, REFRESH_LIFETIME, Scenario, World, entry, key};
+use hotswap_sandbox::{Action, FakePorts, REFRESH_LIFETIME, Scenario, World, entry, key};
 use jiff::SignedDuration;
+use serde_json::{Value, json};
 
 fn account_names(s: &Scenario) -> Vec<String> {
     s.engine()
@@ -277,6 +279,176 @@ async fn switching_to_a_saved_login_whose_renewal_is_refused_is_refused() {
         "claude-code: work's login expired; sign in again with hotswap claude-code login as work@example.com"
     );
     assert!(!s.world.actions().contains(&Action::WroteLogin(App::ClaudeCode)));
+}
+
+#[tokio::test]
+async fn a_switch_whose_renewed_login_cannot_be_saved_leaves_the_app_on_its_login() {
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    let active = s.world.active_login(App::ClaudeCode).unwrap();
+    // The service issues new tokens, which end work's saved ones, but they can't be saved.
+    s.world.fail_vault_writes();
+
+    let Err(error) = s.use_account(App::ClaudeCode, "work").await else {
+        panic!("expected the switch to fail");
+    };
+
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert!(!s.world.actions().contains(&Action::WroteLogin(App::ClaudeCode)));
+    assert!(s.world.active_login(App::ClaudeCode).unwrap().same_as(&active));
+    assert!(s.logged_text("couldn't save the renewed login: the vault is read-only"));
+}
+
+#[tokio::test]
+async fn a_switch_that_cannot_apply_renewed_tokens_leaves_the_app_on_its_login() {
+    let app = App::ClaudeCode;
+    let mut s = Scenario::two(app).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    let active = s.world.active_login(app).unwrap();
+    let mut work = s.world.saved_login(app, "work").unwrap();
+    let oauth: Value = serde_json::from_slice(work.get("oauth").unwrap()).unwrap();
+    // The login fields deserialize from a sequence, but applying tokens takes an object.
+    let sequence = json!([
+        oauth["accessToken"],
+        oauth["refreshToken"],
+        oauth["expiresAt"],
+        oauth["refreshTokenExpiresAt"],
+        oauth["scopes"],
+    ]);
+    work.insert("oauth", serde_json::to_vec(&sequence).unwrap());
+    FakePorts::new(&s.world)
+        .vault()
+        .put(app, &key(Service::Anthropic, "work"), &work)
+        .await
+        .unwrap();
+
+    let error = s.use_account(app, "work").await.unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert!(s.logged_text("couldn't apply the renewed tokens"));
+    assert_eq!(s.switches(app), 0);
+    assert!(s.world.active_login(app).unwrap().same_as(&active));
+}
+
+#[tokio::test]
+async fn a_switch_with_an_unreadable_renewal_answer_leaves_the_app_on_its_login() {
+    let app = App::ClaudeCode;
+    let mut s = Scenario::two(app).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    let active = s.world.active_login(app).unwrap();
+    // An unreadable success answer can arrive after the service replaced the old refresh token.
+    s.world.set_renewal(
+        Service::Anthropic,
+        "work",
+        Some(CallError::BadAnswer("unexpected JSON at line 1, column 2".into())),
+    );
+
+    let reply = s.use_account(app, "work").await;
+
+    assert!(reply.is_err(), "expected the switch to fail");
+    assert_eq!(s.switches(app), 0);
+    assert!(s.world.active_login(app).unwrap().same_as(&active));
+}
+
+#[tokio::test]
+async fn no_saved_login_is_renewed_for_usage_while_the_apps_login_cannot_be_read() {
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    // The app moved to work's login by itself, with account details that can't be read, so the app may
+    // hold the refresh token a renewal would end.
+    let mut moved = s.world.saved_login(App::ClaudeCode, "work").unwrap();
+    moved.insert("account", b"{".to_vec());
+    s.world.set_active_login(App::ClaudeCode, moved);
+    let work = s.world.saved_login(App::ClaudeCode, "work").unwrap();
+    s.advance(SignedDuration::from_hours(9)).await;
+
+    let accounts = s.list(Some(App::ClaudeCode)).await;
+
+    assert!(s.world.saved_login(App::ClaudeCode, "work").unwrap().same_as(&work));
+    let entry = entry(&accounts, App::ClaudeCode, "work");
+    assert!(matches!(entry.usage, Usage::Unknown { .. }), "{entry:?}");
+    assert_eq!(entry.signed_out, None);
+}
+
+#[tokio::test]
+async fn a_login_used_by_the_app_is_not_renewed_for_usage_when_its_active_access_token_is_missing() {
+    let app = App::ClaudeCode;
+    let mut s = Scenario::two(app).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    let work = s.world.saved_login(app, "work").unwrap();
+    let mut active = work.clone();
+    let mut oauth: Value = serde_json::from_slice(active.get("oauth").unwrap()).unwrap();
+    oauth.as_object_mut().unwrap().remove("accessToken");
+    active.insert("oauth", serde_json::to_vec(&oauth).unwrap());
+    s.world.set_active_login(app, active);
+
+    let accounts = s.list(Some(app)).await;
+
+    assert!(s.world.saved_login(app, "work").unwrap().same_as(&work));
+    assert!(matches!(entry(&accounts, app, "work").usage, Usage::Unknown { .. }));
+}
+
+#[tokio::test]
+async fn a_switch_does_not_renew_a_target_login_the_app_may_already_use() {
+    let mut s = Scenario::two(App::ClaudeCode).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    let work = s.world.saved_login(App::ClaudeCode, "work").unwrap();
+    // Claude Code signed in to work itself, but its account details can't be read.
+    let mut active = work.clone();
+    active.insert("account", b"{".to_vec());
+    s.world.set_active_login(App::ClaudeCode, active);
+
+    let reply = s.use_account(App::ClaudeCode, "work").await;
+
+    assert!(matches!(reply, Ok(Outcome::Switched { .. })), "{reply:?}");
+    assert!(s.world.active_login(App::ClaudeCode).unwrap().same_as(&work));
+    assert!(s.world.saved_login(App::ClaudeCode, "work").unwrap().same_as(&work));
+}
+
+#[tokio::test]
+async fn a_codex_login_with_only_a_refresh_token_blocks_renewals_for_usage() {
+    let app = App::Codex;
+    let mut s = Scenario::two(app).await;
+    s.advance(SignedDuration::from_hours(9)).await;
+    let work = s.world.saved_login(app, "work").unwrap();
+    let mut active = work.clone();
+    let mut auth: Value = serde_json::from_slice(active.get("auth").unwrap()).unwrap();
+    auth["tokens"].as_object_mut().unwrap().remove("access_token");
+    active.insert("auth", serde_json::to_vec(&auth).unwrap());
+    s.world.set_active_login(app, active);
+
+    let accounts = s.list(Some(app)).await;
+
+    assert!(s.world.saved_login(app, "work").unwrap().same_as(&work));
+    let work = entry(&accounts, app, "work");
+    assert!(matches!(work.usage, Usage::Unknown { .. }));
+    assert_eq!(work.signed_out, None);
+}
+
+#[tokio::test]
+async fn a_blank_active_access_token_leaves_the_saved_login_intact_and_blocks_renewal() {
+    for app in [App::ClaudeCode, App::Codex] {
+        let mut s = Scenario::two(app).await;
+        s.advance(SignedDuration::from_hours(9)).await;
+        let work = s.world.saved_login(app, "work").unwrap();
+        let mut active = work.clone();
+        let (part, pointer) = match app {
+            App::ClaudeCode => ("oauth", "/accessToken"),
+            App::Codex => ("auth", "/tokens/access_token"),
+            App::ClaudeDesktop => unreachable!(),
+        };
+        let mut tokens: Value = serde_json::from_slice(active.get(part).unwrap()).unwrap();
+        *tokens.pointer_mut(pointer).unwrap() = json!(" \t");
+        active.insert(part, serde_json::to_vec(&tokens).unwrap());
+        s.world.set_active_login(app, active.clone());
+
+        let accounts = s.list(Some(app)).await;
+
+        assert!(s.world.active_login(app).unwrap().same_as(&active), "{app}");
+        assert!(s.world.saved_login(app, "work").unwrap().same_as(&work), "{app}");
+        let work = entry(&accounts, app, "work");
+        assert!(matches!(work.usage, Usage::Unknown { .. }), "{app}");
+        assert_eq!(work.signed_out, None, "{app}");
+    }
 }
 
 #[tokio::test]

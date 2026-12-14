@@ -3,14 +3,16 @@
 use hotswap_core::login::access_expired;
 use hotswap_core::model::{AccountKey, App};
 
-use crate::engine::Engine;
+use crate::engine::{Engine, EngineError};
 use crate::login::Login;
 use crate::ports::Ports;
 
 impl<P: Ports> Engine<P> {
     /// The saved Claude Code logins whose unexpired access token belongs to another account, as when a
-    /// login was saved under the wrong one. It asks the service once per saved login.
-    pub(crate) async fn verify(&mut self) -> Vec<AccountKey> {
+    /// login was saved under the wrong one. It asks the service once per saved login. A login that can't be
+    /// read, is missing from the vault, or whose token Anthropic can't be asked about, fails the check:
+    /// passing over it would report it as filed right without knowing.
+    pub(crate) async fn verify(&mut self) -> Result<Vec<AccountKey>, EngineError> {
         let keys: Vec<AccountKey> = self
             .state
             .logins(App::ClaudeCode)
@@ -18,27 +20,28 @@ impl<P: Ports> Engine<P> {
             .collect();
         let mut misfiled = Vec::new();
         for key in keys {
-            if self.belongs_elsewhere(&key).await {
+            if self.belongs_elsewhere(&key).await? {
                 misfiled.push(key);
             }
         }
-        misfiled
+        Ok(misfiled)
     }
 
-    async fn belongs_elsewhere(&mut self, key: &AccountKey) -> bool {
-        let login = match self.load_saved(App::ClaudeCode, key).await {
-            Ok(Some(Login::ClaudeCode(login))) => login,
-            Ok(_) => return false,
-            Err(error) => {
-                self.log(&format!("claude-code: {}", self.describe(&error)));
-                return false;
-            }
+    async fn belongs_elsewhere(&mut self, key: &AccountKey) -> Result<bool, EngineError> {
+        let Login::ClaudeCode(login) = self
+            .load_saved(App::ClaudeCode, key)
+            .await?
+            .ok_or_else(|| EngineError::missing("check the saved logins"))?
+        else {
+            return Ok(false);
         };
         if access_expired(App::ClaudeCode, login.expires_at, self.now()) {
-            return false;
+            return Ok(false);
         }
-        self.profile(&login.access_token)
+        let identity = self
+            .profile_or_unreachable(&login.access_token)
             .await
-            .is_some_and(|identity| &identity.key != key)
+            .map_err(EngineError::call("check the saved logins"))?;
+        Ok(identity.is_some_and(|identity| &identity.key != key))
     }
 }

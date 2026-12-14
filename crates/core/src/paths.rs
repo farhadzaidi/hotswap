@@ -7,6 +7,15 @@ pub const HOTSWAP_HOME_VAR: &str = "HOTSWAP_HOME";
 pub const SETTINGS_FILE: &str = "settings.json";
 /// hotswap's runtime state, in its data folder.
 pub const STATE_FILE: &str = "state.json";
+/// The daemon's log, in hotswap's data folder.
+pub const LOG_FILE: &str = "hotswap.log";
+/// The daemon's socket, in the runtime folder or else hotswap's data folder.
+pub const SOCKET_FILE: &str = "hotswap.sock";
+/// The daemon's lock, in hotswap's data folder, held while it runs.
+pub const LOCK_FILE: &str = "hotswap.lock";
+
+/// The variable that lists the folders programs are found in.
+pub const PATH_VAR: &str = "PATH";
 
 /// The variable that moves Codex's folder.
 pub const CODEX_HOME_VAR: &str = "CODEX_HOME";

@@ -165,20 +165,26 @@ pub fn uninstall(
         // The daemon owns the files a purge deletes, so it must be gone first.
         Err(error) => return Err(error.into()),
     };
+    let mut left_alone = Vec::new();
     if purge {
         let settings = local::settings(env).map_err(|source| InstallError::Settings {
             file: env.tilde(&env.folders.settings()),
             source,
         })?;
-        env.folders
+        left_alone = env
+            .folders
             .purge(&PasswordStore::new(&env.folders, settings.debug.file_stores))
-            .map_err(InstallError::Purge)?;
+            .map_err(InstallError::Purge)?
+            .iter()
+            .map(|target| env.tilde(target))
+            .collect();
     }
     Ok(text::uninstalled(&Uninstalled {
         hooks_removed_from: changed,
         service_removed,
         daemon,
         purged: purge,
+        left_alone,
         os: std::env::consts::OS,
     }))
 }
@@ -245,10 +251,6 @@ mod tests {
         }
 
         fn start(&self) -> Result<(), PortError> {
-            Ok(())
-        }
-
-        fn restart(&self) -> Result<(), PortError> {
             Ok(())
         }
     }

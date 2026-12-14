@@ -8,9 +8,10 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hotswap_adapters::Env;
 use hotswap_adapters::service::{BackgroundService, SystemService};
-use hotswap_adapters::{Env, LOCK_FILE};
 use hotswap_core::output::messages;
+use hotswap_core::paths::LOCK_FILE;
 use hotswap_engine::ports::PortError;
 use hotswap_protocol::error::{ApiError, ErrorCode};
 use hotswap_protocol::frame::{FrameError, encode, read_frame};
@@ -235,7 +236,10 @@ impl Client {
 }
 
 /// The handshake, the request, and its result. The hello and the request go out together, so the
-/// handshake costs no round trip; the daemon's hello is checked once it arrives.
+/// handshake costs no round trip, and the daemon's hello is checked once it arrives: a daemon that lacks
+/// the request's kind refuses it unread. A request that sets a field added later waits for the hello
+/// instead, since a daemon without that field's capability would ignore the field and carry out another
+/// request, such as spending a different reset.
 fn exchange(mut stream: Stream, request: &Request) -> Result<Reply, ClientError> {
     let hello = ClientHello {
         api_version: API_VERSION,
@@ -244,10 +248,18 @@ fn exchange(mut stream: Stream, request: &Request) -> Result<Reply, ClientError>
             version: String::from(env!("CARGO_PKG_VERSION")),
         },
     };
-    let mut opening = encode(&hello)?;
-    opening.extend(encode(request)?);
-    stream.write_all(&opening).map_err(FrameError::Io)?;
-    let hello = check_hello(&mut stream, &request.needs())?;
+    let needs = request.needs();
+    let hello = if needs.iter().any(|need| Request::FIELDS.contains(need)) {
+        stream.write_all(&encode(&hello)?).map_err(FrameError::Io)?;
+        let hello = check_hello(&mut stream, &needs)?;
+        stream.write_all(&encode(request)?).map_err(FrameError::Io)?;
+        hello
+    } else {
+        let mut opening = encode(&hello)?;
+        opening.extend(encode(request)?);
+        stream.write_all(&opening).map_err(FrameError::Io)?;
+        check_hello(&mut stream, &needs)?
+    };
     loop {
         let message: Value = read_frame(&mut stream)?;
         match DaemonMessage::deserialize(&message).map_err(|_| ClientError::OtherVersion)? {
@@ -343,6 +355,60 @@ mod tests {
         assert!(needed.contains(&"session.turn_ended"), "{needed:?}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_reset_of_a_kind_waits_for_a_daemon_that_supports_it_to_say_hello() {
+        use std::io::Read;
+
+        use hotswap_protocol::frame::write_frame;
+        use serde_json::json;
+
+        let (client, mut daemon) = Stream::pair().unwrap();
+        let wire_request = json!({
+            "type": "accounts.reset",
+            "name": "work",
+            "kind": "weekly",
+        });
+        let request = Request::deserialize(&wire_request).unwrap();
+        let server = thread::spawn(move || {
+            let hello: Value = read_frame(&mut daemon).unwrap();
+            assert_eq!(hello["type"], "hello");
+            daemon.set_nonblocking(true).unwrap();
+            assert_eq!(daemon.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            daemon.set_nonblocking(false).unwrap();
+            write_frame(
+                &mut daemon,
+                &json!({
+                    "type": "hello",
+                    "api_version": 1,
+                    "daemon": {"version": "0.0.1", "run_id": "test"},
+                    "capabilities": ["accounts.reset", "accounts.reset.kind"],
+                }),
+            )
+            .unwrap();
+            let received: Value = read_frame(&mut daemon).unwrap();
+            assert_eq!(received["type"], "accounts.reset");
+            assert_eq!(received["name"], "work");
+            assert_eq!(received["kind"], "weekly");
+            write_frame(
+                &mut daemon,
+                &json!({
+                    "type": "error",
+                    "error": {"code": "no_such_account", "message": "no such account"},
+                }),
+            )
+            .unwrap();
+        });
+
+        let reply = exchange(client, &request);
+
+        assert!(
+            matches!(&reply, Err(ClientError::Refused(error)) if error.code == ErrorCode::NoSuchAccount),
+            "{reply:?}"
+        );
+        server.join().unwrap();
+    }
+
     /// A service manager that only records what it was asked.
     #[derive(Default)]
     struct Recorder(RefCell<Vec<&'static str>>);
@@ -368,11 +434,6 @@ mod tests {
 
         fn start(&self) -> Result<(), PortError> {
             self.0.borrow_mut().push("start");
-            Ok(())
-        }
-
-        fn restart(&self) -> Result<(), PortError> {
-            self.0.borrow_mut().push("restart");
             Ok(())
         }
     }

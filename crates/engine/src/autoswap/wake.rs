@@ -208,7 +208,9 @@ impl<P: Ports> Engine<P> {
         let key = active.key().cloned();
         let can_switch = !matches!(active, Active::Unknown(_));
         let targets = self.usage_targets(app);
-        let reads = self.read_usage(targets, &BTreeMap::from([(app, active)]), false).await;
+        let (reads, check) = self
+            .read_to_switch(app, targets, &BTreeMap::from([(app, active)]))
+            .await;
         let candidates = self.candidates(app, &reads);
         let end = wait::end(&WaitEndInput {
             auto_swap: self.settings.auto_swap(app),
@@ -243,7 +245,7 @@ impl<P: Ports> Engine<P> {
                 self.wake(session, waiter, FailedOn(hit.account));
             }
             WaitEnd::Switch { to } => match self
-                .switch(app, Target::Saved(to), Trigger::AccountBack, "an account is back")
+                .switch(check, Target::Saved(to), Trigger::AccountBack, "an account is back")
                 .await
             {
                 Ok(_) => self.wake(session, waiter, FailedOn(hit.account)),

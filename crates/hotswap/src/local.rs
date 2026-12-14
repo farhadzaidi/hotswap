@@ -8,11 +8,10 @@ use hotswap_adapters::{Env, FileStore, codex_config};
 use hotswap_core::model::App;
 use hotswap_core::output::absence_here;
 use hotswap_core::output::doctor::Version;
-use hotswap_core::paths::SETTINGS_FILE;
+use hotswap_core::paths::PATH_VAR;
 use hotswap_core::session;
 use hotswap_core::settings::{Paths, Settings};
 use hotswap_core::setup::{self, hook_files};
-use hotswap_engine::ports::{Store, StoreFile};
 use hotswap_engine::state::{self, LoadError};
 use hotswap_protocol::request::Environment;
 use thiserror::Error;
@@ -28,16 +27,7 @@ pub struct InstallPathError(PathBuf);
 ///
 /// Returns an error when the file can't be read or breaks a rule.
 pub fn settings(env: &Env) -> Result<Settings, LoadError> {
-    let bytes = FileStore::new(&env.folders)
-        .load(StoreFile::Settings)
-        .map_err(|source| LoadError::Read {
-            file: SETTINGS_FILE,
-            source,
-        })?;
-    Ok(bytes
-        .map(|bytes| state::decode_settings(&bytes))
-        .transpose()?
-        .unwrap_or_default())
+    state::load_settings(&FileStore::new(&env.folders))
 }
 
 /// The names of the variables that are set, and not empty, in this process and that make Claude Code
@@ -56,7 +46,7 @@ pub fn environment() -> Environment {
 
 /// Whether the folder is on this process's `PATH`.
 pub fn on_path(folder: &Path) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|entry| entry == folder))
+    std::env::var_os(PATH_VAR).is_some_and(|path| std::env::split_paths(&path).any(|entry| entry == folder))
 }
 
 /// An app's hook file.
