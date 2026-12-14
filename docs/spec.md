@@ -727,9 +727,9 @@ hotswap shows them in the list and spends one on request. It never spends one on
 
   The account is saved either way. The result says the account is out, when it is back (the time its
   full windows reset), and what hotswap did:
-  - `claude-code: syed3 is out until 3:40 PM, so hotswap switched to work`;
-  - `claude-code: syed3 is out until 3:40 PM, and no other account has room, so hotswap stays on it`;
-  - `codex: syed3 is out until 3:40 PM, and auto-swap is off, so hotswap stays on it`.
+  - `claude-code: spare is out until 3:40 PM, so hotswap switched to work`;
+  - `claude-code: spare is out until 3:40 PM, and no other account has room, so hotswap stays on it`;
+  - `codex: spare is out until 3:40 PM, and auto-swap is off, so hotswap stays on it`.
 
   A Codex sign-in that switches away quits and reopens the Codex app, and restarts its daemon, twice:
   once to install the new login, and once to leave it. A new account with room, or whose usage is
@@ -1803,9 +1803,11 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 
   `--purge` also deletes the vault key, every saved login, and hotswap's files, in that order: without
   the key a saved login left behind can't be opened, and when the key can't be deleted, nothing is, so
-  running it again finishes the job. A purge never follows a link: when the vault's folder, or an app's
-  folder in it, is a link, it removes the link and leaves what the link leads to alone, since that may
-  hold the user's own files. Saved logins there can't be read without the key, so the purge still
+  running it again finishes the job. The key goes from both places it may be kept, the password store and
+  the folder store (`SEC-01`). A password store that isn't there or can't be reached, as on a server with
+  no Secret Service, holds no key, so the purge goes on; one that is there and refuses to delete it fails
+  the purge. A purge never follows a link: when the vault's folder, or an app's folder in it, is a link,
+  it removes the link and leaves what the link leads to alone, since that may hold the user's own files. Saved logins there can't be read without the key, so the purge still
   succeeds, and names each such place: `left <path> alone, since a link led there; the saved logins in it
   can't be read now that the key is gone, so delete them yourself if you like`.
   It holds the daemon's lock while it deletes, so a daemon that starts meanwhile leaves at once; when a

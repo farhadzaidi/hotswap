@@ -560,22 +560,22 @@ mod tests {
     #[test]
     fn a_sign_in_to_an_out_account_says_when_it_is_back_and_what_hotswap_did() {
         let back = Some(now() + SignedDuration::from_mins(100));
-        let said = |back, follow_up| signed_in_out(App::ClaudeCode, "syed3", back, follow_up, now(), &TimeZone::UTC);
+        let said = |back, follow_up| signed_in_out(App::ClaudeCode, "spare", back, follow_up, now(), &TimeZone::UTC);
         assert_eq!(
             said(back, OutFollowUp::Switched { to: "work" }),
-            "claude-code: syed3 is out until 1:40 PM, so hotswap switched to work"
+            "claude-code: spare is out until 1:40 PM, so hotswap switched to work"
         );
         assert_eq!(
             said(back, OutFollowUp::Stayed(StayReason::NoAccountWithRoom)),
-            "claude-code: syed3 is out until 1:40 PM, and no other account has room, so hotswap stays on it"
+            "claude-code: spare is out until 1:40 PM, and no other account has room, so hotswap stays on it"
         );
         assert_eq!(
             said(None, OutFollowUp::Stayed(StayReason::AutoSwapOff)),
-            "claude-code: syed3 is out, and auto-swap is off, so hotswap stays on it"
+            "claude-code: spare is out, and auto-swap is off, so hotswap stays on it"
         );
         assert_eq!(
             said(back, OutFollowUp::SwitchFailed { message: "it broke" }),
-            "claude-code: syed3 is out until 1:40 PM, and hotswap couldn't switch to another account: it broke"
+            "claude-code: spare is out until 1:40 PM, and hotswap couldn't switch to another account: it broke"
         );
     }
 

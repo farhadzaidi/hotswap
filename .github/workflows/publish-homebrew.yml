@@ -1,0 +1,43 @@
+# Updates the Homebrew formula in farhadzaidi/homebrew-tap when a release is published, from
+# packaging/homebrew/hotswap.rb.template, with ship's workflow. It pushes only when the
+# PACKAGE_PUBLISHING_TOKEN secret is set. Run it by hand to retry, or as a dry run, which
+# renders and checks the formula and pushes nothing. docs/releasing/package-managers.md covers it.
+name: Publish to Homebrew
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, such as v0.1.0
+        required: true
+        type: string
+      dry_run:
+        description: Render and check the formula without publishing it
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  homebrew:
+    uses: farhadzaidi/ship/.github/workflows/publish-homebrew.yml@023c9a6a8d95471f27a7c176049c5e9ee1c549b0 # v1
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      TAP_TOKEN: ${{ secrets.PACKAGE_PUBLISHING_TOKEN }}
+    with:
+      tag: ${{ github.event.release.tag_name || inputs.tag }}
+      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      tap: farhadzaidi/homebrew-tap
+      kind: formula
+      name: hotswap
+      template: packaging/homebrew/hotswap.rb.template
+      checksums: |
+        SHA256_MACOS=hotswap-{version}-macos-universal.tar.gz
+        SHA256_LINUX_ARM64=hotswap-{version}-linux-aarch64.tar.gz
+        SHA256_LINUX_X86_64=hotswap-{version}-linux-x86_64.tar.gz
+      help: See docs/releasing/package-managers.md.

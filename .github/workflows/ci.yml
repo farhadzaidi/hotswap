@@ -1,0 +1,73 @@
+# The checks tools/check.sh runs, on every push to main and every pull request: formatting, clippy with
+# warnings denied, and every test. Linux runs tools/check.sh itself; macOS and Windows run clippy and the
+# tests on their own runners, since one OS can't compile another's cfg code.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A newer push to a pull request replaces its run; every run on main finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+            # Each daemon a test starts takes one inotify instance, and Linux allows 128 per user.
+            test-threads: "2"
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The tests compare README.md and docs/api.md byte for byte, so Windows must check out LF endings.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal --component clippy,rustfmt
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Format, clippy, and tests
+        if: runner.os == 'Linux'
+        env:
+          RUST_TEST_THREADS: ${{ matrix.test-threads }}
+        run: tools/check.sh
+
+      - name: Clippy
+        if: runner.os != 'Linux'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        if: runner.os != 'Linux'
+        run: cargo test --workspace

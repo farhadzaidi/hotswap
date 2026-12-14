@@ -86,10 +86,10 @@ async fn a_switch_approves_the_moves_again_after_claude_code_wrote_over_them() {
 async fn a_new_account_is_approved_with_every_saved_one() {
     let mut s = Scenario::two(CODE).await;
 
-    s.world.add_account(ANTHROPIC, "syed3");
-    s.sign_in(CODE, "syed3").await;
+    s.world.add_account(ANTHROPIC, "spare");
+    s.sign_in(CODE, "spare").await;
 
-    assert_eq!(approved(&s), all_moves(&["work", "personal", "syed3"]));
+    assert_eq!(approved(&s), all_moves(&["work", "personal", "spare"]));
 }
 
 #[tokio::test]

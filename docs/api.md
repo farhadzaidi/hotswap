@@ -954,7 +954,7 @@ nothing), `app_did_not_quit`.
     "type": "signed_in",
     "app": "claude-code",
     "account": {
-      "key": "user-5e2b/org-41f0", "name": "syed3", "email": "syed3@home.example", "in_use": false,
+      "key": "user-5e2b/org-41f0", "name": "spare", "email": "spare@home.example", "in_use": false,
       "expires_at": "2026-12-16T15:20:11Z", "signed_out": null, "renewal_failed": null,
       "usage": {"type": "unknown", "rate_limited_until": null}
     },
@@ -963,7 +963,7 @@ nothing), `app_did_not_quit`.
     "out": {
       "back_at": "2026-11-12T20:40:00Z",
       "then": {"type": "switched", "to": {"key": "user-7d1c/org-41f0", "name": "work"}},
-      "message": "claude-code: syed3 is out until 3:40 PM, so hotswap switched to work"
+      "message": "claude-code: spare is out until 3:40 PM, so hotswap switched to work"
     }
   }
 }

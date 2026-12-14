@@ -55,13 +55,15 @@ impl<C: Fn() -> Connected> Connection<C> {
         })
     }
 
+    /// The connection, or `NoDefaultStore` when none can be made: with no session bus or no Secret Service,
+    /// as on a server, there is no store, as the Keychain's and Credential Manager's setup report it.
     fn store(&self) -> Connected {
         // Connecting under the lock keeps callers that arrive together to one connection attempt.
         let mut current = self.current.lock();
         if let Some(store) = current.as_ref() {
             return Ok(Arc::clone(store));
         }
-        let store = (self.connect)()?;
+        let store = (self.connect)().map_err(|_| Error::NoDefaultStore)?;
         *current = Some(Arc::clone(&store));
         Ok(store)
     }
@@ -166,14 +168,26 @@ mod tests {
     #[test]
     fn a_failed_connection_is_tried_again_on_the_next_access() {
         let (attempts, connection) = counted(1);
-        assert!(matches!(
-            connection.entry(SERVICE, ACCOUNT),
-            Err(Error::PlatformFailure(_))
-        ));
+        assert!(connection.entry(SERVICE, ACCOUNT).is_err());
         let entry = connection.entry(SERVICE, ACCOUNT).unwrap();
         entry.set_secret(SECRET).unwrap();
         assert_eq!(entry.get_secret().unwrap(), SECRET);
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_reached_is_no_store_at_all() {
+        let (_, connection) = counted(1);
+        assert!(matches!(connection.entry(SERVICE, ACCOUNT), Err(Error::NoDefaultStore)));
+    }
+
+    #[test]
+    fn a_store_that_refuses_a_delete_says_so() {
+        let (_, connection) = counted(0);
+        let entry = connection.entry(SERVICE, ACCOUNT).unwrap();
+        entry.set_secret(SECRET).unwrap();
+        fail_next_call(&entry, Error::NoStorageAccess("the collection is locked".into()));
+        assert!(matches!(entry.delete_credential(), Err(Error::NoStorageAccess(_))));
     }
 
     #[test]

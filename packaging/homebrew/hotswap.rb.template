@@ -1,0 +1,68 @@
+# hotswap's Homebrew formula, which publish-homebrew.yml renders for each published release
+# and pushes to farhadzaidi/homebrew-tap as Formula/hotswap.rb. The workflow fills in the version
+# and each archive's checksum from the release's SHA256SUMS. Each archive holds the binary in one
+# top folder, which Homebrew steps into.
+#
+# Homebrew installs the binary only. Setting hotswap up (the hooks in the apps' settings and the
+# background service) changes files in the home folder, which a formula can't do from Homebrew's
+# sandbox, so the caveats ask for `hotswap install`. The hooks and the service run hotswap from its
+# install path, ~/.local/bin/hotswap, so the caveats first link that path to Homebrew's copy; the
+# link follows each upgrade.
+class Hotswap < Formula
+  desc "Switch Claude Code and Codex logins automatically near usage limits"
+  homepage "https://github.com/farhadzaidi/hotswap"
+  version "@VERSION@"
+  # license: the project's SPDX identifier, once it has a license.
+
+  livecheck do
+    url :stable
+    strategy :github_latest
+  end
+
+  # One universal archive serves both kinds of Mac. Homebrew takes a url inside on_macos only
+  # per architecture, so it's named twice.
+  on_macos do
+    on_arm do
+      url "https://github.com/farhadzaidi/hotswap/releases/download/v#{version}/hotswap-#{version}-macos-universal.tar.gz"
+      sha256 "@SHA256_MACOS@"
+    end
+    on_intel do
+      url "https://github.com/farhadzaidi/hotswap/releases/download/v#{version}/hotswap-#{version}-macos-universal.tar.gz"
+      sha256 "@SHA256_MACOS@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/farhadzaidi/hotswap/releases/download/v#{version}/hotswap-#{version}-linux-aarch64.tar.gz"
+      sha256 "@SHA256_LINUX_ARM64@"
+    end
+    on_intel do
+      url "https://github.com/farhadzaidi/hotswap/releases/download/v#{version}/hotswap-#{version}-linux-x86_64.tar.gz"
+      sha256 "@SHA256_LINUX_X86_64@"
+    end
+  end
+
+  def install
+    bin.install "hotswap"
+  end
+
+  def caveats
+    <<~EOS
+      To set hotswap up (the hooks Claude Code and Codex run, and the background
+      service), run:
+        mkdir -p ~/.local/bin && ln -sf #{opt_bin}/hotswap ~/.local/bin/hotswap
+        hotswap install
+
+      After each `brew upgrade hotswap`, run `hotswap install` again, so the
+      background service restarts with the new version.
+
+      To remove it, run `hotswap uninstall` and `rm ~/.local/bin/hotswap` before
+      `brew uninstall hotswap`.
+    EOS
+  end
+
+  test do
+    assert_match "Usage: hotswap", shell_output("#{bin}/hotswap help")
+  end
+end

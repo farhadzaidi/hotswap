@@ -46,29 +46,51 @@ hotswap codex next            # switch Codex to whichever account has the most r
 
 ## Install
 
-You need [Rust](https://rustup.rs); the right toolchain installs itself on the first build.
-
 **macOS or Linux**
 
 ```sh
-git clone https://github.com/farhadzaidi/hotswap.git
-cd hotswap
-tools/install.sh
+curl -fsSL https://github.com/farhadzaidi/hotswap/releases/latest/download/install.sh | sh
 ```
 
-`tools/install.sh` builds hotswap, puts it at `~/.local/bin/hotswap`, sets up the hooks Claude Code and
-Codex run, starts the background service, and saves the login each app is using now. It ends by listing
-anything left for you to do. Run it again after you pull changes.
+The script downloads the latest release for your computer, checks it against the release's checksums, puts
+hotswap at `~/.local/bin/hotswap` (offering to add that folder to your `PATH`), and runs `hotswap install`,
+which sets up the hooks Claude Code and Codex run, starts the background service, and saves the login each
+app is using now. It ends by listing anything left for you to do. Run it again to update; it restarts the
+background service with the new version. To only put hotswap in place, pipe it to
+`sh -s -- --no-setup` instead.
+
+**Homebrew** (macOS or Linux)
+
+```sh
+brew install farhadzaidi/tap/hotswap
+mkdir -p ~/.local/bin && ln -sf "$(brew --prefix)/opt/hotswap/bin/hotswap" ~/.local/bin/hotswap
+hotswap install
+```
+
+Homebrew can't set hotswap up itself, and the hooks run hotswap from `~/.local/bin/hotswap`, which the
+second line links to Homebrew's copy. After `brew upgrade hotswap`, run `hotswap install` again to restart
+the background service with the new version.
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://github.com/farhadzaidi/hotswap/releases/latest/download/install.ps1 | iex
+```
+
+It puts `hotswap.exe` in `%LOCALAPPDATA%\Programs\hotswap`, adds that folder to your `Path`, and runs
+`hotswap install`. Run it again to update.
+
+**By hand**
+
+Download the archive for your system from [the latest release](https://github.com/farhadzaidi/hotswap/releases/latest),
+check it against `SHA256SUMS`, put `hotswap` at `~/.local/bin/hotswap` (`hotswap.exe` at
+`%LOCALAPPDATA%\Programs\hotswap\hotswap.exe` on Windows), where the hooks run it from, and run
+`hotswap install` from there. To build it from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 A switch moves running Claude Code sessions to another account, which Claude Code would stop with "This
 session belongs to another account". So `install` sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` in
 `~/.claude/settings.json`, and hotswap approves every move between your saved Claude Code accounts in
 `~/.claude.json`.
-
-**Windows**
-
-Build `hotswap.exe`, copy it to `%LOCALAPPDATA%\Programs\hotswap\hotswap.exe`, and run
-`hotswap install` from there.
 
 **Check that it worked**
 
@@ -135,7 +157,19 @@ hotswap uninstall           # removes the hooks and the background service
 hotswap uninstall --purge   # also deletes every saved login, the encryption key, and hotswap's files
 ```
 
-Each app keeps the login it's using at the time.
+Each app keeps the login it's using at the time. To remove hotswap itself too, run the uninstall script,
+which runs `hotswap uninstall` and then deletes the binary and the `PATH` line the install script added
+(add `_ --purge` after the closing parenthesis to purge):
+
+```sh
+/bin/bash -c "$(curl -fsSL https://github.com/farhadzaidi/hotswap/releases/latest/download/uninstall.sh)"
+```
+
+```powershell
+irm https://github.com/farhadzaidi/hotswap/releases/latest/download/uninstall.ps1 | iex
+```
+
+With Homebrew, run `hotswap uninstall`, delete `~/.local/bin/hotswap`, then `brew uninstall hotswap`.
 
 ## How it works
 

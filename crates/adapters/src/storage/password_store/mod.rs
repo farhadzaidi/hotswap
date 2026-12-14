@@ -87,7 +87,7 @@ impl PasswordItem {
     pub(crate) fn read(&self) -> Result<Option<Secret<Vec<u8>>>, PortError> {
         match &self.store {
             PasswordStore::Os if self.through_security_tool => self.with_security_tool(security_tool::read),
-            PasswordStore::Os => match self.os_entry()?.get_secret() {
+            PasswordStore::Os => match self.os_entry().and_then(|entry| entry.get_secret()) {
                 Ok(secret) => Ok(Some(Secret::new(secret))),
                 Err(os::Error::NoEntry) => Ok(None),
                 Err(error) => Err(describe(&error)),
@@ -110,7 +110,10 @@ impl PasswordItem {
             {
                 Ok(())
             }
-            PasswordStore::Os => self.os_entry()?.set_secret(secret).map_err(|error| describe(&error)),
+            PasswordStore::Os => self
+                .os_entry()
+                .and_then(|entry| entry.set_secret(secret))
+                .map_err(|error| describe(&error)),
             PasswordStore::Files(folder) => {
                 let file = self.file(folder)?;
                 if let Some(service) = file.parent() {
@@ -129,12 +132,14 @@ impl PasswordItem {
         }
     }
 
-    /// Removes the item, if there is one, and in the folder store any folder it leaves empty.
+    /// Removes the item, if there is one, and in the folder store any folder it leaves empty. An OS store
+    /// that isn't there or can't be reached holds no item, so there is nothing to remove; one that is there
+    /// and refuses fails.
     pub(crate) fn delete(&self) -> Result<(), PortError> {
         match &self.store {
             PasswordStore::Os if self.through_security_tool => self.with_security_tool(security_tool::delete),
-            PasswordStore::Os => match self.os_entry()?.delete_credential() {
-                Ok(()) | Err(os::Error::NoEntry) => Ok(()),
+            PasswordStore::Os => match self.os_entry().and_then(|entry| entry.delete_credential()) {
+                Ok(()) | Err(os::Error::NoEntry | os::Error::NoDefaultStore) => Ok(()),
                 Err(error) => Err(describe(&error)),
             },
             PasswordStore::Files(folder) => {
@@ -170,12 +175,12 @@ impl PasswordItem {
         work(&self.service, &self.account)
     }
 
-    fn os_entry(&self) -> Result<os::Entry, PortError> {
+    fn os_entry(&self) -> Result<os::Entry, os::Error> {
         // A unit test must never reach the user's real password store; this proves none does.
         #[cfg(test)]
         panic!("a unit test reached the OS password store for {}", self.service);
         #[cfg(not(test))]
-        os::entry(&self.service, &self.account).map_err(|error| describe(&error))
+        os::entry(&self.service, &self.account)
     }
 }
 

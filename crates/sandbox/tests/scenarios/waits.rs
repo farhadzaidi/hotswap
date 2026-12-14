@@ -120,12 +120,12 @@ async fn signing_in_to_a_new_account_with_room_wakes_the_sessions_waiting_at_the
     s.advance(mins(10)).await;
     assert_eq!(first.verdict(), None);
 
-    s.world.add_account(ANTHROPIC, "syed3");
+    s.world.add_account(ANTHROPIC, "spare");
     let sign_in = match s.start_sign_in(CODE).await {
         Ok(Outcome::SignInStarted { sign_in, .. }) => sign_in,
         other => panic!("expected a sign-in, got {other:?}"),
     };
-    s.world.sign_in(CODE, "syed3");
+    s.world.sign_in(CODE, "spare");
     let signed_in_at = s.world.now();
     assert!(matches!(s.finish_sign_in(&sign_in).await, Ok(Outcome::SignedIn { .. })));
 
@@ -133,10 +133,10 @@ async fn signing_in_to_a_new_account_with_room_wakes_the_sessions_waiting_at_the
     s.advance(secs(64)).await;
     assert_eq!(first.verdict(), None);
     s.advance(secs(1)).await;
-    assert_eq!(first.verdict(), Some(wake("syed3")));
-    assert_eq!(second.verdict(), Some(wake("syed3")));
+    assert_eq!(first.verdict(), Some(wake("spare")));
+    assert_eq!(second.verdict(), Some(wake("spare")));
     assert!(s.world.now() >= signed_in_at + secs(65));
-    assert_eq!(s.world.active_handle(CODE).as_deref(), Some("syed3"));
+    assert_eq!(s.world.active_handle(CODE).as_deref(), Some("spare"));
     assert!(s.logged_line("claude-code: the login changed, so 2 sessions waiting at the usage limit check again"));
 }
 
@@ -147,11 +147,11 @@ async fn a_new_login_made_in_claude_code_with_room_wakes_a_waiting_session() {
     out_until(&s, ANTHROPIC, "work", mins(120));
     let mut hook = s.start_hook(stop_failure("s1")).await;
 
-    s.world.add_account(ANTHROPIC, "syed3");
-    s.sign_in(CODE, "syed3").await;
+    s.world.add_account(ANTHROPIC, "spare");
+    s.sign_in(CODE, "spare").await;
     s.advance(secs(65)).await;
 
-    assert_eq!(hook.verdict(), Some(wake("syed3")));
+    assert_eq!(hook.verdict(), Some(wake("spare")));
 }
 
 #[tokio::test]
@@ -178,9 +178,9 @@ async fn a_new_login_that_is_out_too_leaves_the_wait_to_its_own_end() {
     out_until(&s, ANTHROPIC, "work", mins(120));
     let mut hook = s.start_hook(stop_failure("s1")).await;
 
-    s.world.add_account(ANTHROPIC, "syed3");
-    out_until(&s, ANTHROPIC, "syed3", mins(90));
-    s.sign_in(CODE, "syed3").await;
+    s.world.add_account(ANTHROPIC, "spare");
+    out_until(&s, ANTHROPIC, "spare", mins(90));
+    s.sign_in(CODE, "spare").await;
     s.advance(mins(5)).await;
     assert_eq!(hook.verdict(), None);
 

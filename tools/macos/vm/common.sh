@@ -18,9 +18,9 @@ if ! command -v tart >/dev/null; then
     exit 1
 fi
 
-# The other project's VM shares this host; a typo in HOTSWAP_MACOS_VM must never reach it.
-if [[ "$vm_name" == snappy-* ]]; then
-    echo "Refusing to manage $vm_name: it belongs to another project." >&2
+# Other Tart VMs may share this host; a typo in HOTSWAP_MACOS_VM must never reach one of them.
+if [[ "$vm_name" != hotswap-* ]]; then
+    echo "Refusing to manage $vm_name: the scripts manage only a VM whose name starts with hotswap-." >&2
     exit 1
 fi
 

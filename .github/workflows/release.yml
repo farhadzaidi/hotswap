@@ -1,0 +1,125 @@
+# Releases hotswap: run it from the Actions tab with a bump (or an exact version) and dry run
+# ticked to build and package everything with the next version without changing the
+# repository; unticked, once every build passes it commits "Release X.Y.Z" with the version
+# files, tags vX.Y.Z, and drafts a GitHub release with every archive, the install and uninstall
+# scripts, SHA256SUMS, and build provenance. Publishing the draft is left to a person, and
+# starts publish-homebrew.yml.
+#
+# The pipeline is ship's (github.com/farhadzaidi/ship): it installs each build's tools, sets
+# the version, packs the archives, and notarizes the macOS binary. docs/releasing/README.md
+# describes the whole process.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        options: [patch, minor, major, none]
+        default: patch
+      version:
+        description: Exact version, such as 1.0.0 (overrides the bump)
+        type: string
+        default: ""
+      dry-run:
+        description: Dry run (build and package, release nothing)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    uses: farhadzaidi/ship/.github/workflows/release.yml@023c9a6a8d95471f27a7c176049c5e9ee1c549b0 # v1
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    # Only the secrets ship's release workflow declares, rather than every secret the
+    # repository holds. RELEASE_TOKEN is optional: without it, the workflow's own token pushes.
+    # The installer certificate signs no file of hotswap's, but is passed like the others so
+    # one set of macOS secrets serves every project.
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_INSTALLER_CERTIFICATE_P12: ${{ secrets.MACOS_INSTALLER_CERTIFICATE_P12 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+    with:
+      app-name: hotswap
+      bump: ${{ inputs.bump }}
+      version: ${{ inputs.version }}
+      dry-run: ${{ inputs.dry-run }}
+      # Hotfixes release from a branch cut from the last tag.
+      release-branches: |
+        release/*
+      # Cargo.toml's [workspace.package] version is the source of truth; every crate takes it.
+      version-files: |
+        Cargo.toml
+        Cargo.lock
+      # A real release must be signed with the Developer ID identity and notarized. hotswap
+      # reads the Claude desktop app's safe-storage item in the Keychain as itself, and the
+      # Keychain's trust in a program follows its signature: a Developer ID signature stays
+      # the same across releases, so "Always Allow" lasts, where an ad hoc one changes with
+      # every build and macOS asks again after each update.
+      macos-require: application,notarization
+      # "rust": "file" installs the toolchain rust-toolchain.toml pins. The macOS build signs
+      # the binary itself (macos-signing imports the identity for it) and zips it for
+      # notarization; a bare binary can't be stapled, so Gatekeeper checks it online.
+      # Ubuntu 22.04's older glibc lets the Linux binaries run on more distributions.
+      # The archives gain LICENSE once the project has one.
+      build-matrix: |
+        [
+          {"name": "macos-universal", "runner": "macos-15", "rust": "file",
+           "rust-targets": ["aarch64-apple-darwin", "x86_64-apple-darwin"],
+           "macos-signing": true,
+           "build": "tools/macos/build-release.sh",
+           "archive": {"output": "hotswap-{version}-{platform}.tar.gz",
+                       "files": ["target/universal-apple-darwin/release/hotswap", "README.md"]},
+           "notarize": ["target/notarize/hotswap.zip"]},
+          {"name": "linux-x86_64", "runner": "ubuntu-22.04", "rust": "file",
+           "build": "cargo build --release --locked --package hotswap",
+           "archive": {"output": "hotswap-{version}-{platform}.tar.gz",
+                       "files": ["target/release/hotswap", "README.md"]}},
+          {"name": "linux-aarch64", "runner": "ubuntu-22.04-arm", "rust": "file",
+           "build": "cargo build --release --locked --package hotswap",
+           "archive": {"output": "hotswap-{version}-{platform}.tar.gz",
+                       "files": ["target/release/hotswap", "README.md"]}},
+          {"name": "windows-x64", "runner": "windows-latest", "rust": "file",
+           "build": "cargo build --release --locked --package hotswap",
+           "archive": {"output": "hotswap-{version}-{platform}.zip",
+                       "files": ["target/release/hotswap.exe", "README.md"]},
+           "summary": "hotswap.exe is unsigned, so SmartScreen may warn when it's downloaded with a browser."},
+          {"name": "windows-arm64", "runner": "windows-11-arm", "rust": "file",
+           "build": "cargo build --release --locked --package hotswap",
+           "archive": {"output": "hotswap-{version}-{platform}.zip",
+                       "files": ["target/release/hotswap.exe", "README.md"]},
+           "summary": "hotswap.exe is unsigned, so SmartScreen may warn when it's downloaded with a browser."}
+        ]
+      # The README's commands fetch these from the latest release.
+      extra-files: |
+        tools/install/install.sh
+        tools/install/install.ps1
+        tools/uninstall/uninstall.sh
+        tools/uninstall/uninstall.ps1
+      # Exactly these, and nothing else. SHA256SUMS isn't listed: ship writes it after this
+      # check, over every file here, and attaches it with them.
+      expected-files: |
+        hotswap-{version}-macos-universal.tar.gz
+        hotswap-{version}-linux-x86_64.tar.gz
+        hotswap-{version}-linux-aarch64.tar.gz
+        hotswap-{version}-windows-x64.zip
+        hotswap-{version}-windows-arm64.zip
+        install.sh
+        install.ps1
+        uninstall.sh
+        uninstall.ps1

@@ -397,7 +397,7 @@ mod tests {
             service: false,
             auto_swap_off: true,
             codex_hook_approved: true,
-            stops_at_logout: Some(String::from("syed")),
+            stops_at_logout: Some(String::from("tester")),
             ..first_install(&apps, vec![])
         });
         assert_eq!(
@@ -420,7 +420,7 @@ mod tests {
     fn keeping_the_service_running_while_logged_out_is_an_optional_note_after_the_steps() {
         let apps = apps(None);
         let lines = installed(&Installed {
-            stops_at_logout: Some(String::from("syed")),
+            stops_at_logout: Some(String::from("tester")),
             ..first_install(&apps, vec![])
         });
         assert_eq!(
@@ -428,7 +428,7 @@ mod tests {
             [
                 "",
                 "Optional: to keep switching while you're logged out (over SSH, say), run sudo loginctl \
-                 enable-linger syed",
+                 enable-linger tester",
             ]
         );
     }

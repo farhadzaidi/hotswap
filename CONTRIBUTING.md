@@ -41,8 +41,8 @@ workspace splits it into crates:
 | `crates/adapters` | Everything that touches the outside world: files, the encrypted vault, the OS password store, the apps' logins, the HTTP calls, processes, file watching, the background service. |
 | `crates/hotswap` | The binary itself: the command line, the hook client, the daemon's socket, `install`, `doctor`. |
 | `crates/sandbox` | Fakes of the outside world, fake Anthropic and OpenAI servers, stand-ins for `claude` and `codex`, the scenario tests, and the `sandbox` tool. |
-| `tools/` | The check scripts, `install.sh`, and the test-machine scripts. |
-| `docs/` | [spec.md](docs/spec.md) (what hotswap does, rule by rule), [architecture.md](docs/architecture.md) (how it's built), [api.md](docs/api.md) (the daemon's API, for apps that build on it), and [testing.md](docs/testing.md) (the test layers). |
+| `tools/` | The check scripts, `install.sh` (a build of your own), the release's install and uninstall scripts in `install/` and `uninstall/`, the release's macOS build in `macos/build-release.sh`, and the test-machine scripts. |
+| `docs/` | [spec.md](docs/spec.md) (what hotswap does, rule by rule), [architecture.md](docs/architecture.md) (how it's built), [api.md](docs/api.md) (the daemon's API, for apps that build on it), [testing.md](docs/testing.md) (the test layers), and [releasing/](docs/releasing/README.md) (cutting a release and publishing to Homebrew). |
 
 ## Sending a change
 
@@ -214,8 +214,8 @@ the download is a tenth the size.
 
 `hotswap-macos`, a Tart clone of `ghcr.io/cirruslabs/macos-sequoia-base:latest` (macOS 15), which logs
 `admin` on to the desktop at boot and has `sudo` without a password. Tart keeps its disk; the SSH key is in
-`~/VMs/hotswap-macos` (`HOTSWAP_MACOS_VM_DIR`). The scripts refuse a VM name that starts with `snappy-`,
-which belongs to another project.
+`~/VMs/hotswap-macos` (`HOTSWAP_MACOS_VM_DIR`). The scripts manage only a VM whose name starts with
+`hotswap-`, so a typo in `HOTSWAP_MACOS_VM` can't reach another VM on the host.
 
 `tools/macos/vm/setup.sh` builds it once: it clones the image, puts the SSH key in through the guest
 agent, and runs `guest-setup.sh` inside, which keeps the screen awake.
@@ -233,6 +233,12 @@ Arguments go on to `hotswap install`, such as `--no-auto`. The build's output go
 
 Never run it, or any `hotswap` command, during development unless you mean to change your own setup. Use
 the sandbox instead.
+
+On Windows, build `hotswap.exe` with `cargo build --release`, copy it to
+`%LOCALAPPDATA%\Programs\hotswap\hotswap.exe`, and run `hotswap install` from there.
+
+This is for a build of your own. People who use hotswap install a release with the scripts in
+`tools/install/` (see [Releasing](docs/releasing/README.md)).
 
 ## Signing and the Keychain on macOS
 

@@ -407,20 +407,20 @@ mod tests {
     fn a_sign_in_to_an_out_account_says_what_hotswap_did_after_saving_it() {
         let outcome = Outcome::SignedIn {
             app: api::App::ClaudeCode,
-            account: account("syed3", usage(100.0, 1.0)),
+            account: account("spare", usage(100.0, 1.0)),
             new_account: true,
             warnings: vec![],
             out: Some(SignedInOut {
                 back_at: None,
                 then: AfterSignedInOut::Switched { to: id("work") },
-                message: "claude-code: syed3 is out until 3:40 PM, so hotswap switched to work".into(),
+                message: "claude-code: spare is out until 3:40 PM, so hotswap switched to work".into(),
             }),
         };
         assert_eq!(
             text(&outcome, now(), &TimeZone::UTC).lines,
             [
-                "claude-code: saved syed3",
-                "claude-code: syed3 is out until 3:40 PM, so hotswap switched to work"
+                "claude-code: saved spare",
+                "claude-code: spare is out until 3:40 PM, so hotswap switched to work"
             ]
         );
     }
