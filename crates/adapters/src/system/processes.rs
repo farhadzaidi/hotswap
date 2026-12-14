@@ -89,18 +89,56 @@ fn env_var(process: &Process, name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Set for the quiet process, which the test below reads.
+    const QUIET_VAR: &str = "HOTSWAP_TEST_QUIET_PROCESS";
+
+    /// Says it is ready, then waits until its standard input closes: a process whose memory stays still.
+    #[test]
+    #[ignore = "started by the test below"]
+    fn a_quiet_process() {
+        use std::io::Read as _;
+
+        if std::env::var_os(QUIET_VAR).is_none() {
+            return;
+        }
+        println!("ready");
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+    }
+
     #[tokio::test]
-    async fn this_process_has_its_starting_environment_and_a_process_that_does_not_exist_has_none() {
-        let pid = std::process::id();
-        // Every test process starts with a PATH; reading it touches nothing.
-        assert!(OsProcesses.starting_env_var(pid, "PATH").await.unwrap().is_some());
-        assert_eq!(
-            OsProcesses
-                .starting_env_var(pid, "HOTSWAP_SURELY_UNSET_VAR")
-                .await
-                .unwrap(),
-            None
-        );
+    async fn a_process_has_its_starting_environment_and_a_process_that_does_not_exist_has_none() {
+        use std::io::BufRead as _;
+        use std::process::{Command, Stdio};
+
+        // Another process, waiting: on Windows the environment is read out of the process's memory, which a
+        // busy process such as this test runner changes meanwhile.
+        let mut quiet = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "system::processes::tests::a_quiet_process",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(QUIET_VAR, "set")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(quiet.stdout.take().unwrap()).lines();
+        while !lines.next().unwrap().unwrap().ends_with("ready") {}
+        let pid = quiet.id();
+
+        let set = OsProcesses.starting_env_var(pid, QUIET_VAR).await.unwrap();
+        let unset = OsProcesses
+            .starting_env_var(pid, "HOTSWAP_SURELY_UNSET_VAR")
+            .await
+            .unwrap();
+        drop(quiet.stdin.take());
+        quiet.wait().unwrap();
+
+        assert_eq!(set.as_deref(), Some("set"));
+        assert_eq!(unset, None);
         assert_eq!(OsProcesses.starting_env_var(u32::MAX - 1, "PATH").await.unwrap(), None);
     }
 
