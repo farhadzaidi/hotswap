@@ -295,10 +295,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = config_file(dir.path(), "{}");
         fs::create_dir(lock_folder(&path)).unwrap();
+        // A lock this new must not count as stale, however long a busy machine holds this test back.
+        let held = LockTiming {
+            stale: Duration::from_secs(120),
+            ..QUICK
+        };
         let started = Instant::now();
-        let error = update(&path, &set_a, IfMissing::Leave, QUICK).unwrap_err();
+        let error = update(&path, &set_a, IfMissing::Leave, held).unwrap_err();
         assert!(matches!(error, ConfigError::Locked(_)), "{error}");
-        assert!(started.elapsed() >= QUICK.wait);
+        assert!(started.elapsed() >= held.wait);
         assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
         assert!(lock_folder(&path).is_dir(), "another holder's lock stays");
     }
@@ -313,8 +318,15 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
             fs::remove_dir(&lock).unwrap();
         });
+        // Only the release ends the wait: a busy machine can hold the holder back for longer than a short
+        // limit, and the lock must not count as stale meanwhile.
+        let patient = LockTiming {
+            wait: Duration::from_secs(60),
+            stale: Duration::from_secs(120),
+            poll: Duration::from_millis(10),
+        };
         assert_eq!(
-            update(&path, &set_a, IfMissing::Leave, QUICK).unwrap(),
+            update(&path, &set_a, IfMissing::Leave, patient).unwrap(),
             ConfigUpdate::Updated
         );
         holder.join().unwrap();
