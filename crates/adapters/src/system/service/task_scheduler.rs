@@ -1,6 +1,6 @@
 //! Windows: a Task Scheduler task that runs at the user's logon.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hotswap_core::paths::HOTSWAP_HOME_VAR;
 use hotswap_core::setup::ServiceState;
@@ -17,6 +17,12 @@ const TASK: &str = "hotswap";
 /// The copy of the logon task's definition that marks it as installed.
 const TASK_DEFINITION: &str = "logon-task.xml";
 
+/// Where Task Scheduler keeps each task's file, named by the task, under the Windows folder.
+const TASKS_FOLDER: &str = r"System32\Tasks";
+
+/// The Windows folder when `SystemRoot` isn't set.
+const DEFAULT_SYSTEM_ROOT: &str = r"C:\Windows";
+
 /// A Task Scheduler task that runs the daemon at the user's logon, in the user's own session, where the
 /// daemon can reach Credential Manager. A copy of the task's definition under the home folder marks it as
 /// installed, as the other OSes' service files do.
@@ -30,6 +36,8 @@ pub struct TaskScheduler {
     user: Option<String>,
     /// This home's `HOTSWAP_HOME`. A moved home never has the task.
     moved_to: Option<PathBuf>,
+    /// Where Task Scheduler keeps the tasks' files.
+    tasks_folder: PathBuf,
 }
 
 impl TaskScheduler {
@@ -45,7 +53,17 @@ impl TaskScheduler {
             name: task_name(user.as_deref()),
             user,
             moved_to: env.folders.moved_to.clone(),
+            tasks_folder: Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| DEFAULT_SYSTEM_ROOT.into()))
+                .join(TASKS_FOLDER),
         }
+    }
+
+    /// Whether Task Scheduler has no file for the task. `schtasks` fails the same way for a missing task
+    /// and a refusal, and says which only in the display language; a missing file reads the same in every
+    /// language. A user can't list the tasks' folder, but can look up a task of their own in it.
+    fn task_file_is_missing(&self) -> bool {
+        std::fs::symlink_metadata(self.tasks_folder.join(&self.name))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     }
 
     fn installation(&self) -> Installation {
@@ -94,8 +112,8 @@ impl BackgroundService for TaskScheduler {
         // Ending fails when the task isn't running, and a daemon it leaves running is stopped after this.
         let _ = schtasks(&["/end", "/tn", &self.name]);
         unless_gone(schtasks(&["/delete", "/tn", &self.name, "/f"]), || {
-            command::output("schtasks", &["/query", "/tn", &self.name])
-                .is_ok_and(|queried| !queried.status.success() && no_such_task(&queried.stderr))
+            command::output("schtasks", &["/query", "/tn", &self.name]).is_ok_and(|queried| !queried.status.success())
+                && self.task_file_is_missing()
         })?;
         files::remove_optional(&self.definition).map_err(io_error("remove the logon task's definition"))
     }
@@ -107,15 +125,6 @@ impl BackgroundService for TaskScheduler {
 
 fn schtasks(args: &[&str]) -> Result<(), PortError> {
     command::run("schtasks", args).map(drop)
-}
-
-/// Whether `schtasks /query`'s error output says there is no such task. It exits 1 for every failure, a
-/// refusal too, so only its message tells them apart. The message is Windows' own for a missing file, in
-/// English; in another language a missing task reads as unknown, so `uninstall` fails and keeps the
-/// task's definition rather than guess.
-fn no_such_task(stderr: &[u8]) -> bool {
-    const NOT_FOUND: &str = "The system cannot find the file specified.";
-    String::from_utf8_lossy(stderr).contains(NOT_FOUND)
 }
 
 /// The task's name: the service's, with the user's, since every user's tasks share one folder.
@@ -270,7 +279,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn task_scheduler_keeps_the_definition_when_it_cant_tell_whether_the_task_was_removed() {
+    fn task_scheduler_keeps_the_definition_when_the_task_is_still_there_after_a_refused_delete() {
         with_fake_commands(
             &[(
                 "schtasks",
@@ -283,7 +292,10 @@ mod tests {
                 esac"#,
             )],
             |home| {
-                let task = TaskScheduler::new(&env_at(home, false));
+                let mut task = TaskScheduler::new(&env_at(home, false));
+                task.tasks_folder = home.join("Tasks");
+                std::fs::create_dir(&task.tasks_folder).unwrap();
+                std::fs::write(task.tasks_folder.join("hotswap"), b"").unwrap();
                 files::create_private_dir(task.definition.parent().unwrap()).unwrap();
                 files::write_atomic(&task.definition, &utf16_file(&task_xml(&spec(), "jo")), Owner::Private).unwrap();
 
@@ -296,34 +308,29 @@ mod tests {
                 assert_eq!(
                     (result.is_err(), task.definition.is_file()),
                     (true, true),
-                    "a denied query cannot confirm absence"
+                    "the task's file is still there"
                 );
             },
         );
     }
 
-    #[test]
-    fn only_schtaskss_missing_file_message_says_there_is_no_such_task() {
-        assert!(no_such_task(b"ERROR: The system cannot find the file specified.\r\n"));
-        assert!(!no_such_task(b"ERROR: Access is denied.\r\n"));
-        assert!(!no_such_task(b""));
-    }
-
     #[cfg(unix)]
     #[test]
-    fn task_scheduler_removes_the_definition_when_schtasks_answers_there_is_no_such_task() {
+    fn task_scheduler_removes_the_definition_when_the_task_is_gone_whatever_language_schtasks_says_it_in() {
         with_fake_commands(
             &[(
                 "schtasks",
                 r#"case "$*" in
                     "/end /tn hotswap"|"/delete /tn hotswap /f"|"/query /tn hotswap")
-                        printf 'ERROR: The system cannot find the file specified.\r\n' >&2
+                        printf 'FEHLER: Das System kann den angegebenen Pfad nicht finden.\r\n' >&2
                         exit 1 ;;
                     *) exit 99 ;;
                 esac"#,
             )],
             |home| {
-                let task = TaskScheduler::new(&env_at(home, false));
+                let mut task = TaskScheduler::new(&env_at(home, false));
+                task.tasks_folder = home.join("Tasks");
+                std::fs::create_dir(&task.tasks_folder).unwrap();
                 files::create_private_dir(task.definition.parent().unwrap()).unwrap();
                 files::write_atomic(&task.definition, &utf16_file(&task_xml(&spec(), "jo")), Owner::Private).unwrap();
 

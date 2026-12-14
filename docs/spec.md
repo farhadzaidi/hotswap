@@ -1819,7 +1819,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
     manager can't remove it, `uninstall` fails with `couldn't remove the background service: <reason>`
     and keeps the service's file, so running it again finishes the job, unless the service manager
     answers that it has no such service. A lookup that fails another way, such as one that is refused,
-    doesn't count as that answer. A daemon of another version can't be asked to stop, so `uninstall` names
+    doesn't count as that answer. On Windows, `schtasks` fails the same way for both and says which only
+    in the display language, so there the answer is a failed lookup with no file for the task in Task
+    Scheduler's folder, which reads the same in every language. A daemon of another version can't be asked to stop, so `uninstall` names
     the command that stops it: `pkill -f 'hotswap daemon'`, or on Windows `taskkill /f /im hotswap.exe`.
     A daemon that answers that it is stopping, or closes the connection without answering, as one the
     service manager is stopping does, is already stopping, so `uninstall` waits for it to end and goes on.
