@@ -1,6 +1,6 @@
 # Updates the Homebrew formula in farhadzaidi/homebrew-tap when a release is published, from
 # packaging/homebrew/hotswap.rb.template, with ship's workflow. It pushes only when the
-# PACKAGE_PUBLISHING_TOKEN secret is set. Run it by hand to retry, or as a dry run, which
+# TAP_TOKEN secret is set. Run it by hand to retry, or as a dry run, which
 # renders and checks the formula and pushes nothing. docs/releasing/package-managers.md covers it.
 name: Publish to Homebrew
 
@@ -28,7 +28,7 @@ jobs:
       contents: read
       id-token: write
     secrets:
-      TAP_TOKEN: ${{ secrets.PACKAGE_PUBLISHING_TOKEN }}
+      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
     with:
       tag: ${{ github.event.release.tag_name || inputs.tag }}
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}

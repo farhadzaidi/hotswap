@@ -8,7 +8,7 @@ When you publish a release, the **Publish to Homebrew** workflow (`.github/workf
 updates the formula `hotswap` in `farhadzaidi/homebrew-tap`. It calls
 [ship](https://github.com/farhadzaidi/ship)'s `publish-homebrew.yml`, which renders the formula from
 `packaging/homebrew/hotswap.rb.template` and the release's `SHA256SUMS`, checks it with `brew style` and
-`brew audit`, and pushes `Formula/hotswap.rb` with the `PACKAGE_PUBLISHING_TOKEN` secret. Without the
+`brew audit`, and pushes `Formula/hotswap.rb` with the `TAP_TOKEN` secret. Without the
 secret, it renders and checks the formula, then skips publishing, with a notice that names the secret.
 
 ## The formula
@@ -39,7 +39,7 @@ project that publishes to the tap uses:
 1. GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new
    token. **Repository access:** only `farhadzaidi/homebrew-tap`. **Permissions:** Contents, read and
    write. Expiration up to a year; note the date, since publishing stops when it expires.
-2. Save it as a secret of this repository: `gh secret set PACKAGE_PUBLISHING_TOKEN -R farhadzaidi/hotswap`.
+2. Save it as a secret of this repository: `gh secret set TAP_TOKEN -R farhadzaidi/hotswap`.
 
 ## How it runs
 
