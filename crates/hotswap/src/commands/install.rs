@@ -37,6 +37,8 @@ pub enum InstallError {
     Program(#[from] ProgramPathError),
     #[error("couldn't set up the background service: {0}")]
     Service(#[source] PortError),
+    #[error("couldn't remove the background service: {0}")]
+    ServiceRemoval(#[source] PortError),
     #[error("couldn't delete hotswap's files: {0}")]
     Purge(#[source] PortError),
     #[error("couldn't read hotswap's settings ({file}), so nothing was deleted: {source}")]
@@ -227,7 +229,7 @@ fn remove_service(service: &impl BackgroundService) -> Result<bool, InstallError
     if !service.is_installed() {
         return Ok(false);
     }
-    service.uninstall().map_err(InstallError::Service)?;
+    service.uninstall().map_err(InstallError::ServiceRemoval)?;
     Ok(true)
 }
 
@@ -257,9 +259,10 @@ mod tests {
 
     use super::*;
 
-    /// A service manager that only counts removals.
+    /// A service manager that only counts removals, and refuses them when `refuses` is set.
     struct Fake {
         installed: bool,
+        refuses: bool,
         removed: Cell<u32>,
     }
 
@@ -278,6 +281,9 @@ mod tests {
 
         fn uninstall(&self) -> Result<(), PortError> {
             self.removed.set(self.removed.get() + 1);
+            if self.refuses {
+                return Err(PortError::new("launchctl failed (exit status: 5): Input/output error"));
+            }
             Ok(())
         }
 
@@ -290,15 +296,31 @@ mod tests {
     fn the_service_manager_is_asked_to_remove_only_an_installed_service() {
         let absent = Fake {
             installed: false,
+            refuses: false,
             removed: Cell::new(0),
         };
         assert!(!remove_service(&absent).unwrap());
         assert_eq!(absent.removed.get(), 0);
         let present = Fake {
             installed: true,
+            refuses: false,
             removed: Cell::new(0),
         };
         assert!(remove_service(&present).unwrap());
         assert_eq!(present.removed.get(), 1);
+    }
+
+    #[test]
+    fn a_service_the_service_manager_wont_remove_fails_uninstall_saying_so() {
+        let refusing = Fake {
+            installed: true,
+            refuses: true,
+            removed: Cell::new(0),
+        };
+        let error = remove_service(&refusing).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "couldn't remove the background service: launchctl failed (exit status: 5): Input/output error"
+        );
     }
 }
