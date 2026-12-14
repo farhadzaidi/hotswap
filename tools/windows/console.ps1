@@ -16,7 +16,9 @@ $createOrUpdate = 6
 $notYetRun = 0x41303           # SCHED_S_TASK_HAS_NOT_RUN
 $running = 4                   # TASK_STATE_RUNNING
 
-$log = Join-Path $env:TEMP "hotswap-console-$([guid]::NewGuid()).log"
+# An SSH session's TEMP can be a short 8.3 path (a profile folder with a space), which Windows
+# PowerShell's Remove-Item refuses; GetTempPath gives the long one.
+$log = Join-Path ([IO.Path]::GetTempPath()) "hotswap-console-$([guid]::NewGuid()).log"
 $scheduler = New-Object -ComObject Schedule.Service
 $scheduler.Connect()
 $folder = $scheduler.GetFolder('\')
@@ -45,6 +47,7 @@ finally {
 }
 if (Test-Path $log) {
     Get-Content -Encoding UTF8 $log
-    Remove-Item $log
+    # After `hotswap uninstall`, the PowerShell that removes the install folder can hold the log a while.
+    Remove-Item $log -ErrorAction SilentlyContinue
 }
 exit $result
