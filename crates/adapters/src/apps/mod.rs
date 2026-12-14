@@ -213,10 +213,28 @@ mod tests {
         let bundle = dir.path().join("Stand-in.app");
         let main = bundle.join("Contents/MacOS");
         std::fs::create_dir_all(&main).unwrap();
-        let app = AppProcess::claude_desktop(Some(bundle));
+        let app = AppProcess::claude_desktop(Some(bundle.clone()));
         assert!(!app.is_running().await.unwrap());
 
         std::fs::copy("/bin/sleep", main.join("stand-in")).unwrap();
+        // A whole, signed bundle: a copied program alone breaks its signature, and macOS then calls the
+        // bundle damaged in a dialog on the desktop when the test asks about its windows.
+        std::fs::write(
+            bundle.join("Contents/Info.plist"),
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>"#,
+                "<key>CFBundleExecutable</key><string>stand-in</string>",
+                "<key>CFBundleIdentifier</key><string>dev.hotswap.test.stand-in</string>",
+                "<key>CFBundlePackageType</key><string>APPL</string></dict></plist>",
+            ),
+        )
+        .unwrap();
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&bundle)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{}", String::from_utf8_lossy(&signed.stderr));
         let mut process = std::process::Command::new(main.join("stand-in"))
             .arg("30")
             .spawn()
