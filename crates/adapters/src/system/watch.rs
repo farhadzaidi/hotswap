@@ -257,6 +257,35 @@ impl Paths {
         }
     }
 
+    /// The files the watch reports that exist now, as the watch names them: for a tree, every file below it.
+    fn existing_files(&self) -> Vec<PathBuf> {
+        match &self.scope {
+            Scope::Files(files) => files
+                .iter()
+                .filter(|(file, _)| file.is_file())
+                .map(|(_, named)| named.clone())
+                .collect(),
+            Scope::Tree(folder) => {
+                let mut found = Vec::new();
+                let mut folders = vec![folder.clone()];
+                while let Some(folder) = folders.pop() {
+                    // A folder removed meanwhile has nothing left to report.
+                    let Ok(entries) = std::fs::read_dir(&folder) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        match entry.file_type() {
+                            Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                            Ok(kind) if kind.is_file() => found.push(entry.path()),
+                            _ => {}
+                        }
+                    }
+                }
+                found
+            }
+        }
+    }
+
     /// Each target where it exists, or else its nearest folder that does. On Windows a watch on a folder
     /// that is removed ends without an event, so the folder above an existing target is watched too, where
     /// the removal shows.
@@ -480,10 +509,20 @@ impl Watch {
                     relay.report(now);
                 }
             }
-            Report::Written(batch) if is_write(event.kind) => {
-                batch.add(reported.map(|path| self.paths.named(path)), now);
+            Report::Written(batch) => {
+                let written: Vec<PathBuf> = if is_write(event.kind) {
+                    reported.map(|path| self.paths.named(path)).collect()
+                } else {
+                    Vec::new()
+                };
+                batch.add(written, now);
+                // A file written in a new place before its watch began there made no event of its own, and
+                // may be all that is written, as a rollout that ends at a limit. The new watch is already on,
+                // so a write after this look is heard.
+                if moved {
+                    batch.add(self.paths.existing_files(), now);
+                }
             }
-            Report::Written(_) => {}
         }
     }
 }
@@ -971,21 +1010,12 @@ mod tests {
 
         let day = sessions.join("2026/11/13");
         fs::create_dir_all(&day).unwrap();
-        settle().await;
         let rollout = day.join("rollout-a.jsonl");
-        // The watch moves onto the new folder only once it hears the folder made, and a write before the
-        // move makes no event. Codex writes a rollout a line at a time, so a later line is heard.
-        let heard = async {
-            loop {
-                append(&rollout, "{}");
-                let wait = tokio::time::timeout(QUIET * 2, written(&mut events, &rollout));
-                if matches!(wait.await, Ok(true)) {
-                    return;
-                }
-            }
-        };
+        // Written once, right after its folders, before the watch can have moved onto them, as a turn that
+        // ends at a limit writes its rollout and nothing after.
+        append(&rollout, "{}");
 
-        assert!(tokio::time::timeout(Duration::from_secs(10), heard).await.is_ok());
+        assert!(written(&mut events, &rollout).await);
     }
 
     /// The next transcripts the engine hears were written, within a few seconds.
