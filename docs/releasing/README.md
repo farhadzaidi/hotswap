@@ -89,9 +89,9 @@ by them.
 
 | File | What it is |
 | --- | --- |
-| `hotswap-{v}-macos-universal.tar.gz` | The universal binary, signed and notarized, the README, LICENSE, and THIRD-PARTY-NOTICES.md (the dependencies' licences), in a folder named like the archive |
-| `hotswap-{v}-linux-x86_64.tar.gz`, `hotswap-{v}-linux-aarch64.tar.gz` | The Linux binary, the README, LICENSE, and THIRD-PARTY-NOTICES.md, the same way |
-| `hotswap-{v}-windows-x64.zip`, `hotswap-{v}-windows-arm64.zip` | `hotswap.exe`, the README, LICENSE, and THIRD-PARTY-NOTICES.md, the same way |
+| `hotswap-{v}-macos-universal.tar.gz` | The universal binary, signed and notarized, the README, LICENSE, NOTICE (the licence's additional terms), and THIRD-PARTY-NOTICES.md (the dependencies' licences), in a folder named like the archive |
+| `hotswap-{v}-linux-x86_64.tar.gz`, `hotswap-{v}-linux-aarch64.tar.gz` | The Linux binary, the README, LICENSE, NOTICE, and THIRD-PARTY-NOTICES.md, the same way |
+| `hotswap-{v}-windows-x64.zip`, `hotswap-{v}-windows-arm64.zip` | `hotswap.exe`, the README, LICENSE, NOTICE, and THIRD-PARTY-NOTICES.md, the same way |
 | `install.sh`, `install.ps1` | The install scripts, which the download page runs from the latest release |
 | `uninstall.sh`, `uninstall.ps1` | The uninstall scripts, which the README points to |
 | `SHA256SUMS` | The SHA-256 of every file above |

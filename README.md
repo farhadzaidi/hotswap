@@ -8,7 +8,7 @@
 </p>
 <p>
   <a href="https://github.com/farhadzaidi/hotswap/releases/latest"><img src="https://img.shields.io/github/v/release/farhadzaidi/hotswap" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
 </p>
 </div>
 
@@ -82,4 +82,4 @@ hotswap keeps everything on your computer and talks only to Anthropic's and Open
 
 ## License
 
-MIT, in [LICENSE](LICENSE). The licences of the libraries it's built from are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+GNU GPL v3 or later, in [LICENSE](LICENSE). Forks are welcome under a name of their own, keeping the author credit; [NOTICE](NOTICE) has these additional terms. The licences of the libraries it's built from are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

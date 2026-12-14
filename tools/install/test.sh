@@ -66,7 +66,7 @@ make_release() {
     top="hotswap-$version-linux-$machine"
     mkdir -p "$scratch/tree/$top"
     cp "$scratch/hotswap-$version" "$scratch/tree/$top/hotswap"
-    cp "$root/README.md" "$root/LICENSE" "$root/THIRD-PARTY-NOTICES.md" "$scratch/tree/$top/"
+    cp "$root/README.md" "$root/LICENSE" "$root/NOTICE" "$root/THIRD-PARTY-NOTICES.md" "$scratch/tree/$top/"
     tar -czf "$folder/$top.tar.gz" -C "$scratch/tree" "$top"
     : >"$folder/hotswap-$version-macos-universal.tar.gz"
     (cd "$folder" && sha256sum -- * >SHA256SUMS)

@@ -13,7 +13,7 @@ class Hotswap < Formula
   desc "Run coding agents across several accounts and never get stopped by a usage limit"
   homepage "https://farhadzaidi.github.io/hotswap/"
   version "@VERSION@"
-  license "MIT"
+  license "GPL-3.0-or-later"
 
   livecheck do
     url :stable

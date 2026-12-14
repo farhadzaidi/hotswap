@@ -51,6 +51,9 @@ Work on a branch, run the checks for every OS your change touches (below), and o
 `main`. Keep one commit per logical change, with a message that says what changed and why. A change in
 behavior updates [docs/spec.md](docs/spec.md) in the same pull request.
 
+Contributions are accepted under hotswap's licence, GPL-3.0-or-later with the additional terms in
+[NOTICE](NOTICE), and you keep the copyright in yours. There's no contributor agreement to sign.
+
 ## Toolchain
 
 - **Rust:** stable, edition 2024, pinned in `rust-toolchain.toml`. `rustup` installs it on first use.
@@ -106,9 +109,9 @@ needs its examples changed too.
 ## Third-party notices
 
 `THIRD-PARTY-NOTICES.md` holds the licences of the crates the released binary is built from, and ships in
-every release archive beside LICENSE. `cargo-about` writes it from `about.toml` (the accepted licences and
-the release's targets) and the template `about.hbs`. CI fails when it is out of date, so whenever
-`Cargo.lock` changes, rewrite it and check it in with the change:
+every release archive beside LICENSE and NOTICE. `cargo-about` writes it from `about.toml` (the accepted
+licences and the release's targets) and the template `about.hbs`. CI fails when it is out of date, so
+whenever `Cargo.lock` changes, rewrite it and check it in with the change:
 
 ```sh
 cargo fetch --locked
