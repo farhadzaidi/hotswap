@@ -223,7 +223,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
             Write-Line "Setting $AppName up with $AppName install..."
             & $program install
             if ($LASTEXITCODE -ne 0) {
-                throw "$AppName is in place, but $AppName install didn't finish. Run $AppName install again once you've fixed what it said."
+                throw "$AppName is installed, but setup didn't finish; see the message above."
             }
         }
     } catch {

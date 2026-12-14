@@ -239,7 +239,7 @@ set_up() {
     fi
     say "Setting $app_name up with $app_command install…"
     "$program" install </dev/null ||
-        fail "$app_name is in place, but $app_command install didn't finish. Run $app_command install again once you've fixed what it said."
+        fail "$app_name is installed, but setup didn't finish; see the message above."
 }
 
 cleanup() {

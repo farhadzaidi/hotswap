@@ -289,6 +289,7 @@ said="$(sh "$scratch/install-as-published.sh" </dev/null 2>&1)" || status=$?
 printf '%s\n' "$said" >>"$out/output.log"
 ((status != 0)) || fail "no systemd: install exited 0"
 says "hotswap: couldn't set up the background service: this system has no systemd user service manager (no systemctl), so hotswap can't keep switching in the background; hotswap needs systemd and doesn't fit a system without it" "no systemd"
+says "hotswap is installed, but setup didn't finish; see the message above." "no systemd"
 [ ! -e "$HOME/.config/systemd/user/hotswap.service" ] || fail "no systemd: install wrote a unit"
 uninstall
 ((status == 0)) || fail "uninstall without systemd exited $status: $said"
