@@ -103,7 +103,7 @@ impl Credentials {
     }
 
     fn write(&self, credentials: &Object) -> Result<(), PortError> {
-        let bytes = Secret::new(json::to_bytes(credentials));
+        let bytes = Secret::new(json::to_bytes(credentials).map_err(json::unwritable("Claude Code's credentials"))?);
         match self {
             Credentials::Item(item) => item.write(bytes.expose()),
             Credentials::File(path) => {
@@ -126,16 +126,25 @@ impl AppFiles for ClaudeCodeFiles {
             return Ok(None);
         };
         let mut login = LoginParts::new();
-        login.insert(part::OAUTH, json::to_bytes(oauth));
+        login.insert(
+            part::OAUTH,
+            json::to_bytes(oauth).map_err(json::unwritable(part::OAUTH))?,
+        );
         let enrollment: Object = ENROLLMENT
             .iter()
             .filter_map(|&key| Some((key.to_owned(), credentials.get(key)?.clone())))
             .collect();
         if !enrollment.is_empty() {
-            login.insert(part::ENROLLMENT, json::to_bytes(&enrollment));
+            login.insert(
+                part::ENROLLMENT,
+                json::to_bytes(&enrollment).map_err(json::unwritable(part::ENROLLMENT))?,
+            );
         }
         if let Some(account) = self.read_claude_json()?.as_ref().and_then(|config| config.get(ACCOUNT)) {
-            login.insert(part::ACCOUNT, json::to_bytes(account));
+            login.insert(
+                part::ACCOUNT,
+                json::to_bytes(account).map_err(json::unwritable(part::ACCOUNT))?,
+            );
         }
         Ok(Some(login))
     }
@@ -270,11 +279,11 @@ mod tests {
             &json!({"zeta": 1, "oauthAccount": {"accountUuid": "old"}, "alpha": 2}),
         );
         let mut login = LoginParts::new();
-        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "new"})));
-        login.insert(part::ACCOUNT, json::to_bytes(&json!({"accountUuid": "new"})));
+        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "new"})).unwrap());
+        login.insert(part::ACCOUNT, json::to_bytes(&json!({"accountUuid": "new"})).unwrap());
         login.insert(
             part::ENROLLMENT,
-            json::to_bytes(&json!({"trustedDeviceToken": "new-dev"})),
+            json::to_bytes(&json!({"trustedDeviceToken": "new-dev"})).unwrap(),
         );
 
         slot(home.path()).write_active(&login).unwrap();
@@ -299,7 +308,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         write_json(&credentials(home.path()), &json!({"trustedDeviceToken": "dev"}));
         let mut login = LoginParts::new();
-        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "a"})));
+        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "a"})).unwrap());
         slot(home.path()).write_active(&login).unwrap();
         assert_eq!(read_json(&credentials(home.path()))["trustedDeviceToken"], "dev");
     }
@@ -311,9 +320,9 @@ mod tests {
         let mut login = LoginParts::new();
         login.insert(
             part::OAUTH,
-            json::to_bytes(&json!({"accessToken": "a", "scopes": ["s"]})),
+            json::to_bytes(&json!({"accessToken": "a", "scopes": ["s"]})).unwrap(),
         );
-        login.insert(part::ACCOUNT, json::to_bytes(&json!({"accountUuid": "u"})));
+        login.insert(part::ACCOUNT, json::to_bytes(&json!({"accountUuid": "u"})).unwrap());
         slot.write_active(&login).unwrap();
         assert!(slot.read_active().unwrap().unwrap().same_as(&login));
     }
@@ -324,7 +333,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let mut login = LoginParts::new();
-        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "a"})));
+        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "a"})).unwrap());
         slot(home.path()).write_active(&login).unwrap();
         let mode = fs::metadata(credentials(home.path())).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -350,8 +359,8 @@ mod tests {
 
     fn login_with_account() -> LoginParts {
         let mut login = LoginParts::new();
-        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "a"})));
-        login.insert(part::ACCOUNT, json::to_bytes(&json!({"accountUuid": "u"})));
+        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "a"})).unwrap());
+        login.insert(part::ACCOUNT, json::to_bytes(&json!({"accountUuid": "u"})).unwrap());
         login
     }
 
@@ -403,7 +412,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = PasswordStore::new(&Folders::moved_to(home.path().join("hs")), true);
         let mut login = LoginParts::new();
-        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "a"})));
+        login.insert(part::OAUTH, json::to_bytes(&json!({"accessToken": "a"})).unwrap());
 
         let env = Env {
             user: Some("someone".into()),

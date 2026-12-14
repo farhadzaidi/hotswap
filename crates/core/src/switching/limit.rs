@@ -51,13 +51,27 @@ pub struct LimitDecision {
 /// What happens to the account and the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// Keep the active account. A wake goes out once the settle time after the last switch has passed.
-    Stay { wake: bool },
+    /// Keep the active account, and wake the session once the settle time after the last switch has
+    /// passed.
+    Retry,
+    /// Keep the active account, and leave the session nothing to do.
+    Stay(Done),
     /// Switch, then wake once the settle time has passed.
     Switch { to: AccountKey },
     /// Every account is out: keep the session waiting until `until`, a little after the first account is
     /// back at `first_back`, and decide again.
     Wait { until: Timestamp, first_back: Timestamp },
+}
+
+/// Why a limit that keeps the active account leaves the session nothing to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Done {
+    AutoSwapOff,
+    TooFewAccounts,
+    /// The active login can't be identified, so a switch would lose it.
+    CannotSwitchSafely,
+    /// No other account has room, and none comes back soon enough to wait for.
+    NoAccountWithRoom,
 }
 
 /// Why the decision was made. Its text completes a log line such as `limit hit on work, staying: …`.
@@ -113,10 +127,10 @@ pub fn reads_usage(auto_swap: bool, saved_logins: usize) -> bool {
 /// switches at once, even right after another switch.
 pub fn decide(input: &LimitInput<'_>) -> LimitDecision {
     if !input.auto_swap {
-        return stay(false, Reason::AutoSwapOff);
+        return stay(Done::AutoSwapOff, Reason::AutoSwapOff);
     }
     if input.logins.len() < 2 {
-        return stay(false, Reason::TooFewAccounts);
+        return stay(Done::TooFewAccounts, Reason::TooFewAccounts);
     }
     let now = input.now;
     let Some(active) = input
@@ -134,7 +148,7 @@ pub fn decide(input: &LimitInput<'_>) -> LimitDecision {
 
     let settled_at = input.last_switch.map(|last| shift(last, input.settle));
     if settled_at.is_some_and(|settled| now < settled) {
-        return stay(true, Reason::StillOnPreviousLogin);
+        return retry(Reason::StillOnPreviousLogin);
     }
     let failures_since_settle = input
         .failures
@@ -151,10 +165,10 @@ pub fn decide(input: &LimitInput<'_>) -> LimitDecision {
             .flatten()
         {
             Some(to) => switch(input, to, Reason::FailedTwice),
-            None => stay(false, Reason::FailedTwiceNoOtherRoom),
+            None => stay(Done::NoAccountWithRoom, Reason::FailedTwiceNoOtherRoom),
         };
     }
-    stay(true, Reason::HasRoom)
+    retry(Reason::HasRoom)
 }
 
 fn switch_or_wait(input: &LimitInput<'_>, reason: Reason) -> LimitDecision {
@@ -178,7 +192,7 @@ fn switch_or_wait(input: &LimitInput<'_>, reason: Reason) -> LimitDecision {
                 Reason::EveryAccountOutTooLong
             },
         },
-        None => stay(false, Reason::EveryAccountOutTooLong),
+        None => stay(Done::NoAccountWithRoom, Reason::EveryAccountOutTooLong),
     }
 }
 
@@ -190,13 +204,20 @@ fn switch(input: &LimitInput<'_>, to: &Candidate, reason: Reason) -> LimitDecisi
         }
     } else {
         // Waking would only fail again on the same account.
-        stay(false, Reason::SwitchNotSafe)
+        stay(Done::CannotSwitchSafely, Reason::SwitchNotSafe)
     }
 }
 
-fn stay(wake: bool, reason: Reason) -> LimitDecision {
+fn retry(reason: Reason) -> LimitDecision {
     LimitDecision {
-        outcome: Outcome::Stay { wake },
+        outcome: Outcome::Retry,
+        reason,
+    }
+}
+
+fn stay(done: Done, reason: Reason) -> LimitDecision {
+    LimitDecision {
+        outcome: Outcome::Stay(done),
         reason,
     }
 }
@@ -270,13 +291,13 @@ mod tests {
     fn with_auto_swap_off_the_session_stays_without_a_wake() {
         let mut case = Case::new(vec![login("a", 100.0, 0.0), login("b", 0.0, 0.0)]);
         case.auto_swap = false;
-        assert_eq!(case.decide(), stay(false, Reason::AutoSwapOff));
+        assert_eq!(case.decide(), stay(Done::AutoSwapOff, Reason::AutoSwapOff));
     }
 
     #[test]
     fn with_one_saved_login_the_session_stays_without_a_wake() {
         let case = Case::new(vec![login("a", 100.0, 0.0)]);
-        assert_eq!(case.decide(), stay(false, Reason::TooFewAccounts));
+        assert_eq!(case.decide(), stay(Done::TooFewAccounts, Reason::TooFewAccounts));
     }
 
     #[test]
@@ -335,7 +356,7 @@ mod tests {
     fn a_switch_that_would_lose_the_active_login_is_a_stay_without_a_wake() {
         let mut case = Case::new(vec![login("a", 100.0, 0.0), login("b", 0.0, 0.0)]);
         case.can_switch = false;
-        assert_eq!(case.decide(), stay(false, Reason::SwitchNotSafe));
+        assert_eq!(case.decide(), stay(Done::CannotSwitchSafely, Reason::SwitchNotSafe));
     }
 
     #[test]
@@ -383,7 +404,7 @@ mod tests {
         let mut case = Case::new(vec![login("a", 20.0, 0.0), login("b", 0.0, 0.0)]);
         case.last_switch = Some(seconds_ago(20));
         let decision = case.decide();
-        assert_eq!(decision, stay(true, Reason::StillOnPreviousLogin));
+        assert_eq!(decision, retry(Reason::StillOnPreviousLogin));
         assert_eq!(
             decision.reason.to_string(),
             "the session was still on the previous login"
@@ -394,13 +415,13 @@ mod tests {
     fn a_first_failure_on_an_account_with_room_tries_again_at_once() {
         let mut case = Case::new(vec![login("a", 20.0, 0.0), login("b", 0.0, 0.0)]);
         case.last_switch = Some(seconds_ago(60));
-        assert_eq!(case.decide(), stay(true, Reason::HasRoom));
+        assert_eq!(case.decide(), retry(Reason::HasRoom));
     }
 
     #[test]
     fn unknown_usage_on_the_active_account_counts_as_room() {
         let case = Case::new(vec![unknown("a"), login("b", 0.0, 0.0)]);
-        assert_eq!(case.decide(), stay(true, Reason::HasRoom));
+        assert_eq!(case.decide(), retry(Reason::HasRoom));
     }
 
     #[test]
@@ -418,28 +439,31 @@ mod tests {
         let mut case = Case::new(vec![login("a", 20.0, 0.0), login("b", 0.0, 0.0)]);
         case.last_switch = Some(seconds_ago(60));
         case.failures = vec![failure("a", 50), failure("a", 0)];
-        assert_eq!(case.decide(), stay(true, Reason::HasRoom));
+        assert_eq!(case.decide(), retry(Reason::HasRoom));
     }
 
     #[test]
     fn failures_on_another_account_do_not_count() {
         let mut case = Case::new(vec![login("a", 20.0, 0.0), login("b", 0.0, 0.0)]);
         case.failures = vec![failure("b", 60), failure("a", 0)];
-        assert_eq!(case.decide(), stay(true, Reason::HasRoom));
+        assert_eq!(case.decide(), retry(Reason::HasRoom));
     }
 
     #[test]
     fn failures_older_than_an_hour_do_not_count() {
         let mut case = Case::new(vec![login("a", 20.0, 0.0), login("b", 0.0, 0.0)]);
         case.failures = vec![failure("a", 3600), failure("a", 0)];
-        assert_eq!(case.decide(), stay(true, Reason::HasRoom));
+        assert_eq!(case.decide(), retry(Reason::HasRoom));
     }
 
     #[test]
     fn a_second_failure_with_no_other_account_with_room_stays_without_a_wake() {
         let mut case = Case::new(vec![login("a", 20.0, 0.0), login("b", 100.0, 0.0)]);
         case.failures = vec![failure("a", 60), failure("a", 0)];
-        assert_eq!(case.decide(), stay(false, Reason::FailedTwiceNoOtherRoom));
+        assert_eq!(
+            case.decide(),
+            stay(Done::NoAccountWithRoom, Reason::FailedTwiceNoOtherRoom)
+        );
     }
 
     #[test]

@@ -101,19 +101,18 @@ impl PasswordItem {
     /// Creates the item or replaces its secret.
     pub(crate) fn write(&self, secret: &[u8]) -> Result<(), PortError> {
         match &self.store {
-            // A secret too long for `security` to take on standard input goes through the library, which
-            // may ask, rather than in a process's arguments.
-            PasswordStore::Os
+            PasswordStore::Os => {
                 if self.through_security_tool
-                    && self
-                        .with_security_tool(|service, account| security_tool::write(service, account, secret))? =>
-            {
-                Ok(())
+                    && self.with_security_tool(|service, account| security_tool::write(service, account, secret))?
+                {
+                    return Ok(());
+                }
+                // A secret too long for `security` to take on standard input goes through the library, which
+                // may ask, rather than in a process's arguments.
+                self.os_entry()
+                    .and_then(|entry| entry.set_secret(secret))
+                    .map_err(|error| describe(&error))
             }
-            PasswordStore::Os => self
-                .os_entry()
-                .and_then(|entry| entry.set_secret(secret))
-                .map_err(|error| describe(&error)),
             PasswordStore::Files(folder) => {
                 let file = self.file(folder)?;
                 if let Some(service) = file.parent() {

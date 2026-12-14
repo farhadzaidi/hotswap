@@ -43,20 +43,34 @@ pub(crate) struct SignIns {
     started: u64,
 }
 
+/// A sign-in under way, for each app.
 #[derive(Debug)]
-struct OpenSignIn {
-    app: App,
-    /// The private folder a Codex sign-in leaves its login in.
-    codex_home: Option<PathBuf>,
+enum OpenSignIn {
+    ClaudeCode,
+    ClaudeDesktop,
+    Codex {
+        /// The private folder the sign-in leaves its login in.
+        home: PathBuf,
+    },
+}
+
+impl OpenSignIn {
+    fn app(&self) -> App {
+        match self {
+            OpenSignIn::ClaudeCode => App::ClaudeCode,
+            OpenSignIn::ClaudeDesktop => App::ClaudeDesktop,
+            OpenSignIn::Codex { .. } => App::Codex,
+        }
+    }
 }
 
 impl SignIns {
     /// Records a new sign-in and returns its ID. The run's ID is part of it, so a sign-in from before a
     /// restart is never taken for a new one.
-    fn open(&mut self, run_id: &str, app: App, codex_home: Option<PathBuf>) -> String {
+    fn open(&mut self, run_id: &str, sign_in: OpenSignIn) -> String {
         self.started += 1;
         let id = format!("si-{run_id}-{}", self.started);
-        self.open.insert(id.clone(), OpenSignIn { app, codex_home });
+        self.open.insert(id.clone(), sign_in);
         id
     }
 
@@ -68,7 +82,7 @@ impl SignIns {
     fn ids(&self, matches: impl Fn(App) -> bool) -> Vec<String> {
         self.open
             .iter()
-            .filter(|(_, open)| matches(open.app))
+            .filter(|(_, open)| matches(open.app()))
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -101,7 +115,7 @@ impl<P: Ports> Engine<P> {
     /// app signs in in the app instead. A new sign-in ends the app's one before, once it has started, so
     /// one that is refused changes nothing.
     pub(crate) async fn sign_in_begin(&mut self, app: App) -> Result<Answer, EngineError> {
-        let (step, codex_home, warnings) = match app {
+        let (step, sign_in, warnings) = match app {
             App::ClaudeCode => {
                 self.save_active(app, SaveReason::Outgoing).await?;
                 let step = SignInStep::Run {
@@ -109,18 +123,22 @@ impl<P: Ports> Engine<P> {
                     args: CLAUDE_SIGN_IN_ARGS.map(String::from).to_vec(),
                     add_env: BTreeMap::new(),
                 };
-                (step, None, Vec::new())
+                (step, OpenSignIn::ClaudeCode, Vec::new())
             }
-            App::ClaudeDesktop => (SignInStep::InApp, None, self.desktop_sign_in().await?),
+            App::ClaudeDesktop => (
+                SignInStep::InApp,
+                OpenSignIn::ClaudeDesktop,
+                self.desktop_sign_in().await?,
+            ),
             App::Codex => {
                 let (step, home) = self.codex_sign_in_begin().await?;
-                (step, Some(home), Vec::new())
+                (step, OpenSignIn::Codex { home }, Vec::new())
             }
         };
         for earlier in self.sign_ins.ids(|open| open == app) {
             self.end_sign_in(&earlier, Ended::Replaced);
         }
-        let id = self.sign_ins.open(&self.run_id, app, codex_home);
+        let id = self.sign_ins.open(&self.run_id, sign_in);
         let expires_at = shift(self.now(), SIGN_IN_LIFETIME);
         self.timers
             .add(expires_at, Timer::SignInExpires { sign_in: id.clone() });
@@ -139,12 +157,14 @@ impl<P: Ports> Engine<P> {
         let Some(open) = self.take_sign_in(id) else {
             return self.answer(responder, Err(Refusal::NoSuchSignIn));
         };
-        match (open.app, open.codex_home) {
-            (App::Codex, Some(home)) => {
+        match open {
+            OpenSignIn::ClaudeCode | OpenSignIn::ClaudeDesktop => {
+                self.confirm_sign_in(open.app(), SIGN_IN_TRIES, responder).await;
+            }
+            OpenSignIn::Codex { home } => {
                 let result = self.codex_sign_in_finish(&home).await;
                 self.answer(responder, result);
             }
-            (app, _) => self.confirm_sign_in(app, SIGN_IN_TRIES, responder).await,
         }
     }
 
@@ -184,8 +204,11 @@ impl<P: Ports> Engine<P> {
         let Some(open) = self.take_sign_in(id) else {
             return false;
         };
-        self.remove_sign_in_home(open.codex_home.as_deref());
-        self.log(&format!("{}: sign-in {id} ended: {}", open.app, why.reason()));
+        match &open {
+            OpenSignIn::ClaudeCode | OpenSignIn::ClaudeDesktop => {}
+            OpenSignIn::Codex { home } => self.remove_sign_in_home(home),
+        }
+        self.log(&format!("{}: sign-in {id} ended: {}", open.app(), why.reason()));
         true
     }
 
@@ -208,7 +231,7 @@ impl<P: Ports> Engine<P> {
                     .signed_in(app, known.key, known.saved == Saved::New, Vec::new())
                     .await)
             }
-            Ok(Active::None | Active::Unknown(_)) if tries_left > 1 => {
+            Ok(Active::None | Active::Unreadable | Active::Unidentified(_)) if tries_left > 1 => {
                 let at = shift(self.now(), SIGN_IN_RETRY);
                 self.timers.add(
                     at,
@@ -220,7 +243,7 @@ impl<P: Ports> Engine<P> {
                 );
                 return;
             }
-            Ok(Active::None | Active::Unknown(_)) => Ok(Answer::SignInUnconfirmed(app)),
+            Ok(Active::None | Active::Unreadable | Active::Unidentified(_)) => Ok(Answer::SignInUnconfirmed(app)),
             Err(error) => Err(error),
         };
         self.answer(responder, result);
@@ -257,17 +280,14 @@ impl<P: Ports> Engine<P> {
     async fn codex_sign_in_finish(&mut self, home: &Path) -> Result<Answer, EngineError> {
         let login = self.ports.sign_in_homes().read_login(home);
         // The folder holds a login, so it goes whatever happens next.
-        self.remove_sign_in_home(Some(home));
+        self.remove_sign_in_home(home);
         let parts = login
             .map_err(EngineError::port("read the new login"))?
             .ok_or(Refusal::NoCodexLogin)?;
         self.codex_sign_in(parts).await
     }
 
-    fn remove_sign_in_home(&self, home: Option<&Path>) {
-        let Some(home) = home else {
-            return;
-        };
+    fn remove_sign_in_home(&self, home: &Path) {
         if let Err(error) = self.ports.sign_in_homes().remove(home) {
             self.log(&format!(
                 "couldn't remove the sign-in folder {}: {error}",
@@ -353,7 +373,7 @@ impl<P: Ports> Engine<P> {
         }
         match self.save_active(app, SaveReason::Outgoing).await {
             Ok(Active::Known(_) | Active::None) => {}
-            Ok(Active::Unknown(_)) => return Err(Refusal::CannotSaveLogin { app }.into()),
+            Ok(Active::Unreadable | Active::Unidentified(_)) => return Err(Refusal::CannotSaveLogin { app }.into()),
             Err(error) => {
                 self.log(&format!("{app}: {}", self.describe(&error)));
                 return Err(Refusal::CannotSaveLogin { app }.into());

@@ -128,16 +128,20 @@ pub struct FableAllowance {
 
 /// What a service reported in one usage read: the windows, Fable's allowance when the account has one, the
 /// plan when the service names it, and the banked resets, which are `None` when the inventory was missing or
-/// malformed.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// malformed. A cached reading saves it, leaving out what the service didn't give.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageReport {
     pub usage: Usage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fable: Option<FableAllowance>,
     /// The plan's id as the service gives it, such as Codex's `pro`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets: Option<Resets>,
     /// How many resets the account holds when the service gave that count but its list couldn't be read,
     /// which leaves `resets` unknown: Codex's credit count without its credit list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlisted_resets: Option<u32>,
 }
 

@@ -9,9 +9,9 @@ use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::Request;
 use hotswap_protocol::session::{DoneReason, SessionRef, TurnEnded, TurnOutcome};
 use hotswap_protocol::settings::EarlySwitch;
-use hotswap_sandbox::{Action, Reply, Scenario, codex_stop, headless, stop_failure};
+use hotswap_sandbox::{Reply, Scenario, codex_stop, headless, stop_failure};
 
-use crate::secs;
+use crate::{continued_threads, secs};
 
 const CODEX: App = App::Codex;
 const OPENAI: Service = Service::OpenAi;
@@ -30,18 +30,6 @@ fn hold_request(app: App, session: &str) -> Request {
         app: app.into(),
         session: SessionRef { id: session.to_owned() },
     }
-}
-
-/// The threads Codex's own daemon was asked to continue.
-fn continued(s: &Scenario) -> Vec<String> {
-    s.world
-        .actions()
-        .into_iter()
-        .filter_map(|action| match action {
-            Action::ContinuedThread { thread, .. } => Some(thread),
-            _ => None,
-        })
-        .collect()
 }
 
 fn active(s: &Scenario) -> Option<String> {
@@ -189,7 +177,7 @@ async fn a_held_thread_whose_limit_the_rollout_watch_finds_switches_but_is_not_c
     s.advance(secs(60)).await;
 
     assert_eq!(active(&s).as_deref(), Some("work"), "the check still switches");
-    assert_eq!(continued(&s), NONE);
+    assert_eq!(continued_threads(&s), NONE);
     // The marker is handled, so the host's turn end over it is an ordinary one, which reads nothing.
     let reads = s.world.usage_calls(OPENAI, "work");
     let reported = s.report(host_completed(THREAD)).await;
@@ -201,7 +189,7 @@ async fn a_held_thread_whose_limit_the_rollout_watch_finds_switches_but_is_not_c
         }
     );
     assert_eq!(s.world.usage_calls(OPENAI, "work"), reads);
-    assert_eq!(continued(&s), NONE);
+    assert_eq!(continued_threads(&s), NONE);
     drop(held);
 }
 
@@ -257,7 +245,7 @@ async fn a_hook_left_in_a_held_thread_is_refused_and_changes_nothing_so_the_host
         "{reported:?}"
     );
     s.advance(secs(60)).await;
-    assert_eq!(continued(&s), NONE, "only the host continues the thread");
+    assert_eq!(continued_threads(&s), NONE, "only the host continues the thread");
     drop(held);
 }
 
@@ -273,7 +261,7 @@ async fn a_continuation_planned_before_its_thread_was_held_is_dropped_when_it_fa
 
     s.advance(secs(60)).await;
 
-    assert_eq!(continued(&s), NONE);
+    assert_eq!(continued_threads(&s), NONE);
     assert!(s.logged_line(&format!(
         "codex: thread {THREAD} is held by a client now, so its continuation is dropped"
     )));
@@ -292,13 +280,16 @@ async fn once_the_hold_ends_a_new_limit_is_continued_as_before() {
 
     drop(held);
     s.advance(secs(60)).await;
-    assert!(continued(&s).is_empty(), "ending a hold continues nothing by itself");
+    assert!(
+        continued_threads(&s).is_empty(),
+        "ending a hold continues nothing by itself"
+    );
 
     s.world.hit_codex_limit(THREAD);
     s.watchers_report().await;
     s.advance(secs(10)).await;
 
-    assert_eq!(continued(&s), [THREAD]);
+    assert_eq!(continued_threads(&s), [THREAD]);
     assert!(s.logged_line(&format!("codex: thread {THREAD} is held by a client")));
     assert!(s.logged_line(&format!("codex: thread {THREAD} is no longer held by a client")));
 }
@@ -325,6 +316,6 @@ async fn a_held_threads_own_usage_limit_report_still_gets_continue_with_a_restar
         "{reported:?}"
     );
     s.advance(secs(60)).await;
-    assert!(continued(&s).is_empty(), "only the host continues the thread");
+    assert!(continued_threads(&s).is_empty(), "only the host continues the thread");
     drop(held);
 }

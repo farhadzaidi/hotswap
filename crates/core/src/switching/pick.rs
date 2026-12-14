@@ -8,6 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::model::{AccountKey, SignedOutReason};
 use crate::time::shift;
 use crate::usage::Usage;
+use crate::usage::cache::Freshness;
 
 /// The usage points added to the other Claude app's account, so a choice takes it only when it has this much
 /// more room than the rest. Two apps on one account drain its 5-hour window twice as fast.
@@ -186,29 +187,20 @@ pub struct CheckInput {
     pub now: Timestamp,
 }
 
-/// How a turn end's check reads the active account's usage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckRead {
-    /// A recent reading will do.
-    Recent,
-    /// The turn reached a limit, so only a new reading tells whether the account is out.
-    Fresh,
-}
-
 /// Whether a turn end checks the active account's usage, and how it reads it. A turn that reached a
 /// limit skips the spacing and reads fresh. So does one told it nears its limit, while the early switch
 /// is on: the account is about to run out, and only the early switch would move off it before then.
 /// Otherwise the early check runs when it is on and due.
-pub fn turn_end_check(input: &CheckInput) -> Option<CheckRead> {
+pub fn turn_end_check(input: &CheckInput) -> Option<Freshness> {
     if !input.auto_swap || input.saved_logins < 2 {
         return None;
     }
     let early_switch = input.threshold.is_some();
     match input.sign {
-        UsageSign::Limit => Some(CheckRead::Fresh),
-        UsageSign::NearLimit if early_switch => Some(CheckRead::Fresh),
+        UsageSign::Limit => Some(Freshness::Fresh),
+        UsageSign::NearLimit if early_switch => Some(Freshness::Fresh),
         UsageSign::NearLimit | UsageSign::Ordinary => {
-            (early_switch && early_check_due(input.last_check, input.spacing, input.now)).then_some(CheckRead::Recent)
+            (early_switch && early_check_due(input.last_check, input.spacing, input.now)).then_some(Freshness::Recent)
         }
     }
 }
@@ -309,18 +301,16 @@ fn ranked<'a>(
                 .peak
                 .is_some_and(|peak| peak <= NEAR_TIE_MAX_PERCENT && peak - best_peak <= NEAR_TIE_POINTS)
     };
-    let chosen = rest.iter().filter(near_tie).fold(best, |chosen, rival| {
-        if resets_sooner(rival.weekly_step, chosen.weekly_step) {
-            rival
-        } else {
-            chosen
-        }
-    });
-    let why = if std::ptr::eq(chosen, best) {
-        Why::MostRoom
-    } else {
-        Why::WeeklyResetsFirst
-    };
+    let (chosen, why) = rest
+        .iter()
+        .filter(near_tie)
+        .fold((best, Why::MostRoom), |(chosen, why), rival| {
+            if resets_sooner(rival.weekly_step, chosen.weekly_step) {
+                (rival, Why::WeeklyResetsFirst)
+            } else {
+                (chosen, why)
+            }
+        });
     choice(chosen, why)
 }
 
@@ -784,23 +774,23 @@ mod tests {
 
     #[test]
     fn a_turn_end_checks_recent_usage_once_the_spacing_has_passed() {
-        assert_eq!(turn_end_check(&check(false, None)), Some(CheckRead::Recent));
+        assert_eq!(turn_end_check(&check(false, None)), Some(Freshness::Recent));
         assert_eq!(turn_end_check(&check(false, Some(in_minutes(-4)))), None);
         assert_eq!(
             turn_end_check(&check(false, Some(in_minutes(-5)))),
-            Some(CheckRead::Recent)
+            Some(Freshness::Recent)
         );
     }
 
     #[test]
     fn a_turn_at_a_limit_skips_the_spacing_and_reads_fresh_even_with_the_early_switch_off() {
         let recent = Some(in_minutes(-1));
-        assert_eq!(turn_end_check(&check(true, recent)), Some(CheckRead::Fresh));
+        assert_eq!(turn_end_check(&check(true, recent)), Some(Freshness::Fresh));
         let off = CheckInput {
             threshold: None,
             ..check(true, recent)
         };
-        assert_eq!(turn_end_check(&off), Some(CheckRead::Fresh));
+        assert_eq!(turn_end_check(&off), Some(Freshness::Fresh));
         assert_eq!(
             turn_end_check(&CheckInput {
                 sign: UsageSign::Ordinary,
@@ -816,7 +806,7 @@ mod tests {
             sign: UsageSign::NearLimit,
             ..check(false, Some(in_minutes(-1)))
         };
-        assert_eq!(turn_end_check(&near), Some(CheckRead::Fresh));
+        assert_eq!(turn_end_check(&near), Some(Freshness::Fresh));
         let off = CheckInput {
             threshold: None,
             ..near

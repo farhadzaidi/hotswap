@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use hotswap_core::model::App;
-use hotswap_core::switching::pick::{self, CheckInput, CheckRead, UsageSign};
+use hotswap_core::switching::pick::{self, CheckInput, UsageSign};
 use hotswap_core::usage::cache::Read;
 
 use crate::accounts::switch::Target;
@@ -30,21 +30,19 @@ impl<P: Ports> Engine<P> {
             spacing: self.settings.early_check_spacing(),
             now,
         };
-        let Some(read) = pick::turn_end_check(&input) else {
+        let Some(freshness) = pick::turn_end_check(&input) else {
             return;
         };
         self.state.app_mut(app).last_early_check = Some(now);
         let limit_reached = sign == UsageSign::Limit;
         let check = if limit_reached { "limit check" } else { "early check" };
-        let active = self.active(app).await;
+        let active = self.refresh_active(app).await;
         let Some(key) = active.key().cloned() else {
             return self.debug(|| format!("{app}: {check} skipped: the active account is unknown"));
         };
         let label = self.label(app, &key);
         let actives = BTreeMap::from([(app, active)]);
-        let mut reads = self
-            .read_usage(vec![(app, key.clone())], &actives, read == CheckRead::Fresh)
-            .await;
+        let mut reads = self.read_usage(vec![(app, key.clone())], &actives, freshness).await;
         let Some(usage) = reads.get(&(app, key.clone())).and_then(Read::usage) else {
             return self.debug(|| format!("{app}: {check}: usage for {label} is unknown"));
         };

@@ -13,6 +13,7 @@ use hotswap_core::session::rollout::{self, Marker};
 use hotswap_core::session::transcript;
 use hotswap_core::switching::codex::{self, ContinueInput};
 use hotswap_core::switching::pick::{Candidate, UsageSign};
+use hotswap_core::usage::cache::Freshness;
 
 use crate::answer::{Answer, DoneReason};
 use crate::api::Responder;
@@ -393,12 +394,16 @@ impl<P: Ports> Engine<P> {
         thread: &ThreadId,
         input: &ContinueInput,
     ) -> Result<(AccountKey, AccountName), DoneReason> {
-        let active = self.active(APP).await;
+        let active = self.refresh_active(APP).await;
         let key = active.key().cloned();
         let reads = match &key {
             Some(key) => {
-                self.read_usage(vec![(APP, key.clone())], &BTreeMap::from([(APP, active)]), false)
-                    .await
+                self.read_usage(
+                    vec![(APP, key.clone())],
+                    &BTreeMap::from([(APP, active)]),
+                    Freshness::Recent,
+                )
+                .await
             }
             None => BTreeMap::new(),
         };

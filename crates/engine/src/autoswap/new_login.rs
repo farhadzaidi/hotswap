@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use hotswap_core::model::{AccountKey, App};
 use hotswap_core::switching::new_login::{self, Arrival, Then};
-use hotswap_core::usage::cache::Read;
+use hotswap_core::usage::cache::{Freshness, Read};
 
 use crate::accounts::switch::Target;
 use crate::answer::{AfterOut, OutAtSignIn};
@@ -50,14 +50,16 @@ impl<P: Ports> Engine<P> {
         if !new_login::reads_usage(arrival, app, auto_swap, saved_logins) {
             return None;
         }
-        let active = self.active(app).await;
+        let active = self.refresh_active(app).await;
         // Another login may have landed since; that one gets its own check.
         if active.key() != Some(key) {
             return None;
         }
         let label = self.label(app, key);
         let actives = BTreeMap::from([(app, active)]);
-        let mut reads = self.read_usage(vec![(app, key.clone())], &actives, false).await;
+        let mut reads = self
+            .read_usage(vec![(app, key.clone())], &actives, Freshness::Recent)
+            .await;
         let Some(usage) = reads.get(&(app, key.clone())).and_then(Read::usage) else {
             self.debug(|| format!("{app}: {arrival}, usage for {label} is unknown"));
             return None;

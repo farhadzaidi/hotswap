@@ -72,23 +72,22 @@ type Reports = BTreeMap<App, AppReport>;
 /// daemon: one that isn't running is a finding.
 fn ask_daemon(client: &Client, environment: Environment) -> (Daemon, Reports) {
     match report(client, environment) {
-        Ok(Some(report)) => report,
-        Ok(None) => (Daemon::NotRunning, Reports::new()),
+        Ok(report) => report,
         Err(ClientError::OtherVersion) => (Daemon::OtherVersion, Reports::new()),
         Err(error) => (Daemon::Unreachable(error.to_string()), Reports::new()),
     }
 }
 
 /// Each app's entry, judged where this command runs the apps, and the misfiled logins among its saved
-/// ones; `None` when no daemon runs.
-fn report(client: &Client, environment: Environment) -> Result<Option<(Daemon, Reports)>, ClientError> {
+/// ones. A daemon that isn't running, or stopped before the verification, reports no apps.
+fn report(client: &Client, environment: Environment) -> Result<(Daemon, Reports), ClientError> {
     let list = Request::AccountsList {
         apps: None,
         refresh: false,
         environment: Some(environment),
     };
     let Some(listed) = client.call_if_running(&list)? else {
-        return Ok(None);
+        return Ok((Daemon::NotRunning, Reports::new()));
     };
     let daemon = daemon(&listed);
     let misfiled = match client.call_if_running(&Request::AccountsVerify) {
@@ -96,11 +95,11 @@ fn report(client: &Client, environment: Environment) -> Result<Option<(Daemon, R
         Err(ClientError::Refused(error)) => Err(error.message),
         verified => match misfiled(verified?) {
             Ok(misfiled) => Ok(misfiled),
-            Err(daemon) => return Ok(Some((daemon, Reports::new()))),
+            Err(daemon) => return Ok((daemon, Reports::new())),
         },
     };
     let Outcome::Accounts { accounts } = listed.outcome else {
-        return Ok(Some((Daemon::OtherVersion, Reports::new())));
+        return Ok((Daemon::OtherVersion, Reports::new()));
     };
     let apps = accounts
         .apps
@@ -117,7 +116,7 @@ fn report(client: &Client, environment: Environment) -> Result<Option<(Daemon, R
             Some((app, AppReport { entry, misfiled }))
         })
         .collect();
-    Ok(Some((daemon, apps)))
+    Ok((daemon, apps))
 }
 
 /// The misfiled logins `accounts.verify` found. A daemon that stopped since the list, or answered something

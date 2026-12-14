@@ -8,6 +8,7 @@
 //! | | `account` | `oauthAccount` from `~/.claude.json`, as JSON, when present |
 //! | | `enrollment` | the Remote Control device enrollment keys, as a JSON object, when present |
 //! | `claude-desktop` | `oauth` | the decrypted `oauth:` entries, as a JSON object from each token's cache key to `{token, expiresAt, scopes}` |
+//! | | `oauth_entries` | the `oauth:` entries of `config.json` as the app stored them, encrypted, as a JSON object. Tokens are read from `oauth`; restoring the login writes these back, in the app's own format |
 //! | | `cookies` | the `Cookies` database |
 //! | `codex` | `auth` | the text of `auth.json` |
 //!

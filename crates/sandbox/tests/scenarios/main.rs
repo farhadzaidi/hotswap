@@ -31,7 +31,7 @@ use hotswap_core::model::Service;
 use hotswap_core::output::messages;
 use hotswap_core::usage::{Usage, Window};
 use hotswap_protocol::reply::Outcome;
-use hotswap_sandbox::{Reply, Scenario, Verdict, name};
+use hotswap_sandbox::{Action, Reply, Scenario, Verdict, name};
 use jiff::SignedDuration;
 
 fn secs(seconds: i64) -> SignedDuration {
@@ -64,6 +64,18 @@ fn out_until(s: &Scenario, service: Service, handle: &str, back_in: SignedDurati
         weekly: None,
     };
     s.world.set_usage(service, handle, Ok(usage));
+}
+
+/// The Codex threads hotswap asked Codex's own daemon to continue, in order.
+fn continued_threads(s: &Scenario) -> Vec<String> {
+    s.world
+        .actions()
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::ContinuedThread { thread, .. } => Some(thread),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The message of a request the engine refused.

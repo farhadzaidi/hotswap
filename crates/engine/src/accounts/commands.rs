@@ -40,19 +40,17 @@ impl<P: Ports> Engine<P> {
 
     pub(crate) async fn next(&mut self, app: App) -> Result<Used, EngineError> {
         let active = self.save_active(app, SaveReason::Refresh).await?;
-        let keys: Vec<AccountKey> = self
-            .state
-            .logins(app)
-            .map(|(saved, _)| saved.account.key.clone())
-            .collect();
-        if keys.len() < 2 {
-            return Err(Refusal::TooFewAccounts { app, saved: keys.len() }.into());
+        let targets = self.usage_targets(app);
+        if targets.len() < 2 {
+            return Err(Refusal::TooFewAccounts {
+                app,
+                saved: targets.len(),
+            }
+            .into());
         }
         let current = active.key().cloned();
         let actives = BTreeMap::from([(app, active)]);
-        let (reads, check) = self
-            .read_to_switch(app, keys.into_iter().map(|key| (app, key)).collect(), &actives)
-            .await;
+        let (reads, check) = self.read_to_switch(app, targets, &actives).await;
         let candidates = self.candidates(app, &reads);
         let now = self.now();
         let chosen = pick::choose(&candidates, current.as_ref(), self.settings.early_switch(), now)

@@ -12,14 +12,12 @@
 //! otherwise, so no one quoting suits both. Its hooks there name the program with its arguments in
 //! `args`, which Claude Code runs without a shell. Codex runs a command in PowerShell there.
 
+use jiff::SignedDuration;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::model::App;
-use crate::session::hook::HookEvent;
-
-/// How long a Claude Code hook may wait for its answer: as long as the longest wait for an account.
-const CLAUDE_CODE_TIMEOUT_SECS: u64 = 6 * 60 * 60;
+use crate::session::hook::{CLAUDE_CODE_HOOK_TIMEOUT, HookEvent};
 
 /// The program name in hotswap's hook commands, on every OS.
 const PROGRAM_NAMES: [&str; 2] = ["hotswap", "hotswap.exe"];
@@ -91,7 +89,8 @@ struct HookSpec {
     kind: HookEvent,
     matcher: Option<&'static str>,
     async_rewake: bool,
-    timeout_secs: Option<u64>,
+    /// How long the app lets the hook run, which the hook file holds in whole seconds.
+    timeout: Option<SignedDuration>,
 }
 
 const CLAUDE_CODE: [HookSpec; 2] = [
@@ -100,14 +99,14 @@ const CLAUDE_CODE: [HookSpec; 2] = [
         kind: HookEvent::StopFailure,
         matcher: Some(RATE_LIMIT_MATCHER),
         async_rewake: true,
-        timeout_secs: Some(CLAUDE_CODE_TIMEOUT_SECS),
+        timeout: Some(CLAUDE_CODE_HOOK_TIMEOUT),
     },
     HookSpec {
         event: STOP_EVENT,
         kind: HookEvent::Stop,
         matcher: None,
         async_rewake: true,
-        timeout_secs: Some(CLAUDE_CODE_TIMEOUT_SECS),
+        timeout: Some(CLAUDE_CODE_HOOK_TIMEOUT),
     },
 ];
 
@@ -117,7 +116,7 @@ const CODEX: [HookSpec; 1] = [HookSpec {
     kind: HookEvent::Stop,
     matcher: None,
     async_rewake: false,
-    timeout_secs: None,
+    timeout: None,
 }];
 
 /// The hooks `install` writes for the app. The desktop app has none.
@@ -380,7 +379,8 @@ fn is_current(group: &Map<String, Value>, hook: &Value, spec: &HookSpec, wanted:
         && hook.get(ARGS_KEY) == wanted.args.as_deref().map(Value::from).as_ref()
         && matcher == spec.matcher
         && hook.get(ASYNC_REWAKE_KEY).and_then(Value::as_bool).unwrap_or(false) == spec.async_rewake
-        && hook.get(TIMEOUT_KEY).and_then(Value::as_u64) == spec.timeout_secs
+        // Read as unsigned: a hook file holds whole seconds, so a negative or out-of-range timeout isn't ours.
+        && hook.get(TIMEOUT_KEY).and_then(Value::as_u64) == spec.timeout.and_then(|timeout| u64::try_from(timeout.as_secs()).ok())
 }
 
 /// Removes hotswap's entries from the events `chosen` picks, dropping the groups and events that leaves
@@ -420,8 +420,8 @@ fn group(spec: &HookSpec, invocation: Invocation) -> Value {
     if spec.async_rewake {
         hook.insert(ASYNC_REWAKE_KEY.into(), true.into());
     }
-    if let Some(timeout) = spec.timeout_secs {
-        hook.insert(TIMEOUT_KEY.into(), timeout.into());
+    if let Some(timeout) = spec.timeout {
+        hook.insert(TIMEOUT_KEY.into(), timeout.as_secs().into());
     }
     let mut group = Map::new();
     if let Some(matcher) = spec.matcher {
@@ -544,6 +544,34 @@ mod tests {
                 "type": "command",
                 "command": "/Users/u/.local/bin/hotswap hook codex stop",
             }]}]}})
+        );
+    }
+
+    #[test]
+    fn install_leaves_a_codex_hook_with_a_negative_timeout_as_it_was() {
+        let mut root = object(json!({"hooks": {"Stop": [{"hooks": [{
+            "type": "command",
+            "command": "/Users/u/.local/bin/hotswap hook codex stop",
+            "timeout": -1,
+        }]}]}}));
+        let before = root.clone();
+
+        assert!(!install(&mut root, App::Codex, PROGRAM).unwrap());
+        assert_eq!(root, before);
+    }
+
+    #[test]
+    fn install_removes_a_codex_hooks_timeout_above_the_signed_integer_range() {
+        let mut root = object(json!({"hooks": {"Stop": [{"hooks": [{
+            "type": "command",
+            "command": "/Users/u/.local/bin/hotswap hook codex stop",
+            "timeout": 9_223_372_036_854_775_808_u64,
+        }]}]}}));
+
+        assert!(install(&mut root, App::Codex, PROGRAM).unwrap());
+        assert_eq!(
+            root["hooks"]["Stop"][0]["hooks"][0],
+            json!({"type": "command", "command": "/Users/u/.local/bin/hotswap hook codex stop"})
         );
     }
 

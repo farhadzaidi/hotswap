@@ -86,18 +86,26 @@ impl Inbox {
 }
 
 impl Stops {
-    /// The next stop asked, with the client that asked; `None` once every inbox is gone.
-    pub(crate) async fn next(&mut self) -> Option<Option<Responder>> {
-        self.0.recv().await
+    /// Waits for the next stop asked, and answers the client that asked, if one did, that the daemon is
+    /// shutting down; `None` once every inbox is gone.
+    pub(crate) async fn next(&mut self) -> Option<()> {
+        let asker = self.0.recv().await?;
+        acknowledge(asker);
+        Some(())
     }
 
     /// Answers the clients whose stops are still queued, as the loop ends.
     pub(crate) fn answer_queued(&mut self) {
         while let Ok(asker) = self.0.try_recv() {
-            if let Some(asker) = asker {
-                asker.shutting_down();
-            }
+            acknowledge(asker);
         }
+    }
+}
+
+/// Tells the client that asked for a stop, if one did, that the daemon is shutting down.
+fn acknowledge(asker: Option<Responder>) {
+    if let Some(asker) = asker {
+        asker.shutting_down();
     }
 }
 
@@ -120,10 +128,7 @@ pub(crate) async fn step_within(
         tokio::select! {
             biased;
             () = &mut step => return true,
-            Some(asker) = stops.next() => {
-                if let Some(asker) = asker {
-                    asker.shutting_down();
-                }
+            Some(()) = stops.next() => {
                 stopping.get_or_insert_with(|| deadline(clock.now()));
             }
             () = sleep_until(clock, *stopping) => return false,

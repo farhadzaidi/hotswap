@@ -362,7 +362,7 @@ fn switch_trigger(trigger: Trigger) -> SwitchTrigger {
 
 fn limit_decision(outcome: &limit::Outcome) -> LimitDecision {
     match outcome {
-        limit::Outcome::Stay { .. } => LimitDecision::Stay,
+        limit::Outcome::Retry | limit::Outcome::Stay(_) => LimitDecision::Stay,
         limit::Outcome::Switch { .. } => LimitDecision::Switch,
         limit::Outcome::Wait { .. } => LimitDecision::Wait,
     }

@@ -10,7 +10,7 @@
 # leaves the old daemon running, so the caveats ask for `hotswap install` again after one.
 class Hotswap < Formula
   desc "Switch Claude Code and Codex logins automatically near usage limits"
-  homepage "https://github.com/farhadzaidi/hotswap"
+  homepage "https://farhadzaidi.github.io/hotswap/"
   version "@VERSION@"
   license "MIT"
 

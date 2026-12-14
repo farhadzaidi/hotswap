@@ -165,7 +165,8 @@ fn known_usage(
     rate_limited_until: Option<Time>,
     now: Timestamp,
 ) -> api::KnownUsage {
-    let usage = &reading.usage;
+    let report = &reading.report;
+    let usage = &report.usage;
     api::KnownUsage {
         status: match usage.status(now) {
             Status::Ready => api::Status::Ready,
@@ -186,24 +187,24 @@ fn known_usage(
                 out: window.is_out(now),
             })
             .collect(),
-        fable: reading.fable.map(|fable| api::FableUsage {
+        fable: report.fable.map(|fable| api::FableUsage {
             used_percent: fable.window.used_at(now),
             resets_at: reset_ahead(&fable.window, now),
             out: fable.window.is_out(now),
             share_of_weekly_percent: fable.share_of_weekly,
         }),
-        plan: reading.plan.as_ref().map(|id| api::Plan {
+        plan: report.plan.as_ref().map(|id| api::Plan {
             id: id.clone(),
             name: plan_name(id),
         }),
         read_at: reading.at.into(),
         source,
         rate_limited_until,
-        resets: reading
+        resets: report
             .resets
             .as_ref()
             .map(|resets| api_resets(&resets.as_of(usage.weekly.and_then(|weekly| weekly.resets_at), now))),
-        unlisted_resets: reading.unlisted_resets.filter(|_| reading.resets.is_none()),
+        unlisted_resets: report.unlisted_resets.filter(|_| report.resets.is_none()),
     }
 }
 
@@ -280,20 +281,19 @@ mod tests {
 
     fn reading(five_hour: f64, resets_in_minutes: i64) -> Reading {
         Reading {
-            usage: Usage {
-                five_hour: Some(Window {
-                    used_percent: five_hour,
-                    resets_at: Some(now() + SignedDuration::from_mins(resets_in_minutes)),
-                }),
-                weekly: Some(Window {
-                    used_percent: 20.0,
-                    resets_at: None,
-                }),
+            report: UsageReport {
+                usage: Usage {
+                    five_hour: Some(Window {
+                        used_percent: five_hour,
+                        resets_at: Some(now() + SignedDuration::from_mins(resets_in_minutes)),
+                    }),
+                    weekly: Some(Window {
+                        used_percent: 20.0,
+                        resets_at: None,
+                    }),
+                },
+                ..UsageReport::default()
             },
-            fable: None,
-            plan: None,
-            resets: None,
-            unlisted_resets: None,
             at: now() - SignedDuration::from_secs(5),
         }
     }
@@ -302,7 +302,7 @@ mod tests {
     fn a_plan_carries_the_services_id_and_its_short_name_for_people() {
         let planned = |id: &str| {
             let mut planned = reading(10.0, 60);
-            planned.plan = Some(id.into());
+            planned.report.plan = Some(id.into());
             known(usage(Read::Fresh(planned), None, now())).plan
         };
         assert_eq!(
@@ -326,7 +326,7 @@ mod tests {
             share_of_weekly: Some(50.0),
         };
         let mut full = reading(10.0, 60);
-        full.fable = Some(fable(100.0, 30));
+        full.report.fable = Some(fable(100.0, 30));
         let shown = known(usage(Read::Fresh(full), None, now()));
         assert_eq!(shown.status, api::Status::Ready);
         assert_eq!(shown.peak_percent, 20.0);
@@ -341,7 +341,7 @@ mod tests {
         );
 
         let mut reset = reading(10.0, 60);
-        reset.fable = Some(fable(100.0, -1));
+        reset.report.fable = Some(fable(100.0, -1));
         let fable = known(usage(Read::StandIn(reset), None, now())).fable.unwrap();
         assert_eq!((fable.used_percent, fable.resets_at, fable.out), (0.0, None, false));
     }
@@ -350,7 +350,7 @@ mod tests {
     fn a_reading_standing_in_during_a_rate_limit_says_until_when() {
         let mut cache = UsageCache::default();
         let report = UsageReport {
-            usage: reading(10.0, 60).usage,
+            usage: reading(10.0, 60).report.usage,
             ..UsageReport::default()
         };
         cache.record(UsageRead::Limits(report), now() - SignedDuration::from_mins(1));
@@ -374,7 +374,7 @@ mod tests {
             ..Grant::default()
         };
         let mut with_resets = reading(10.0, 60);
-        with_resets.resets = Some(Resets {
+        with_resets.report.resets = Some(Resets {
             grants: vec![
                 grant("ended", -1, Some(true), None),
                 grant("g1", 90, Some(true), None),

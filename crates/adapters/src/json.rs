@@ -50,16 +50,41 @@ pub fn write_app_json(path: &Path, object: &Object) -> Result<(), PortError> {
     if let Some(folder) = path.parent() {
         files::create_private_dir(folder).map_err(io_error("create the app's folder"))?;
     }
-    files::write_atomic(path, &to_pretty_bytes(object), Owner::App).map_err(io_error("write the app's settings"))
+    let bytes = to_pretty_bytes(object).map_err(unwritable("the app's settings"))?;
+    files::write_atomic(path, &bytes, Owner::App).map_err(io_error("write the app's settings"))
 }
 
-/// The value as compact JSON.
-pub(crate) fn to_bytes(value: &impl serde::Serialize) -> Vec<u8> {
-    // Maps with string keys and JSON values always serialize.
-    serde_json::to_vec(value).unwrap_or_default()
+/// The value as compact JSON, or why it can't be JSON, such as a map whose keys aren't strings.
+pub(crate) fn to_bytes(value: &impl serde::Serialize) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec(value)
 }
 
-/// The value as JSON indented by two spaces, as the apps write their settings files.
-pub(crate) fn to_pretty_bytes(value: &impl serde::Serialize) -> Vec<u8> {
-    serde_json::to_vec_pretty(value).unwrap_or_default()
+/// The value as JSON indented by two spaces, as the apps write their settings files, or why it can't be
+/// JSON.
+pub(crate) fn to_pretty_bytes(value: &impl serde::Serialize) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec_pretty(value)
+}
+
+/// Turns a failure to write `what` as JSON into a port error. A serialization error names what JSON can't
+/// hold, never a value.
+pub(crate) fn unwritable(what: &str) -> impl FnOnce(serde_json::Error) -> PortError + '_ {
+    move |error| PortError::new(format!("couldn't write {what} as JSON: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// JSON object keys are strings, so a map keyed by pairs can't be written as JSON.
+    fn pair_keyed_map() -> BTreeMap<(u8, u8), u8> {
+        BTreeMap::from([((1, 2), 3)])
+    }
+
+    #[test]
+    fn a_value_json_cant_hold_is_an_error_rather_than_empty_bytes() {
+        assert!(to_bytes(&pair_keyed_map()).is_err());
+        assert!(to_pretty_bytes(&pair_keyed_map()).is_err());
+    }
 }

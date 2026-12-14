@@ -66,12 +66,10 @@ impl<P: Ports> Engine<P> {
             return self.debug(|| format!("{APP}: {name}'s login is in use, so it is renewed by the app"));
         }
         match renew(&*self.ports, &key, &saved).await {
-            Ok(Some(renewed)) => {
+            Ok(renewed) => {
                 self.record_renewal(APP, &key, &renewed);
                 self.log(&format!("{APP}: renewed {name}'s login before it expires"));
             }
-            // Only the desktop app's logins aren't renewed.
-            Ok(None) => {}
             Err(RenewFailure::Expired) => self.mark_signed_out(APP, &key, SignedOutReason::Expired),
             Err(RenewFailure::Failed(reason)) => self.renewal_failed(&key, &name, reason),
             Err(RenewFailure::Lost(failure)) => self.renewal_failed(&key, &name, failure.to_string()),

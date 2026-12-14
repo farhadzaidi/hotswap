@@ -3,11 +3,9 @@
 use jiff::{SignedDuration, Timestamp};
 
 use crate::model::AccountKey;
+use crate::session::hook::CLAUDE_CODE_HOOK_TIMEOUT;
 use crate::switching::pick::{self, Candidate};
 use crate::time::shift;
-
-/// How long Claude Code lets a hotswap hook run.
-const HOOK_TIMEOUT: SignedDuration = SignedDuration::from_hours(6);
 
 /// A wait must end at least this long before the hook times out.
 const HOOK_TIMEOUT_MARGIN: SignedDuration = SignedDuration::from_mins(5);
@@ -32,7 +30,7 @@ pub(super) fn back_in_time(first_back: Timestamp, now: Timestamp) -> bool {
 
 /// The latest a wait that starts at `now` may end, before the hook times out.
 fn latest(now: Timestamp) -> Timestamp {
-    shift(now, HOOK_TIMEOUT - HOOK_TIMEOUT_MARGIN)
+    shift(now, CLAUDE_CODE_HOOK_TIMEOUT - HOOK_TIMEOUT_MARGIN)
 }
 
 /// The account that hit the limit a wait is for.

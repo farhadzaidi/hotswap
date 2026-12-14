@@ -3,8 +3,8 @@
 
 use hotswap_core::model::{App, Service};
 use hotswap_core::service::CallError;
-use hotswap_core::usage::cache::{self, Read};
-use hotswap_core::usage::{FableAllowance, Window};
+use hotswap_core::usage::cache::{self, Freshness, Read};
+use hotswap_core::usage::{FableAllowance, UsageReport, Window};
 use hotswap_protocol::accounts::{AccountEntry, SignedOutReason, Status, Usage, UsageSource};
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::Request;
@@ -60,23 +60,22 @@ async fn a_reused_or_standing_in_reading_keeps_the_time_the_service_gave_it() {
     let read_at = s.world.now();
     assert_eq!(source(&first), Some((UsageSource::Fresh, read_at)));
     let taken = cache::Reading {
-        usage,
-        fable: None,
-        plan: None,
-        resets: None,
-        unlisted_resets: None,
+        report: UsageReport {
+            usage,
+            ..UsageReport::default()
+        },
         at: read_at,
     };
-    let cached = |s: &Scenario, fresh| {
+    let cached = |s: &Scenario, freshness| {
         s.engine().state().accounts[0].logins[&App::ClaudeCode]
             .usage
-            .lookup(fresh, s.world.now())
+            .lookup(freshness, s.world.now())
     };
 
     s.advance(secs(10)).await;
     let reused = row(&mut s, App::ClaudeCode, "work").await;
     assert_eq!(s.world.usage_calls(Service::Anthropic, "work"), 1);
-    assert_eq!(cached(&s, false), Some(Read::Reused(taken.clone())));
+    assert_eq!(cached(&s, Freshness::Recent), Some(Read::Reused(taken.clone())));
     assert_eq!(source(&reused), Some((UsageSource::Recent, read_at)));
 
     s.world.queue_usage(
@@ -88,7 +87,7 @@ async fn a_reused_or_standing_in_reading_keeps_the_time_the_service_gave_it() {
     );
     s.advance(secs(30)).await;
     let standing_in = row(&mut s, App::ClaudeCode, "work").await;
-    assert_eq!(cached(&s, true), Some(Read::StandIn(taken)));
+    assert_eq!(cached(&s, Freshness::Fresh), Some(Read::StandIn(taken)));
     assert_eq!(source(&standing_in), Some((UsageSource::StandIn, read_at)));
     assert_eq!(used(&standing_in), Some(vec![30.0, 40.0]));
     let Usage::Known(known) = &standing_in.usage else {

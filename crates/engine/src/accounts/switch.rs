@@ -140,7 +140,9 @@ impl<P: Ports> Engine<P> {
             Some(key) => (key, None),
             None => match self.save_login(login, SaveReason::SignIn).await? {
                 Active::Known(known) => (known.key, Some(known.saved)),
-                Active::None | Active::Unknown(_) => return Err(Refusal::AccountUnconfirmed { app }.into()),
+                Active::None | Active::Unreadable | Active::Unidentified(_) => {
+                    return Err(Refusal::AccountUnconfirmed { app }.into());
+                }
             },
         };
         let at = self.now();
@@ -204,12 +206,10 @@ impl<P: Ports> Engine<P> {
             return;
         }
         match renew(&*self.ports, &key, &saved).await {
-            Ok(Some(renewed)) => {
+            Ok(renewed) => {
                 self.record_renewal(app, &key, &renewed);
                 self.log(&format!("{app}: moved sessions still on {name} to the account in use"));
             }
-            // Only the desktop app's logins aren't renewed.
-            Ok(None) => {}
             Err(RenewFailure::Expired) => self.mark_signed_out(app, &key, SignedOutReason::Expired),
             Err(RenewFailure::Failed(reason)) => self.log(&format!(
                 "{app}: sessions still on {name} stay on it until they restart ({reason})"

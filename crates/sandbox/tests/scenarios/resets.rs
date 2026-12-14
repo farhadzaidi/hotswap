@@ -4,6 +4,7 @@
 use hotswap_core::model::{App, Service};
 use hotswap_core::output::messages;
 use hotswap_core::service::CallError;
+use hotswap_core::usage::cache::Freshness;
 use hotswap_core::usage::resets::{Grant, Resets, SpendAnswer};
 use hotswap_engine::ports::{Ports, Vault};
 use hotswap_protocol::accounts::{self as api, AccountEntry, AfterReset, Usage};
@@ -13,13 +14,13 @@ use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::{AccountRef, Request};
 use hotswap_protocol::settings::AutoSwapSetting;
 use hotswap_sandbox::{
-    Action, FakePorts, REFRESH_LIFETIME, Reply, Scenario, Verdict, by_name, codex_stop, entry, environment, key, name,
+    FakePorts, REFRESH_LIFETIME, Reply, Scenario, Verdict, by_name, codex_stop, entry, environment, key, name,
     stop_failure,
 };
 use jiff::SignedDuration;
 use serde_json::Value;
 
-use crate::{out_until, secs};
+use crate::{continued_threads, out_until, secs};
 
 /// A grant of `count` resets of the service's type that clears both windows, usable now.
 fn grant(id: &str, service_type: &str, count: u32) -> Grant {
@@ -316,7 +317,7 @@ async fn a_spend_drops_the_accounts_readings_in_every_app_it_is_saved_on() {
     let cached = |s: &Scenario, app| {
         s.engine().state().accounts[0].logins[&app]
             .usage
-            .lookup(false, s.world.now())
+            .lookup(Freshness::Recent, s.world.now())
     };
     assert!(cached(&s, App::ClaudeDesktop).is_some());
 
@@ -696,7 +697,7 @@ async fn with_auto_swap_off_a_spend_switches_nothing_and_no_thread_continues() {
     assert_eq!((waits_ended, threads_continuing), (0, 0));
     assert_eq!(s.world.active_handle(App::Codex).as_deref(), Some("personal"));
     s.advance(secs(60)).await;
-    assert_eq!(continued(&s), NONE);
+    assert_eq!(continued_threads(&s), NONE);
 }
 
 #[tokio::test]
@@ -727,18 +728,6 @@ async fn a_spend_ends_the_wait_of_every_session_waiting_for_an_account_and_each_
     let woken = Some(Verdict::Wake(messages::wake(&name("work"))));
     assert_eq!(first.verdict(), woken);
     assert_eq!(second.verdict(), woken);
-}
-
-/// The Codex threads hotswap continued, in order.
-fn continued(s: &Scenario) -> Vec<String> {
-    s.world
-        .actions()
-        .into_iter()
-        .filter_map(|action| match action {
-            Action::ContinuedThread { thread, .. } => Some(thread),
-            _ => None,
-        })
-        .collect()
 }
 
 #[tokio::test]
@@ -785,7 +774,7 @@ async fn a_spend_continues_codex_threads_that_stopped_with_no_account_to_continu
     s.world.hit_codex_limit("t1");
     s.hook(codex_stop("t1")).await;
     s.advance(secs(60)).await;
-    assert!(continued(&s).is_empty(), "every account is out");
+    assert!(continued_threads(&s).is_empty(), "every account is out");
 
     let reply = s.request(reset(Some(App::Codex), "work", None)).await;
 
@@ -794,7 +783,7 @@ async fn a_spend_continues_codex_threads_that_stopped_with_no_account_to_continu
     assert_eq!(threads_continuing, 1);
     // The switch restarted Codex's daemon, which gets its ten seconds first.
     s.advance(secs(11)).await;
-    assert_eq!(continued(&s), ["t1"]);
+    assert_eq!(continued_threads(&s), ["t1"]);
 }
 
 #[tokio::test]
@@ -814,7 +803,7 @@ async fn a_spend_neither_continues_a_thread_a_client_holds_nor_counts_it() {
     let (_, _, threads_continuing) = followed(&reply);
     assert_eq!(threads_continuing, 1);
     s.advance(secs(11)).await;
-    assert_eq!(continued(&s), ["t2"]);
+    assert_eq!(continued_threads(&s), ["t2"]);
     drop(held);
 }
 
@@ -827,18 +816,22 @@ async fn a_thread_continued_before_on_the_active_account_continues_again_after_a
     s.world.hit_codex_limit("t1");
     s.hook(codex_stop("t1")).await;
     s.advance(secs(1)).await;
-    assert_eq!(continued(&s), ["t1"]);
+    assert_eq!(continued_threads(&s), ["t1"]);
 
     s.advance(secs(60)).await;
     s.world.set_used(Service::OpenAi, "work", 100.0, 20.0);
     s.world.hit_codex_limit("t1");
     s.hook(codex_stop("t1")).await;
     s.advance(secs(60)).await;
-    assert_eq!(continued(&s), ["t1"], "the thread was continued once for that switch");
+    assert_eq!(
+        continued_threads(&s),
+        ["t1"],
+        "the thread was continued once for that switch"
+    );
 
     let reply = s.request(reset(Some(App::Codex), "work", None)).await;
 
     assert_eq!(followed(&reply), (&AfterReset::AlreadyOn, 0, 1));
     s.advance(secs(1)).await;
-    assert_eq!(continued(&s), ["t1", "t1"]);
+    assert_eq!(continued_threads(&s), ["t1", "t1"]);
 }

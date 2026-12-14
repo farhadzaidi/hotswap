@@ -7,8 +7,8 @@ use hotswap_core::secret::Secret;
 use hotswap_core::service::CallError;
 use hotswap_engine::ports::RenewedTokens;
 use jiff::SignedDuration;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use ureq::Agent;
 use ureq::http::{Response, StatusCode};
 use ureq::tls::{RootCerts, TlsConfig};
@@ -85,6 +85,11 @@ impl Http {
         }
         answer(request.send(body))
     }
+}
+
+/// A request's JSON body. A failure stops the call before it is sent, as a missing request ID does.
+pub(super) fn json_body(request: &impl Serialize) -> Result<Vec<u8>, CallError> {
+    crate::json::to_bytes(request).map_err(|error| CallError::Network(format!("couldn't write the request: {error}")))
 }
 
 /// A UUID's size in bytes.

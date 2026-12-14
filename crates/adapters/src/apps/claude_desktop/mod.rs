@@ -59,7 +59,8 @@ impl DesktopFiles {
     }
 
     fn write_config(&self, config: &Object) -> Result<(), PortError> {
-        files::write_atomic(&self.config_json(), &json::to_pretty_bytes(config), Owner::App)
+        let bytes = json::to_pretty_bytes(config).map_err(json::unwritable("the desktop app's config.json"))?;
+        files::write_atomic(&self.config_json(), &bytes, Owner::App)
             .map_err(io_error("write the desktop app's config.json"))
     }
 
@@ -75,7 +76,7 @@ impl DesktopFiles {
         login.insert(part::OAUTH, decrypt_tokens(&config, &storage()?)?);
         login.insert(
             part::OAUTH_ENTRIES,
-            json::to_bytes(&Value::Object(oauth_entries(&config))),
+            json::to_bytes(&Value::Object(oauth_entries(&config))).map_err(json::unwritable(part::OAUTH_ENTRIES))?,
         );
         if let Some(cookies) =
             files::read_optional(&self.cookies()).map_err(io_error("read the desktop app's cookies"))?
@@ -178,7 +179,7 @@ fn decrypt_tokens(config: &Object, storage: &SafeStorage) -> Result<Vec<u8>, Por
         let plain = storage.decrypt(&sealed)?;
         tokens.extend(json::parse_object(plain.expose(), name)?);
     }
-    Ok(json::to_bytes(&tokens))
+    json::to_bytes(&tokens).map_err(json::unwritable("the desktop app's tokens"))
 }
 
 /// The `oauth:` entries as the app stored them.
@@ -265,7 +266,7 @@ mod tests {
             .unwrap();
         std::fs::create_dir_all(&slot.data).unwrap();
         let config = json!({"oauth:tokenCache": sealed(&storage(), &json!({"acct:u|c:o:a": {"token": "t1"}}))});
-        std::fs::write(slot.config_json(), json::to_bytes(&config)).unwrap();
+        std::fs::write(slot.config_json(), json::to_bytes(&config).unwrap()).unwrap();
 
         let login = slot.read_active().unwrap().unwrap();
 
@@ -274,7 +275,7 @@ mod tests {
     }
 
     fn sealed(storage: &SafeStorage, value: &Value) -> Value {
-        Value::String(BASE64.encode(storage.encrypt(&json::to_bytes(value))))
+        Value::String(BASE64.encode(storage.encrypt(&json::to_bytes(value).unwrap())))
     }
 
     #[test]
@@ -312,7 +313,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        std::fs::write(slot.config_json(), json::to_bytes(&Value::Object(saved))).unwrap();
+        std::fs::write(slot.config_json(), json::to_bytes(&Value::Object(saved)).unwrap()).unwrap();
         std::fs::write(slot.cookies(), b"sqlite bytes").unwrap();
         let login = slot.read(|| Ok(storage())).unwrap().unwrap();
 

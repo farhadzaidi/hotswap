@@ -571,7 +571,11 @@ async fn no_login_crosses_the_wire_in_any_sign_in() {
             }
             _ => s.advance(LIFETIME).await,
         }
-        ask(&mut s, finish(&sign_in)).await.ok();
+        let reply = ask(&mut s, finish(&sign_in)).await;
+        match ending {
+            "finish" => assert_eq!(signed_in(reply), (String::from("personal"), true)),
+            _ => no_such_sign_in(reply),
+        }
     }
     // The Claude apps, each signing in to personal.
     for app in [App::ClaudeCode, App::ClaudeDesktop] {

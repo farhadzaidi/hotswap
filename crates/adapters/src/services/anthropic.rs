@@ -14,10 +14,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::json;
 use crate::services::http::{
     API_TIMEOUT, AUTHORIZATION, CONTENT_TYPE, Http, JSON_MEDIA_TYPE, REFRESH_GRANT, TOKEN_TIMEOUT, TokenAnswer, bearer,
-    call, request_id, url,
+    call, json_body, request_id, url,
 };
 
 const API: &str = "https://api.anthropic.com";
@@ -105,11 +104,11 @@ impl Anthropic for AnthropicApi {
             &self.api,
             &format!("/api/organizations/{}/reset_rate_limits", path_segment(organization)),
         );
-        let body = json::to_bytes(&SpendRequest {
+        let body = json_body(&SpendRequest {
             program: "cedar_ember",
             grant_id: grant,
             request_id: request_id()?,
-        });
+        })?;
         let (http, authorization) = (self.http.clone(), bearer(access_token));
         let answer: SpendResult = call(move || {
             let headers = [(AUTHORIZATION, authorization.expose().as_str()), BETA, USER_AGENT];
@@ -129,12 +128,12 @@ impl Anthropic for AnthropicApi {
     }
 
     async fn renew(&self, refresh_token: &Secret<String>, scopes: &[String]) -> Result<RenewedTokens, CallError> {
-        let body = Secret::new(json::to_bytes(&RenewRequest {
+        let body = Secret::new(json_body(&RenewRequest {
             grant_type: REFRESH_GRANT,
             refresh_token: refresh_token.expose(),
             client_id: CLIENT_ID,
             scope: (!scopes.is_empty()).then(|| scopes.join(" ")),
-        }));
+        })?);
         let (http, url, old) = (self.http.clone(), self.token_url.clone(), refresh_token.clone());
         let answer: TokenAnswer = call(move || http.post_json(&url, &body, TOKEN_TIMEOUT)).await?;
         Ok(answer.renewed(old))

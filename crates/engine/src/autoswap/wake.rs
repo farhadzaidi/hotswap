@@ -204,9 +204,9 @@ impl<P: Ports> Engine<P> {
         if waiter.is_gone() {
             return self.debug(|| format!("{app}: dropped the wait for session {session}: its hook ended"));
         }
-        let active = self.active(app).await;
+        let active = self.refresh_active(app).await;
         let key = active.key().cloned();
-        let can_switch = !matches!(active, Active::Unknown(_));
+        let can_switch = !matches!(active, Active::Unreadable | Active::Unidentified(_));
         let targets = self.usage_targets(app);
         let (reads, check) = self
             .read_to_switch(app, targets, &BTreeMap::from([(app, active)]))

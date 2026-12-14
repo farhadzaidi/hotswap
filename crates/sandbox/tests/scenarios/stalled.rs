@@ -4,24 +4,13 @@
 use hotswap_core::model::{App, Service};
 use hotswap_protocol::request::Request;
 use hotswap_protocol::settings::AutoSwapSetting;
-use hotswap_sandbox::{Action, Scenario, codex_stop};
+use hotswap_sandbox::{Scenario, codex_stop};
 use jiff::{SignedDuration, Timestamp};
 
-use crate::{mins, out_until, secs};
+use crate::{continued_threads, mins, out_until, secs};
 
 const CODEX: App = App::Codex;
 const OPENAI: Service = Service::OpenAi;
-
-fn continued(s: &Scenario) -> Vec<String> {
-    s.world
-        .actions()
-        .into_iter()
-        .filter_map(|action| match action {
-            Action::ContinuedThread { thread, .. } => Some(thread),
-            _ => None,
-        })
-        .collect()
-}
 
 /// Codex with `work` and `personal` saved, `personal` active, both out until `back_in` from now, and thread
 /// `t1` stopped at a limit with no account to continue on. Returns when the accounts are back.
@@ -33,7 +22,7 @@ async fn stalled(back_in: SignedDuration) -> (Scenario, Timestamp) {
     s.world.hit_codex_limit("t1");
     s.hook(codex_stop("t1")).await;
     s.advance(secs(60)).await;
-    assert!(continued(&s).is_empty(), "every account is out");
+    assert!(continued_threads(&s).is_empty(), "every account is out");
     (s, back)
 }
 
@@ -50,7 +39,7 @@ async fn a_stalled_thread_continues_after_a_switch_by_hand() {
     s.use_account(CODEX, "work").await.unwrap();
     s.advance(secs(10)).await;
 
-    assert_eq!(continued(&s), ["t1"]);
+    assert_eq!(continued_threads(&s), ["t1"]);
     assert!(s.logged_line("codex: the active account changed, so 1 threads that stopped at a usage limit continue"));
 }
 
@@ -62,7 +51,7 @@ async fn a_stalled_thread_continues_after_a_new_login_with_room() {
     s.sign_in(CODEX, "spare").await;
     s.advance(secs(1)).await;
 
-    assert_eq!(continued(&s), ["t1"]);
+    assert_eq!(continued_threads(&s), ["t1"]);
     assert!(s.logged_line("codex: continued thread t1 on spare"));
     assert!(s.logged_line("codex: a new login has room, so 1 threads that stopped at a usage limit continue"));
 }
@@ -75,11 +64,15 @@ async fn a_stalled_thread_continues_a_minute_after_an_account_is_back() {
     s.world.set_used(OPENAI, "work", 0.0, 20.0);
     s.world.set_used(OPENAI, "personal", 0.0, 20.0);
     until(&mut s, back + mins(1) - secs(1)).await;
-    assert_eq!(continued(&s).len(), 0, "the check waits a minute past the reset");
+    assert_eq!(
+        continued_threads(&s).len(),
+        0,
+        "the check waits a minute past the reset"
+    );
 
     s.advance(secs(1)).await;
 
-    assert_eq!(continued(&s), ["t1"]);
+    assert_eq!(continued_threads(&s), ["t1"]);
     assert!(s.logged_line("codex: an account's windows reset, so 1 threads that stopped at a usage limit continue"));
 }
 
@@ -94,7 +87,7 @@ async fn at_the_reset_time_an_active_account_still_out_is_switched_off() {
     s.advance(secs(10)).await;
 
     assert_eq!(s.world.active_handle(CODEX).as_deref(), Some("work"));
-    assert_eq!(continued(&s), ["t1"]);
+    assert_eq!(continued_threads(&s), ["t1"]);
 }
 
 #[tokio::test]
@@ -114,7 +107,7 @@ async fn a_thread_that_ran_again_since_its_limit_is_no_longer_stalled() {
     s.use_account(CODEX, "work").await.unwrap();
     s.advance(secs(10)).await;
 
-    assert_eq!(continued(&s).len(), 0);
+    assert_eq!(continued_threads(&s).len(), 0);
     assert!(s.logged_line("codex: thread t1 ran again since its usage limit, so it isn't continued"));
     let planned = "so 1 threads that stopped at a usage limit continue";
     assert_eq!(s.log_count(planned), 1);
@@ -138,5 +131,5 @@ async fn with_auto_swap_off_a_switch_continues_no_stalled_thread_and_no_reset_ti
     s.use_account(CODEX, "work").await.unwrap();
     s.advance(mins(40)).await;
 
-    assert_eq!(continued(&s).len(), 0);
+    assert_eq!(continued_threads(&s).len(), 0);
 }

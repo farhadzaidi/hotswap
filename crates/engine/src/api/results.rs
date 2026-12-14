@@ -116,25 +116,30 @@ impl<P: Ports> Engine<P> {
     /// A sign-in to an account that is out, with what auto-swap did and the message that says so.
     fn signed_in_out(&self, app: App, out: OutAtSignIn) -> Result<api_sign_in::SignedInOut, EngineError> {
         use api_sign_in::AfterSignedInOut as Then;
-        let then = match out.then {
-            AfterOut::Switched { to, .. } => Then::Switched {
-                to: self
-                    .account_id(app, &to)
-                    .ok_or_else(|| EngineError::missing("find the account to switch to"))?,
-            },
-            AfterOut::Stayed(StayReason::AutoSwapOff) => Then::AutoSwapOff,
-            AfterOut::Stayed(StayReason::NoAccountWithRoom) => Then::NoAccountWithRoom,
-            AfterOut::SwitchFailed { message } => Then::SwitchFailed { message },
-        };
-        let follow_up = match &then {
-            Then::Switched { to } => OutFollowUp::Switched { to: &to.name },
-            Then::AutoSwapOff => OutFollowUp::Stayed(StayReason::AutoSwapOff),
-            Then::SwitchFailed { message } => OutFollowUp::SwitchFailed { message },
-            // Only the kinds above are built here.
-            Then::NoAccountWithRoom | Then::Other => OutFollowUp::Stayed(StayReason::NoAccountWithRoom),
-        };
+        let label = self.label(app, &out.key);
         let tz = self.ports.clock().time_zone();
-        let message = messages::signed_in_out(app, self.label(app, &out.key), out.back_at, follow_up, self.now(), &tz);
+        let now = self.now();
+        let message_for = |follow_up| messages::signed_in_out(app, &label, out.back_at, follow_up, now, &tz);
+        let (then, message) = match out.then {
+            AfterOut::Switched { to, .. } => {
+                let to = self
+                    .account_id(app, &to)
+                    .ok_or_else(|| EngineError::missing("find the account to switch to"))?;
+                let message = message_for(OutFollowUp::Switched { to: &to.name });
+                (Then::Switched { to }, message)
+            }
+            AfterOut::Stayed(reason) => {
+                let then = match reason {
+                    StayReason::AutoSwapOff => Then::AutoSwapOff,
+                    StayReason::NoAccountWithRoom => Then::NoAccountWithRoom,
+                };
+                (then, message_for(OutFollowUp::Stayed(reason)))
+            }
+            AfterOut::SwitchFailed { message: failure } => {
+                let message = message_for(OutFollowUp::SwitchFailed { message: &failure });
+                (Then::SwitchFailed { message: failure }, message)
+            }
+        };
         Ok(api_sign_in::SignedInOut {
             back_at: out.back_at.map(Into::into),
             then,

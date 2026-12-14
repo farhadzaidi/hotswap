@@ -13,6 +13,7 @@ use hotswap_core::service::{CallError, PROFILE_RETRY_DELAYS, retries_profile};
 use hotswap_core::switching::new_login::Arrival;
 use hotswap_core::switching::retention::{self, is_kept};
 use hotswap_core::time::shift;
+use hotswap_core::usage::cache::Freshness;
 use jiff::SignedDuration;
 use sha2::{Digest, Sha256};
 
@@ -26,15 +27,17 @@ use crate::state::{CachedIdentity, SavedAccount, SavedLogin};
 pub(crate) enum Active {
     /// The app has no login.
     None,
-    /// The app has a login whose account hotswap can't name, if it could read the login at all.
-    Unknown(Option<Login>),
+    /// The app has a login hotswap can't read.
+    Unreadable,
+    /// The app has a login whose account hotswap can't name.
+    Unidentified(Login),
     /// The login belongs to a saved account.
     Known(KnownLogin),
 }
 
 pub(crate) struct KnownLogin {
     pub(super) key: AccountKey,
-    login: Login,
+    pub(super) login: Login,
     pub(super) saved: Saved,
 }
 
@@ -52,15 +55,7 @@ impl Active {
     pub(crate) fn key(&self) -> Option<&AccountKey> {
         match self {
             Active::Known(known) => Some(&known.key),
-            Active::None | Active::Unknown(_) => None,
-        }
-    }
-
-    pub(super) fn login(&self) -> Option<&Login> {
-        match self {
-            Active::Known(known) => Some(&known.login),
-            Active::Unknown(login) => login.as_ref(),
-            Active::None => None,
+            Active::None | Active::Unreadable | Active::Unidentified(_) => None,
         }
     }
 }
@@ -81,7 +76,7 @@ impl<P: Ports> Engine<P> {
     /// saved one as `reason` allows. The app's look follows what was read.
     pub(crate) async fn save_active(&mut self, app: App, reason: SaveReason) -> Result<Active, EngineError> {
         let active = self.read_and_save_active(app, reason).await;
-        // A login that can't be read counts as one nobody can name, as `active` treats it.
+        // A login that can't be read counts as one nobody can name, as `refresh_active` treats it.
         let seen = active.as_ref().map_or(Seen::Unsaved, Seen::of);
         self.saw_active(app, seen);
         active
@@ -102,19 +97,19 @@ impl<P: Ports> Engine<P> {
             Err(LoginError::Empty) => Ok(Active::None),
             Err(error) => {
                 self.log(&format!("{app}: the active login can't be read: {error}"));
-                Ok(Active::Unknown(None))
+                Ok(Active::Unreadable)
             }
         }
     }
 
     /// The app's active login, saved if it is new or newer. A login that can't be read is logged and
     /// counts as one nobody can name, so nothing switches away from it.
-    pub(crate) async fn active(&mut self, app: App) -> Active {
+    pub(crate) async fn refresh_active(&mut self, app: App) -> Active {
         self.save_active(app, SaveReason::Refresh)
             .await
             .unwrap_or_else(|error| {
                 self.log(&format!("{app}: {}", self.describe(&error)));
-                Active::Unknown(None)
+                Active::Unreadable
             })
     }
 
@@ -162,7 +157,7 @@ impl<P: Ports> Engine<P> {
                 self.log(&format!(
                     "{app}: couldn't tell which account is signed in, so it isn't saved yet"
                 ));
-                return Ok(Active::Unknown(Some(login)));
+                return Ok(Active::Unidentified(login));
             };
             self.put(app, &key, &login).await?;
             self.add_login(app, identity);
@@ -202,7 +197,7 @@ impl<P: Ports> Engine<P> {
             Ok(Active::Known(known)) if before.as_ref() != Some(&known.key) && !self.signing_in(app) => {
                 self.check_new_login(app, &known.key, Arrival::Noticed).await;
             }
-            Ok(Active::Known(_) | Active::Unknown(_)) => {}
+            Ok(Active::Known(_) | Active::Unreadable | Active::Unidentified(_)) => {}
             Err(error) => self.log(&format!("{app}: {}", self.describe(&error))),
         }
     }
@@ -216,12 +211,8 @@ impl<P: Ports> Engine<P> {
         match app {
             App::Codex => self.mark_signed_out(app, &key, SignedOutReason::LoggedOut),
             App::ClaudeCode | App::ClaudeDesktop => {
-                let targets = self
-                    .state
-                    .logins(app)
-                    .map(|(saved, _)| (app, saved.account.key.clone()))
-                    .collect();
-                self.read_usage(targets, &BTreeMap::new(), true).await;
+                let targets = self.usage_targets(app);
+                self.read_usage(targets, &BTreeMap::new(), Freshness::Fresh).await;
             }
         }
     }
@@ -258,7 +249,7 @@ impl<P: Ports> Engine<P> {
                 self.debug(|| format!("{app}: couldn't identify the active login"));
             }
         }
-        Active::Unknown(Some(login))
+        Active::Unidentified(login)
     }
 
     async fn identify(&mut self, login: &Login) -> Identified {

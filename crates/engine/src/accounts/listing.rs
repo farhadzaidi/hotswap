@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hotswap_core::login;
 use hotswap_core::model::{AccountKey, App};
 use hotswap_core::setup::Setup;
+use hotswap_core::usage::cache::Freshness;
 
 use crate::accounts::capture::Active;
 use crate::accounts::usage::Reads;
@@ -36,7 +37,7 @@ impl Seen {
     pub(crate) fn of(active: &Active) -> Self {
         match active {
             Active::None => Seen::None,
-            Active::Unknown(_) => Seen::Unsaved,
+            Active::Unreadable | Active::Unidentified(_) => Seen::Unsaved,
             Active::Known(known) => Seen::Saved(known.key.clone()),
         }
     }
@@ -56,7 +57,7 @@ impl<P: Ports> Engine<P> {
         let mut actives = BTreeMap::new();
         for &app in apps {
             // One app's unreadable login shouldn't hide the others.
-            let active = self.active(app).await;
+            let active = self.refresh_active(app).await;
             let look = Look {
                 active: Seen::of(&active),
                 setup: self.read_setup(app).await,
@@ -76,7 +77,7 @@ impl<P: Ports> Engine<P> {
                     .map(move |(saved, _)| (app, saved.account.key.clone()))
             })
             .collect();
-        self.read_usage(targets, &actives, false).await
+        self.read_usage(targets, &actives, Freshness::Recent).await
     }
 
     /// Keeps the app's look current with the login it uses now. An app not looked at yet waits for its

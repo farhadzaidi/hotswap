@@ -9,8 +9,10 @@ use std::collections::BTreeMap;
 use hotswap_core::model::{AccountKey, App};
 use hotswap_core::switching::pick::EarlyReason;
 use hotswap_core::switching::reset::{self, AfterSpend, SpentInput};
+use hotswap_core::usage::cache::Freshness;
 
 use crate::accounts::switch::Target;
+use crate::accounts::usage::Reads;
 use crate::answer::{AfterSpent, RoomBack};
 use crate::autoswap::codex::Usable;
 use crate::engine::Engine;
@@ -42,40 +44,37 @@ impl<P: Ports> Engine<P> {
     async fn move_to_room(&mut self, app: App, spent: &AccountKey) -> AfterSpent {
         let auto_swap = self.settings.auto_swap(app);
         let threshold = self.settings.early_switch();
-        let active = self.active(app).await;
-        let Some(key) = active.key().cloned() else {
-            return if auto_swap {
-                AfterSpent::Banked { on: None }
-            } else {
-                AfterSpent::AutoSwapOff { on: None }
-            };
-        };
-        if !auto_swap {
-            return AfterSpent::AutoSwapOff { on: Some(key) };
-        }
+        let active = self.refresh_active(app).await;
+        let key = active.key().cloned();
         let actives = BTreeMap::from([(app, active)]);
-        let mut reads = self.read_usage(vec![(app, key.clone())], &actives, false).await;
-        let current = self.candidates(app, &reads).into_iter().find(|login| login.key == key);
+        let mut reads = Reads::new();
         let mut check = None;
-        if reset::reads_others(auto_swap, current.as_ref(), threshold, self.now()) {
-            let (others, checked) = self.read_others(app, &key, &actives).await;
-            reads.extend(others);
-            check = Some(checked);
+        // Usage is read only when something could follow, because the endpoint rate-limits each login.
+        if auto_swap && let Some(key) = &key {
+            reads = self
+                .read_usage(vec![(app, key.clone())], &actives, Freshness::Recent)
+                .await;
+            let current = self.candidates(app, &reads).into_iter().find(|login| &login.key == key);
+            if reset::reads_others(auto_swap, current.as_ref(), threshold, self.now()) {
+                let (others, checked) = self.read_others(app, key, &actives).await;
+                reads.extend(others);
+                check = Some(checked);
+            }
         }
         let candidates = self.candidates(app, &reads);
         let input = SpentInput {
             auto_swap,
             logins: &candidates,
-            active: Some(&key),
+            active: key.as_ref(),
             threshold,
             now: self.now(),
         };
-        let (to, reason) = match reset::after_spend(&input) {
-            AfterSpend::AutoSwapOff => return AfterSpent::AutoSwapOff { on: Some(key) },
-            AfterSpend::Stay if &key == spent => return AfterSpent::AlreadyOn,
-            AfterSpend::Stay => return AfterSpent::Banked { on: Some(key) },
-            AfterSpend::StayOut => return AfterSpent::StayedOut { on: key },
-            AfterSpend::Switch(switch) => (switch.to.key.clone(), switch.reason),
+        let (from, to, reason) = match reset::after_spend(&input) {
+            AfterSpend::AutoSwapOff => return AfterSpent::AutoSwapOff { on: key.clone() },
+            AfterSpend::Stay if key.as_ref() == Some(spent) => return AfterSpent::AlreadyOn,
+            AfterSpend::Stay => return AfterSpent::Banked { on: key.clone() },
+            AfterSpend::StayOut { on } => return AfterSpent::StayedOut { on: on.clone() },
+            AfterSpend::Switch { from, switch } => (from.clone(), switch.to.key.clone(), switch.reason),
         };
         let why = format!("a reset was spent on {}, and {reason}", self.label(app, spent));
         let check = self.checked(app, check).await;
@@ -92,7 +91,7 @@ impl<P: Ports> Engine<P> {
             Err(error) => {
                 let message = self.describe(&error);
                 self.log(&format!("{app}: the switch after a spent reset failed: {message}"));
-                AfterSpent::SwitchFailed { on: key, to, message }
+                AfterSpent::SwitchFailed { on: from, to, message }
             }
         }
     }

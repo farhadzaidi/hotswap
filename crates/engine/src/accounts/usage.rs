@@ -10,11 +10,11 @@ use hotswap_core::service::{
     self, CallError, USAGE_RETRY_DELAY, renewal_may_have_ended_tokens, renewal_rejected, retries_usage,
 };
 use hotswap_core::time::{format_time, shift};
-use hotswap_core::usage::cache::Read;
+use hotswap_core::usage::cache::{Freshness, Read};
 use hotswap_core::usage::{UsageRead, UsageReport};
 use jiff::Timestamp;
 
-use crate::accounts::capture::Active;
+use crate::accounts::capture::{Active, KnownLogin};
 use crate::accounts::switch::RunCheck;
 use crate::engine::{Engine, Failure};
 use crate::join::join_all;
@@ -30,25 +30,27 @@ pub(super) struct Job<'a> {
     key: AccountKey,
     /// The app's active login, to call with when it is this account's. The app renews it, so hotswap
     /// never does.
-    active: Option<&'a Login>,
-    active_is_this: bool,
-    /// The app has a login that couldn't be read, which may be this account's.
-    active_unreadable: bool,
-    /// The saved login may be renewed for the call.
-    renews: bool,
+    active: Option<&'a Active>,
+    renewal: Renewal,
 }
 
 impl<'a> Job<'a> {
-    pub(super) fn new(app: App, key: AccountKey, active: Option<&'a Active>, renews: bool) -> Self {
+    pub(super) fn new(app: App, key: AccountKey, active: Option<&'a Active>, renewal: Renewal) -> Self {
         Self {
             app,
-            active_is_this: active.and_then(Active::key) == Some(&key),
-            active: active.and_then(Active::login),
-            active_unreadable: matches!(active, Some(Active::Unknown(None))),
-            renews,
             key,
+            active,
+            renewal,
         }
     }
+}
+
+/// Whether a read may renew a saved login whose access token has expired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Renewal {
+    Allowed,
+    /// The read is for a switch that can't go ahead, so a renewal would end a refresh token for nothing.
+    Withheld,
 }
 
 /// How a call for usage went.
@@ -73,15 +75,16 @@ pub(super) enum RenewFailure {
 }
 
 impl<P: Ports> Engine<P> {
-    /// Reads usage for each target, reusing recent readings unless `fresh`. `actives` holds the apps'
-    /// active logins, to tell which saved login is in use.
+    /// Reads usage for each target, reusing recent readings as `freshness` allows. `actives` holds the
+    /// apps' active logins, to tell which saved login is in use.
     pub(crate) async fn read_usage(
         &mut self,
         targets: Vec<(App, AccountKey)>,
         actives: &BTreeMap<App, Active>,
-        fresh: bool,
+        freshness: Freshness,
     ) -> Reads {
-        self.read_usage_renewing(targets, actives, fresh, true).await
+        self.read_usage_renewing(targets, actives, freshness, Renewal::Allowed)
+            .await
     }
 
     /// Checks whether the app runs, then reads usage for the app's `targets` to choose a switch's target. When
@@ -93,17 +96,48 @@ impl<P: Ports> Engine<P> {
         actives: &BTreeMap<App, Active>,
     ) -> (Reads, RunCheck) {
         let check = self.check_runs(app).await;
-        let reads = self.read_usage_renewing(targets, actives, false, check.passed()).await;
+        let renewal = if check.passed() {
+            Renewal::Allowed
+        } else {
+            Renewal::Withheld
+        };
+        let reads = self
+            .read_usage_renewing(targets, actives, Freshness::Recent, renewal)
+            .await;
         (reads, check)
     }
 
-    /// Reads usage as [`Engine::read_usage`] does, renewing expired saved logins only when `renews`.
+    /// Every saved login of the app, for a usage read.
+    pub(crate) fn usage_targets(&self, app: App) -> Vec<(App, AccountKey)> {
+        self.state
+            .logins(app)
+            .map(|(saved, _)| (app, saved.account.key.clone()))
+            .collect()
+    }
+
+    /// The cached usage of the app's saved logins other than the active one, for a check that has read the
+    /// active one's and now compares it with the rest to choose a switch's target.
+    pub(crate) async fn read_others(
+        &mut self,
+        app: App,
+        active: &AccountKey,
+        actives: &BTreeMap<App, Active>,
+    ) -> (Reads, RunCheck) {
+        let others = self
+            .usage_targets(app)
+            .into_iter()
+            .filter(|(_, other)| other != active)
+            .collect();
+        self.read_to_switch(app, others, actives).await
+    }
+
+    /// Reads usage as [`Engine::read_usage`] does, renewing expired saved logins as `renewal` allows.
     async fn read_usage_renewing(
         &mut self,
         targets: Vec<(App, AccountKey)>,
         actives: &BTreeMap<App, Active>,
-        fresh: bool,
-        renews: bool,
+        freshness: Freshness,
+        renewal: Renewal,
     ) -> Reads {
         let now = self.now();
         let mut reads = Reads::new();
@@ -112,11 +146,11 @@ impl<P: Ports> Engine<P> {
             let Some(saved) = self.state.login(app, &key) else {
                 continue;
             };
-            if let Some(read) = saved.usage.lookup(fresh, now) {
+            if let Some(read) = saved.usage.lookup(freshness, now) {
                 self.debug(|| format!("{app}: usage for {}: {}", self.label(app, &key), describe(&read)));
                 reads.insert((app, key), read);
             } else {
-                jobs.push(Job::new(app, key, actives.get(&app), renews));
+                jobs.push(Job::new(app, key, actives.get(&app), renewal));
             }
         }
         let fetched = join_all(jobs.iter().map(|job| fetch(&*self.ports, job))).await;
@@ -190,9 +224,9 @@ impl<P: Ports> Engine<P> {
 
 fn describe(read: &Read) -> String {
     match read {
-        Read::Fresh(reading) => format!("fresh ({})", reading.usage),
-        Read::Reused(reading) => format!("reused ({})", reading.usage),
-        Read::StandIn(reading) => format!("standing in ({})", reading.usage),
+        Read::Fresh(reading) => format!("fresh ({})", reading.report.usage),
+        Read::Reused(reading) => format!("reused ({})", reading.report.usage),
+        Read::StandIn(reading) => format!("standing in ({})", reading.report.usage),
         Read::Unknown => String::from("unknown"),
         Read::Rejected => String::from("rejected"),
     }
@@ -242,18 +276,22 @@ pub(super) async fn calling_login<'a, P: Ports>(ports: &P, job: &Job<'a>) -> Res
     };
     // A saved login with the app's current refresh token is in use, even when hotswap can't name the
     // active account.
-    let in_use = job
-        .active
-        .filter(|active| job.active_is_this || active.shares_refresh_token(&saved));
+    let in_use = match job.active {
+        Some(Active::Known(known)) if known.key == job.key => Some(&known.login),
+        Some(Active::Known(KnownLogin { login, .. }) | Active::Unidentified(login)) => {
+            Some(login).filter(|login| login.shares_refresh_token(&saved))
+        }
+        Some(Active::None | Active::Unreadable) | None => None,
+    };
     match in_use {
         Some(active) if access_expired(job.app, access_expiry(ports, active), now) => Err(Uncallable::NoUsableToken),
         Some(active) => Ok(Calling {
             login: Cow::Borrowed(active),
             renewed: false,
         }),
-        // A renewal would end the refresh token the app may hold, signing it out, or would be for a switch
-        // that can't go ahead.
-        None if (job.active_unreadable || !job.renews)
+        // A renewal would end the refresh token the app may hold in a login that can't be read, signing it
+        // out, or would be for a switch that can't go ahead.
+        None if (matches!(job.active, Some(Active::Unreadable)) || job.renewal == Renewal::Withheld)
             && access_expired(job.app, access_expiry(ports, &saved), now) =>
         {
             Err(Uncallable::NoUsableToken)
@@ -334,13 +372,13 @@ pub(super) async fn renew_if_expired<P: Ports>(
     if !access_expired(login.app(), access_expiry(ports, login), ports.clock().now()) {
         return Ok(None);
     }
-    renew(ports, key, login).await
+    renew(ports, key, login).await.map(Some)
 }
 
-/// The saved login renewed; `None` for the desktop app, whose logins hotswap doesn't renew. The old
-/// refresh token stops working once the new tokens arrive, so the renewed login is saved before anything
-/// else happens.
-pub(super) async fn renew<P: Ports>(ports: &P, key: &AccountKey, login: &Login) -> Result<Option<Login>, RenewFailure> {
+/// The saved login renewed. A login without a refresh token, as the desktop app's always are, can't be
+/// renewed, so it has expired. The old refresh token stops working once the new tokens arrive, so the
+/// renewed login is saved before anything else happens.
+pub(super) async fn renew<P: Ports>(ports: &P, key: &AccountKey, login: &Login) -> Result<Login, RenewFailure> {
     let now = ports.clock().now();
     let Some(refresh_token) = login.refresh_token() else {
         return Err(RenewFailure::Expired);
@@ -348,7 +386,7 @@ pub(super) async fn renew<P: Ports>(ports: &P, key: &AccountKey, login: &Login) 
     let tokens = match login {
         Login::Codex(_) => ports.openai().renew(refresh_token).await,
         Login::ClaudeCode(code) => ports.anthropic().renew(refresh_token, &code.scopes).await,
-        Login::ClaudeDesktop(_) => return Ok(None),
+        Login::ClaudeDesktop(_) => return Err(RenewFailure::Expired),
     };
     let tokens = match tokens {
         Ok(tokens) => tokens,
@@ -364,7 +402,7 @@ pub(super) async fn renew<P: Ports>(ports: &P, key: &AccountKey, login: &Login) 
     let renewed = match login {
         Login::ClaudeCode(code) => code.renewed(&tokens, now).map(Login::ClaudeCode),
         Login::Codex(codex) => codex.renewed(&tokens, now).map(Login::Codex),
-        Login::ClaudeDesktop(_) => return Ok(None),
+        Login::ClaudeDesktop(_) => return Err(RenewFailure::Expired),
     }
     .map_err(|source| {
         RenewFailure::Lost(Failure::Login {
@@ -382,5 +420,5 @@ pub(super) async fn renew<P: Ports>(ports: &P, key: &AccountKey, login: &Login) 
                 source,
             })
         })?;
-    Ok(Some(renewed))
+    Ok(renewed)
 }

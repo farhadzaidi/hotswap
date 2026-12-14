@@ -27,6 +27,7 @@
   --wash: rgb(255 255 255 / 6%);
   --amber: #f4a340;
   --amber-text: #f6b25e;
+  --on-amber: #1f1206;
   --amber-wash: rgb(244 163 64 / 11%);
   --amber-line: rgb(244 163 64 / 60%);
   --grid: rgb(255 255 255 / 4%);
@@ -124,10 +125,22 @@ code { font-family: var(--font-mono); }
 .tab svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 .tab:hover { color: var(--text); background: var(--wash); }
 .tab[aria-selected="true"] { color: var(--amber-text); background: var(--amber-wash); }
-.panel { padding: 6px 12px 12px; }
+.panel { padding: 16px 12px 12px; }
 .panel[hidden] { display: none; }
-.subhead { margin-top: 14px; font-size: 13px; font-weight: 500; color: var(--muted); }
-.secondaries { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.primary { display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px 18px;
+  background: linear-gradient(180deg, #f8bd6c, var(--amber)); color: var(--on-amber);
+  border-radius: var(--radius-panel); text-decoration: none;
+  box-shadow: 0 10px 30px -10px rgb(244 163 64 / 55%), 0 0 0 1px rgb(0 0 0 / 6%) inset, 0 1px 0 rgb(255 255 255 / 35%) inset;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease; }
+.primary:hover { filter: brightness(1.04); transform: translateY(-1px);
+  box-shadow: 0 14px 34px -10px rgb(244 163 64 / 65%), 0 0 0 1px rgb(0 0 0 / 6%) inset, 0 1px 0 rgb(255 255 255 / 35%) inset; }
+.primary:active { transform: translateY(0); }
+.primary:focus-visible { outline-offset: 3px; }
+.primary svg { width: 22px; height: 22px; flex: none; }
+.primary .label { display: block; font-weight: 700; font-size: 17px; line-height: 1.2; }
+.primary .sub { display: block; font-size: 12.5px; opacity: 0.68; line-height: 1.3; margin-top: 1px; }
+.subhead { margin-top: 18px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.secondaries { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
 .secondary { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: var(--radius-panel);
   border: 1px solid var(--line-strong); color: var(--text); text-decoration: none; font-size: 14.5px; font-weight: 500;
   transition: border-color 0.15s ease, background-color 0.15s ease; }
@@ -136,9 +149,15 @@ code { font-family: var(--font-mono); }
 .secondary .kind { margin-left: auto; color: var(--muted); font-size: 12.5px; font-weight: 400; }
 .note { margin-top: 14px; font-size: 13.5px; color: var(--muted); display: flex; gap: 8px; }
 .note svg { flex: none; width: 15px; height: 15px; margin-top: 3px; fill: none; stroke: currentColor; stroke-width: 1.8; }
-.note code { color: var(--text); font-size: 0.95em; }
+.note code { color: var(--text); font-size: 0.9em; white-space: nowrap; }
 .note[hidden] { display: none; }
 .device-note { margin: 14px 12px 0; }
+/* The one-line install, shared by every tab: below the panels, set off by a rule. It
+   follows the tab only in which shell it's for. */
+.oneline { margin: 4px 12px 4px; padding: 14px 0 8px; border-top: 1px solid var(--line); }
+.oneline-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+  font-size: 13px; font-weight: 500; color: var(--muted); }
+.oneline-for { font-size: 12px; font-weight: 400; opacity: 0.8; white-space: nowrap; }
 
 /* Commands, with a copy button */
 .cmd { display: flex; align-items: stretch; margin-top: 8px; border: 1px solid var(--line-strong);
@@ -291,57 +310,57 @@ footer .brand img { width: 24px; height: 24px; margin: -2px; }
 
         <!-- Each download starts at the latest release's page; the script below points it at its file once it finds the release. -->
         <div class="panel" role="tabpanel" id="panel-macos" aria-labelledby="tab-macos" tabindex="0">
+          <a class="primary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="macos-universal">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
+            <span><span class="label">Download for macOS</span><span class="sub">Universal · Apple silicon and Intel · .tar.gz</span></span>
+          </a>
           <p class="subhead">Homebrew</p>
           <div class="cmd">
-            <code id="cmd-brew"><span class="prompt" aria-hidden="true">$ </span>brew install farhadzaidi/tap/hotswap</code>
-            <button class="copy" type="button" data-copy="cmd-brew" aria-label="Copy the Homebrew command">
+            <code id="cmd-brew-mac"><span class="prompt" aria-hidden="true">$ </span>brew install farhadzaidi/tap/hotswap</code>
+            <button class="copy" type="button" data-copy="cmd-brew-mac" aria-label="Copy the Homebrew command">
               <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="idle">Copy</span><span class="ok">Copied</span>
             </button>
           </div>
-          <p class="subhead">Or the install script</p>
-          <div class="cmd">
-            <code id="cmd-sh-mac"><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://github.com/farhadzaidi/hotswap/releases/latest/download/install.sh | sh</code>
-            <button class="copy" type="button" data-copy="cmd-sh-mac" aria-label="Copy the install script command">
-              <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="idle">Copy</span><span class="ok">Copied</span>
-            </button>
-          </div>
-          <p class="subhead">Or download it</p>
-          <ul class="secondaries" aria-label="macOS downloads">
-            <li><a class="secondary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="macos-universal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span>Apple silicon and Intel</span><span class="kind">.tar.gz</span></a></li>
-          </ul>
-          <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><span>Then run <code>hotswap install</code> to set it up.</span></p>
+          <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><span>After Homebrew, or once the download is unpacked into a folder on your <code>PATH</code>, run <code>hotswap install</code> to set it up.</span></p>
         </div>
 
         <div class="panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" tabindex="0" hidden>
-          <p class="subhead">Install script</p>
+          <a class="primary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="linux-x86_64" id="linux-primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
+            <span><span class="label">Download for Linux</span><span class="sub" id="linux-sub">x86_64 · glibc 2.35+ (Ubuntu 22.04+) · .tar.gz</span></span>
+          </a>
+          <ul class="secondaries" aria-label="Other Linux downloads">
+            <li><a class="secondary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="linux-aarch64" id="linux-other"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span id="linux-other-label">Arm64 (aarch64)</span><span class="kind">.tar.gz</span></a></li>
+          </ul>
+          <p class="subhead">Homebrew</p>
           <div class="cmd">
-            <code id="cmd-sh-linux"><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://github.com/farhadzaidi/hotswap/releases/latest/download/install.sh | sh</code>
-            <button class="copy" type="button" data-copy="cmd-sh-linux" aria-label="Copy the install script command">
+            <code id="cmd-brew-linux"><span class="prompt" aria-hidden="true">$ </span>brew install farhadzaidi/tap/hotswap</code>
+            <button class="copy" type="button" data-copy="cmd-brew-linux" aria-label="Copy the Homebrew command">
               <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="idle">Copy</span><span class="ok">Copied</span>
             </button>
           </div>
-          <p class="subhead">Or download it</p>
-          <ul class="secondaries" aria-label="Linux downloads" data-arm-first>
-            <li><a class="secondary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="linux-x86_64"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span>x86_64</span><span class="kind">.tar.gz</span></a></li>
-            <li data-arm><a class="secondary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="linux-aarch64"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span>Arm64</span><span class="kind">.tar.gz</span></a></li>
-          </ul>
-          <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><span>Then run <code>hotswap install</code> to set it up.</span></p>
+          <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><span>After Homebrew, or once the download is unpacked into a folder on your <code>PATH</code>, run <code>hotswap install</code> to set it up.</span></p>
         </div>
 
         <div class="panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows" tabindex="0" hidden>
-          <p class="subhead">Install script (PowerShell)</p>
+          <a class="primary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="windows-x64" id="windows-primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
+            <span><span class="label">Download for Windows</span><span class="sub" id="windows-sub">x64 · .zip</span></span>
+          </a>
+          <ul class="secondaries" aria-label="Other Windows downloads">
+            <li><a class="secondary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="windows-arm64" id="windows-other"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span id="windows-other-label">Arm64</span><span class="kind">.zip</span></a></li>
+          </ul>
+          <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><span>Once it's unzipped into a folder on your <code>Path</code>, run <code>hotswap install</code> to set it up.</span></p>
+        </div>
+
+        <div class="oneline">
+          <p class="oneline-head"><span>Or install in one line</span><span class="oneline-for" id="oneline-for">macOS and Linux · Terminal</span></p>
           <div class="cmd">
-            <code id="cmd-ps"><span class="prompt" aria-hidden="true">&gt; </span>irm https://github.com/farhadzaidi/hotswap/releases/latest/download/install.ps1 | iex</code>
-            <button class="copy" type="button" data-copy="cmd-ps" aria-label="Copy the install script command for PowerShell">
+            <code id="cmd-oneline"><span class="prompt" aria-hidden="true" id="oneline-prompt">$ </span><span id="oneline-command">curl -fsSL https://github.com/farhadzaidi/hotswap/releases/latest/download/install.sh | sh</span></code>
+            <button class="copy" type="button" data-copy="cmd-oneline" aria-label="Copy the one-line install command">
               <svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="idle">Copy</span><span class="ok">Copied</span>
             </button>
           </div>
-          <p class="subhead">Or download it</p>
-          <ul class="secondaries" aria-label="Windows downloads" data-arm-first>
-            <li><a class="secondary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="windows-x64"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span>x64</span><span class="kind">.zip</span></a></li>
-            <li data-arm><a class="secondary" href="https://github.com/farhadzaidi/hotswap/releases/latest" data-asset="windows-arm64"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span>Arm64</span><span class="kind">.zip</span></a></li>
-          </ul>
-          <p class="note"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg><span>Then run <code>hotswap install</code> to set it up.</span></p>
         </div>
       </div>
     </div>
@@ -401,7 +420,7 @@ footer .brand img { width: 24px; height: 24px; margin: -2px; }
       <ol class="steps">
         <li class="step">
           <h3>Set it up</h3>
-          <p>Sets up the hooks Claude Code and Codex run, starts the background service, and saves the login each app is using now.</p>
+          <p>Sets up the hooks Claude Code and Codex run, starts the background service, and saves the login each app is using now. The one-line install does this for you.</p>
           <div class="cmd">
             <code id="cmd-install"><span class="prompt" aria-hidden="true">$ </span>hotswap install</code>
             <button class="copy" type="button" data-copy="cmd-install" aria-label="Copy hotswap install">
@@ -452,6 +471,8 @@ footer .brand img { width: 24px; height: 24px; margin: -2px; }
       <a href="https://github.com/farhadzaidi/hotswap#readme">Docs</a>
       <a href="https://github.com/farhadzaidi/hotswap/blob/main/docs/api.md">API</a>
       <a href="https://github.com/farhadzaidi/hotswap">Source code</a>
+      <a href="https://github.com/farhadzaidi/hotswap/blob/main/PRIVACY.md">Privacy</a>
+      <a href="https://github.com/farhadzaidi/hotswap/blob/main/LICENSE">License</a>
       <a href="https://github.com/farhadzaidi/hotswap/issues">Report a bug</a>
     </nav>
   </div>
@@ -471,6 +492,13 @@ footer .brand img { width: 24px; height: 24px; margin: -2px; }
       document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
     });
     if (focus) tab.focus();
+    // The one-line install is the same script everywhere; only Windows runs it in PowerShell.
+    const windows = tab.id === 'tab-windows';
+    document.getElementById('oneline-for').textContent = windows ? 'Windows · PowerShell' : 'macOS and Linux · Terminal';
+    document.getElementById('oneline-prompt').textContent = windows ? '> ' : '$ ';
+    document.getElementById('oneline-command').textContent = windows
+      ? 'irm https://github.com/farhadzaidi/hotswap/releases/latest/download/install.ps1 | iex'
+      : 'curl -fsSL https://github.com/farhadzaidi/hotswap/releases/latest/download/install.sh | sh';
   }
   tabs.forEach((tab, i) => {
     tab.addEventListener('click', () => select(tab));
@@ -497,20 +525,28 @@ footer .brand img { width: 24px; height: 24px; margin: -2px; }
   if (os) select(document.getElementById('tab-' + os));
   document.getElementById('device-note').hidden = !mobile;
 
-  // An Arm PC sees its Arm64 download first. Chromium's user agent names x86_64 on every
-  // Linux PC, so the architecture comes from its client hints; other browsers' user agents name it.
-  function armFirst() {
-    document.querySelectorAll('[data-arm-first]').forEach(list => list.prepend(list.querySelector('[data-arm]')));
+  // An Arm PC gets its Arm64 file as the main download, and the x64 one as the other. Called
+  // once the links are filled, it fills them again.
+  function useArm(refill) {
+    const primary = document.getElementById(os + '-primary');
+    const other = document.getElementById(os + '-other');
+    [primary.dataset.asset, other.dataset.asset] = [other.dataset.asset, primary.dataset.asset];
+    document.getElementById(os + '-sub').textContent = os === 'linux'
+      ? 'Arm64 (aarch64) · glibc 2.35+ (Ubuntu 22.04+) · .tar.gz' : 'Arm64 · .zip';
+    document.getElementById(os + '-other-label').textContent = os === 'linux' ? 'x86_64' : 'x64';
+    if (refill) fillLinks();
   }
+  // Chromium's user agent names x86_64 on every Linux PC, so the architecture comes from its
+  // client hints; other browsers' user agents name it.
   const armInUserAgent = /aarch64|arm64/i.test(ua);
   if (os === 'windows' || os === 'linux') {
     if (uad && uad.getHighEntropyValues) {
       uad.getHighEntropyValues(['architecture', 'bitness']).then(v => {
         const arm = v.architecture ? v.architecture === 'arm' && v.bitness !== '32' : armInUserAgent;
-        if (arm) armFirst();
-      }).catch(() => { if (armInUserAgent) armFirst(); });
+        if (arm) useArm(true);
+      }).catch(() => { if (armInUserAgent) useArm(true); });
     } else if (armInUserAgent) {
-      armFirst();
+      useArm(false);
     }
   }
 
@@ -526,17 +562,21 @@ footer .brand img { width: 24px; height: 24px; margin: -2px; }
     'windows-x64': /^hotswap-.+-windows-x64\.zip$/,
     'windows-arm64': /^hotswap-.+-windows-arm64\.zip$/,
   };
+  let assets = [];
+  function fillLinks() {
+    document.querySelectorAll('[data-asset]').forEach(a => {
+      const pattern = ASSETS[a.dataset.asset];
+      const found = pattern && assets.find(x => pattern.test(x.name));
+      a.href = found ? found.browser_download_url : LATEST;
+    });
+  }
   fetch('https://api.github.com/repos/farhadzaidi/hotswap/releases/latest', {
     headers: { Accept: 'application/vnd.github+json' },
   })
     .then(r => (r.ok ? r.json() : null))
     .then(release => {
-      const assets = (release && Array.isArray(release.assets)) ? release.assets : [];
-      document.querySelectorAll('[data-asset]').forEach(a => {
-        const pattern = ASSETS[a.dataset.asset];
-        const found = pattern && assets.find(x => pattern.test(x.name));
-        a.href = found ? found.browser_download_url : LATEST;
-      });
+      assets = (release && Array.isArray(release.assets)) ? release.assets : [];
+      fillLinks();
     })
     .catch(() => {});
 

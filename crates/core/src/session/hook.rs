@@ -2,10 +2,14 @@
 //! off, whether it bypasses the saved login, whether it is headless, which session started it, and a
 //! headless session's stop at a limit.
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{App, SessionId};
+
+/// How long Claude Code lets a hotswap hook run, which install writes into its hooks: as long as the
+/// longest wait for an account.
+pub const CLAUDE_CODE_HOOK_TIMEOUT: SignedDuration = SignedDuration::from_hours(6);
 
 /// The variable that holds a Claude Code session's ID in the environment of the processes it starts.
 pub const SESSION_ID_VAR: &str = "CLAUDE_CODE_SESSION_ID";

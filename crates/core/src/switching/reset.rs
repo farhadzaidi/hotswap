@@ -25,13 +25,16 @@ pub struct SpentInput<'a> {
 pub enum AfterSpend<'a> {
     /// Auto-swap is off, so nothing follows: no switch, and no session or thread carries on.
     AutoSwapOff,
-    /// The active account is out, or at the early-switch percentage, so the app switches as an early check
-    /// would, to the account choice makes, which need not be the one the reset was spent on.
-    Switch(EarlySwitch<'a>),
+    /// The active account `from` is out, or at the early-switch percentage, so the app switches as an early
+    /// check would, to the account choice makes, which need not be the one the reset was spent on.
+    Switch {
+        from: &'a AccountKey,
+        switch: EarlySwitch<'a>,
+    },
     /// The active account has room, its usage is unknown, or no saved login is active: the app stays.
     Stay,
-    /// The active account is out, and no other account has room.
-    StayOut,
+    /// The active account `on` is out, and no other account has room.
+    StayOut { on: &'a AccountKey },
 }
 
 /// Whether the follow-up reads the other accounts: only when the active account is out, signed out, or at
@@ -56,10 +59,10 @@ pub fn after_spend<'a>(input: &SpentInput<'a>) -> AfterSpend<'a> {
         return AfterSpend::Stay;
     };
     if let Some(switch) = pick::early(input.logins, active, input.threshold, input.now) {
-        return AfterSpend::Switch(switch);
+        return AfterSpend::Switch { from: active, switch };
     }
     match input.logins.iter().find(|login| &login.key == active) {
-        Some(login) if !login.has_room(input.now) => AfterSpend::StayOut,
+        Some(login) if !login.has_room(input.now) => AfterSpend::StayOut { on: active },
         _ => AfterSpend::Stay,
     }
 }
@@ -82,7 +85,7 @@ mod tests {
 
     fn switched_to(after: AfterSpend<'_>) -> Option<(String, EarlyReason)> {
         match after {
-            AfterSpend::Switch(switch) => Some((switch.to.key.as_str().replace("/org", ""), switch.reason)),
+            AfterSpend::Switch { switch, .. } => Some((switch.to.key.as_str().replace("/org", ""), switch.reason)),
             _ => None,
         }
     }
@@ -129,7 +132,8 @@ mod tests {
     #[test]
     fn an_out_active_account_stays_when_no_other_account_has_room() {
         let logins = [login("home", 100.0, 0.0), login("work", 0.0, 100.0)];
-        assert_eq!(after(&logins, Some(&key("home")), true), AfterSpend::StayOut);
+        let active = key("home");
+        assert_eq!(after(&logins, Some(&active), true), AfterSpend::StayOut { on: &active });
     }
 
     #[test]

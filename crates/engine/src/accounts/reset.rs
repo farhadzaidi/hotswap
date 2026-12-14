@@ -9,10 +9,10 @@ use hotswap_core::model::{AccountKey, App};
 use hotswap_core::output::messages;
 use hotswap_core::refusal::Refusal;
 use hotswap_core::service::{CallError, spend_failure};
-use hotswap_core::usage::cache::Read;
+use hotswap_core::usage::cache::{Freshness, Read};
 use hotswap_core::usage::resets::{SpendAnswer, Unspendable, Which};
 
-use crate::accounts::usage::{Job, Uncallable, calling_login};
+use crate::accounts::usage::{Job, Renewal, Uncallable, calling_login};
 use crate::answer::{Answer, Spent};
 use crate::engine::{Engine, EngineError};
 use crate::login::Login;
@@ -33,13 +33,17 @@ impl<P: Ports> Engine<P> {
             .name(app, &key)
             .ok_or_else(|| EngineError::missing("find the account"))?;
         let actives = BTreeMap::from([(app, self.save_active(app, SaveReason::Refresh).await?)]);
-        let reads = self.read_usage(vec![(app, key.clone())], &actives, true).await;
+        let reads = self
+            .read_usage(vec![(app, key.clone())], &actives, Freshness::Fresh)
+            .await;
         let reading = match reads.get(&(app, key.clone())) {
             Some(Read::Fresh(reading)) => Some(reading),
             Some(Read::Rejected) => return Err(self.signed_out_refusal(app, &key)),
             _ => None,
         };
-        let Some((resets, usage)) = reading.and_then(|reading| Some((reading.resets.as_ref()?, reading.usage))) else {
+        let Some((resets, usage)) =
+            reading.and_then(|reading| Some((reading.report.resets.as_ref()?, reading.report.usage)))
+        else {
             return Err(Refusal::ResetsUnknown { name }.into());
         };
         let banked = resets.as_of(usage.weekly.and_then(|weekly| weekly.resets_at), self.now());
@@ -57,7 +61,7 @@ impl<P: Ports> Engine<P> {
             }
         })?;
 
-        let job = Job::new(app, key.clone(), actives.get(&app), true);
+        let job = Job::new(app, key.clone(), actives.get(&app), Renewal::Allowed);
         let login = match calling_login(&*self.ports, &job).await {
             Ok(calling) => {
                 if calling.renewed {
@@ -94,7 +98,8 @@ impl<P: Ports> Engine<P> {
         };
         self.log(&messages::reset_spent(app, &name, &reset_id));
         self.forget_readings(app, &key);
-        self.read_usage(vec![(app, key.clone())], &actives, true).await;
+        self.read_usage(vec![(app, key.clone())], &actives, Freshness::Fresh)
+            .await;
         self.notify(Notice::ResetSpent {
             app,
             account: key.clone(),

@@ -10,10 +10,11 @@ use hotswap_core::output::messages;
 use hotswap_core::session;
 use hotswap_core::session::hook::{HeadlessStop, HookEvent};
 use hotswap_core::session::transcript::{self, NoteId, Notes};
-use hotswap_core::switching::limit::{self, Failure, LimitInput, Outcome, Reason};
+use hotswap_core::switching::limit::{self, Done, Failure, LimitDecision, LimitInput, Outcome, Reason};
 use hotswap_core::switching::pick::{Candidate, UsageSign};
 use hotswap_core::switching::wait::{self, LimitHit};
 use hotswap_core::time::format_time;
+use hotswap_core::usage::cache::Freshness;
 use jiff::Timestamp;
 
 use crate::accounts::capture::Active;
@@ -165,8 +166,8 @@ impl<P: Ports> Engine<P> {
             None
         };
         let (notes, transcript) = self.read_transcript(&turn).await;
-        if !self.is_limit(&turn, notes.limit) {
-            let sign = self.near_limit(&turn.session_id, notes.near_limit);
+        if !self.record_limit(&turn, notes.limit) {
+            let sign = self.claim_near_limit_note(&turn.session_id, notes.near_limit);
             return match responder {
                 Some(responder) => {
                     self.ordinary_turn_end(turn.session_id, responder, transcript, sign)
@@ -184,9 +185,9 @@ impl<P: Ports> Engine<P> {
         self.follow(turn.session_id, waiter, after);
     }
 
-    /// Whether the turn ended at a usage limit: it failed at one, or it ended on a usage-limit note that
-    /// wasn't handled before. Either way the note is handled from now on.
-    fn is_limit(&mut self, turn: &TurnEnd, note: Option<NoteId>) -> bool {
+    /// Records the turn's usage-limit note as handled, and says whether the turn ended at a usage limit: it
+    /// failed at one, or it ended on a usage-limit note that wasn't handled before.
+    fn record_limit(&mut self, turn: &TurnEnd, note: Option<NoteId>) -> bool {
         let now = self.now();
         match turn.kind {
             // A failed turn is the limit the session's latest note told of.
@@ -212,10 +213,10 @@ impl<P: Ports> Engine<P> {
         }
     }
 
-    /// Whether the session was just told its 5-hour window is nearly used, by a note not handled before,
-    /// which is handled from now on. The note stays in the transcript for many turns, and each would
-    /// otherwise read usage fresh.
-    fn near_limit(&mut self, session: &SessionId, note: Option<NoteId>) -> UsageSign {
+    /// Claims a near-limit note not handled before, so it is handled from now on, and says whether it told
+    /// the session its 5-hour window is nearly used. The note stays in the transcript for many turns, and
+    /// each would otherwise read usage fresh.
+    fn claim_near_limit_note(&mut self, session: &SessionId, note: Option<NoteId>) -> UsageSign {
         let Some(note) = note.filter(|note| !self.state.handled_notes.contains_key(note)) else {
             return UsageSign::Ordinary;
         };
@@ -277,9 +278,9 @@ impl<P: Ports> Engine<P> {
     /// A session hit a usage limit: records the failure, reads usage, and applies the decision.
     async fn limit_hit(&mut self, session: &SessionId) -> AfterLimit {
         let app = App::ClaudeCode;
-        let active = self.active(app).await;
+        let active = self.refresh_active(app).await;
         let key = active.key().cloned();
-        let can_switch = !matches!(active, Active::Unknown(_));
+        let can_switch = !matches!(active, Active::Unreadable | Active::Unidentified(_));
         let failed_at = self.now();
         self.state.failures.entry(session.clone()).or_default().push(Failure {
             account: key.clone(),
@@ -312,33 +313,38 @@ impl<P: Ports> Engine<P> {
         let label = key
             .as_ref()
             .map_or_else(|| String::from("an unidentified login"), |key| self.label(app, key));
-        self.debug(|| {
-            let ago = |at: Timestamp| format!("{}s ago", input.now.duration_since(at).as_secs());
-            format!(
-                "{app}: limit for session {session} on {label}: auto-swap {}, {} saved logins, last switch {}, \
-                 {} failures in the last hour",
-                if auto_swap { "on" } else { "off" },
-                candidates.len(),
-                last_switch.map_or_else(|| String::from("never"), ago),
-                input.failures.len(),
-            )
-        });
+        self.debug(|| limit_diagnostic(app, session, &label, &input));
+        // Subscribers hear the decision before a switch carries it out.
         self.notify(Notice::LimitHit {
             app,
             session: session.to_owned(),
             account: key.clone(),
             decision: decision.clone(),
         });
+        self.carry_out_limit(decision, key, &label, &candidates, check).await
+    }
+
+    /// Carries out a limit decision for the active account `key`, called `label` in the log, and says what
+    /// it leads to for the session.
+    async fn carry_out_limit(
+        &mut self,
+        decision: LimitDecision,
+        key: Option<AccountKey>,
+        label: &str,
+        candidates: &[Candidate],
+        check: Option<RunCheck>,
+    ) -> AfterLimit {
+        let app = App::ClaudeCode;
         let reason = decision.reason;
-        let why = self.limit_reason(app, &reason, &candidates, key.as_ref());
+        let why = self.limit_reason(app, &reason, candidates, key.as_ref());
         match decision.outcome {
-            Outcome::Stay { wake } => {
+            Outcome::Retry => {
                 self.log(&format!("{app}: limit hit on {label}, staying: {why}"));
-                if wake {
-                    AfterLimit::Wake(FailedOn(key))
-                } else {
-                    AfterLimit::Done(no_wake_reason(&reason))
-                }
+                AfterLimit::Wake(FailedOn(key))
+            }
+            Outcome::Stay(done) => {
+                self.log(&format!("{app}: limit hit on {label}, staying: {why}"));
+                AfterLimit::Done(done_reason(done))
             }
             Outcome::Switch { to } => {
                 let check = self.checked(app, check).await;
@@ -469,12 +475,16 @@ impl<P: Ports> Engine<P> {
     async fn check_left_wake(&mut self, session: &SessionId) -> Result<(), DoneReason> {
         let app = App::ClaudeCode;
         let auto_swap = self.settings.auto_swap(app);
-        let active = self.active(app).await;
+        let active = self.refresh_active(app).await;
         let key = active.key().cloned();
         let reads = match &key {
             Some(key) if auto_swap => {
-                self.read_usage(vec![(app, key.clone())], &BTreeMap::from([(app, active)]), false)
-                    .await
+                self.read_usage(
+                    vec![(app, key.clone())],
+                    &BTreeMap::from([(app, active)]),
+                    Freshness::Recent,
+                )
+                .await
             }
             _ => Reads::new(),
         };
@@ -535,30 +545,6 @@ impl<P: Ports> Engine<P> {
         }
     }
 
-    /// Every saved login of the app, for a usage read.
-    pub(super) fn usage_targets(&self, app: App) -> Vec<(App, AccountKey)> {
-        self.state
-            .logins(app)
-            .map(|(saved, _)| (app, saved.account.key.clone()))
-            .collect()
-    }
-
-    /// The cached usage of the app's saved logins other than the active one, for a check that has read the
-    /// active one's and now compares it with the rest to choose a switch's target.
-    pub(super) async fn read_others(
-        &mut self,
-        app: App,
-        active: &AccountKey,
-        actives: &BTreeMap<App, Active>,
-    ) -> (Reads, RunCheck) {
-        let others = self
-            .usage_targets(app)
-            .into_iter()
-            .filter(|(_, other)| other != active)
-            .collect();
-        self.read_to_switch(app, others, actives).await
-    }
-
     /// `check`, or else a new one, for a switch whose choice read no other account's usage.
     pub(super) async fn checked(&self, app: App, check: Option<RunCheck>) -> RunCheck {
         match check {
@@ -572,20 +558,25 @@ impl<P: Ports> Engine<P> {
     }
 }
 
-/// Why a limit that keeps the active account without a wake leaves the session nothing to do.
-fn no_wake_reason(reason: &Reason) -> DoneReason {
-    match reason {
-        Reason::AutoSwapOff => DoneReason::AutoSwapOff,
-        Reason::TooFewAccounts => DoneReason::TooFewAccounts,
-        Reason::SwitchNotSafe => DoneReason::CannotSwitchSafely,
-        Reason::EveryAccountOutTooLong | Reason::FailedTwiceNoOtherRoom => DoneReason::NoAccountWithRoom,
-        // These lead to a switch, a wait, or a wake instead.
-        Reason::ActiveOut(_)
-        | Reason::ActiveSignedOut
-        | Reason::ActiveUnknown
-        | Reason::EveryAccountOut
-        | Reason::StillOnPreviousLogin
-        | Reason::FailedTwice
-        | Reason::HasRoom => DoneReason::NothingToDo,
+/// What a limit decision looked at, for the debug log.
+fn limit_diagnostic(app: App, session: &SessionId, label: &str, input: &LimitInput<'_>) -> String {
+    let ago = |at: Timestamp| format!("{}s ago", input.now.duration_since(at).as_secs());
+    format!(
+        "{app}: limit for session {session} on {label}: auto-swap {}, {} saved logins, last switch {}, \
+         {} failures in the last hour",
+        if input.auto_swap { "on" } else { "off" },
+        input.logins.len(),
+        input.last_switch.map_or_else(|| String::from("never"), ago),
+        input.failures.len(),
+    )
+}
+
+/// What the client hears when a limit keeps the active account and leaves the session nothing to do.
+fn done_reason(done: Done) -> DoneReason {
+    match done {
+        Done::AutoSwapOff => DoneReason::AutoSwapOff,
+        Done::TooFewAccounts => DoneReason::TooFewAccounts,
+        Done::CannotSwitchSafely => DoneReason::CannotSwitchSafely,
+        Done::NoAccountWithRoom => DoneReason::NoAccountWithRoom,
     }
 }

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::time::shift;
 use crate::usage::resets::Resets;
-use crate::usage::{FableAllowance, Usage, UsageRead};
+use crate::usage::{Usage, UsageRead, UsageReport};
 
 /// A reading younger than this is reused instead of asking again.
 const REUSE_WITHIN: SignedDuration = SignedDuration::from_secs(20);
@@ -30,19 +30,19 @@ pub struct UsageCache {
 /// A reading and when the service gave it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reading {
-    pub usage: Usage,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fable: Option<FableAllowance>,
-    /// The plan's id as the service gave it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<String>,
-    /// The banked resets the service listed with the windows; `None` when they couldn't be read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets: Option<Resets>,
-    /// How many resets the account holds when only that count could be read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unlisted_resets: Option<u32>,
+    /// Flattened, so a saved reading keeps the layout of the state files already written.
+    #[serde(flatten)]
+    pub report: UsageReport,
     pub at: Timestamp,
+}
+
+/// How recent a reading the caller can use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    /// A recent reading will do.
+    Recent,
+    /// Only a new reading will do.
+    Fresh,
 }
 
 /// What a usage read gave the caller. Each reading keeps the time the service gave it, so a reused or
@@ -71,20 +71,20 @@ impl Read {
 
     /// The usage to decide by; `None` when it is unknown.
     pub fn usage(&self) -> Option<Usage> {
-        self.reading().map(|reading| reading.usage)
+        self.reading().map(|reading| reading.report.usage)
     }
 }
 
 impl UsageCache {
     /// The answer without a call, or `None` when a call is needed. A rate-limited login is never asked;
     /// a recent reading is reused unless the caller needs a fresh one.
-    pub fn lookup(&self, fresh: bool, now: Timestamp) -> Option<Read> {
+    pub fn lookup(&self, freshness: Freshness, now: Timestamp) -> Option<Read> {
         if self.rate_limited_until.is_some_and(|until| now < until) {
             return Some(self.stand_in(now));
         }
         self.last
             .as_ref()
-            .filter(|last| !fresh && now < shift(last.at, REUSE_WITHIN))
+            .filter(|last| freshness == Freshness::Recent && now < shift(last.at, REUSE_WITHIN))
             .map(|last| Read::Reused(last.clone()))
     }
 
@@ -92,14 +92,7 @@ impl UsageCache {
     pub fn record(&mut self, read: UsageRead, now: Timestamp) -> Read {
         match read {
             UsageRead::Limits(report) => {
-                let reading = Reading {
-                    usage: report.usage,
-                    fable: report.fable,
-                    plan: report.plan,
-                    resets: report.resets,
-                    unlisted_resets: report.unlisted_resets,
-                    at: now,
-                };
+                let reading = Reading { report, at: now };
                 self.last = Some(reading.clone());
                 self.rate_limited_until = None;
                 Read::Fresh(reading)
@@ -129,12 +122,13 @@ impl UsageCache {
 
     /// The last reading's usage, however old: for what doesn't age with it, such as when a full window resets.
     pub fn last_usage(&self) -> Option<Usage> {
-        self.last.as_ref().map(|reading| reading.usage)
+        self.last.as_ref().map(|reading| reading.report.usage)
     }
 
     /// What hotswap knows without a call: a recent reading, else the last one while it may stand in.
     pub fn without_call(&self, now: Timestamp) -> Read {
-        self.lookup(false, now).unwrap_or_else(|| self.stand_in(now))
+        self.lookup(Freshness::Recent, now)
+            .unwrap_or_else(|| self.stand_in(now))
     }
 
     /// Until when the service asked hotswap not to call for this login, while that is still ahead.
@@ -145,7 +139,7 @@ impl UsageCache {
     /// Whether the last reading, however old, has the account out at `now`. Usage only falls when a window
     /// resets, so a reading that says out holds until then.
     pub fn is_out(&self, now: Timestamp) -> bool {
-        self.last.as_ref().is_some_and(|last| last.usage.is_out(now))
+        self.last.as_ref().is_some_and(|last| last.report.usage.is_out(now))
     }
 
     /// The next moment after `now` at which what this cache says without a call changes by time alone: its
@@ -154,12 +148,13 @@ impl UsageCache {
     pub fn next_change(&self, now: Timestamp) -> Option<Timestamp> {
         let reading = self.last.iter().flat_map(|last| {
             let windows = last
+                .report
                 .usage
                 .windows()
                 .map(|(_, window)| window)
-                .chain(last.fable.map(|fable| fable.window))
+                .chain(last.report.fable.map(|fable| fable.window))
                 .filter_map(|window| window.resets_at);
-            let banked = last.resets.iter().flat_map(Resets::changes);
+            let banked = last.report.resets.iter().flat_map(Resets::changes);
             [shift(last.at, REUSE_WITHIN), shift(last.at, STAND_IN_WITHIN)]
                 .into_iter()
                 .chain(windows)
@@ -173,7 +168,7 @@ impl UsageCache {
 mod tests {
     use super::*;
     use crate::testing::{ending_in, grant, now, usage, window};
-    use crate::usage::UsageReport;
+    use crate::usage::FableAllowance;
 
     fn secs(seconds: i64) -> SignedDuration {
         SignedDuration::from_secs(seconds)
@@ -182,11 +177,10 @@ mod tests {
     /// The reading a cache holds when it was taken `seconds_ago`.
     fn taken(seconds_ago: i64) -> Reading {
         Reading {
-            usage: usage(10.0, 20.0),
-            fable: None,
-            plan: None,
-            resets: None,
-            unlisted_resets: None,
+            report: UsageReport {
+                usage: usage(10.0, 20.0),
+                ..UsageReport::default()
+            },
             at: now() - secs(seconds_ago),
         }
     }
@@ -207,43 +201,46 @@ mod tests {
 
     #[test]
     fn a_reading_under_20_seconds_old_is_reused_with_the_time_it_was_taken() {
-        assert_eq!(read_at(19).lookup(false, now()), Some(Read::Reused(taken(19))));
+        assert_eq!(
+            read_at(19).lookup(Freshness::Recent, now()),
+            Some(Read::Reused(taken(19)))
+        );
     }
 
     #[test]
     fn a_reading_20_seconds_old_needs_a_call() {
-        assert_eq!(read_at(20).lookup(false, now()), None);
+        assert_eq!(read_at(20).lookup(Freshness::Recent, now()), None);
     }
 
     #[test]
     fn a_caller_that_needs_a_fresh_reading_always_calls() {
-        assert_eq!(read_at(1).lookup(true, now()), None);
+        assert_eq!(read_at(1).lookup(Freshness::Fresh, now()), None);
     }
 
     #[test]
     fn nothing_saved_needs_a_call() {
-        assert_eq!(UsageCache::default().lookup(false, now()), None);
+        assert_eq!(UsageCache::default().lookup(Freshness::Recent, now()), None);
     }
 
     #[test]
     fn a_rate_limited_login_is_not_asked_even_for_a_fresh_reading() {
         let mut cache = read_at(60);
         cache.rate_limited_until = Some(now() + secs(1));
-        assert_eq!(cache.lookup(true, now()), Some(Read::StandIn(taken(60))));
+        assert_eq!(cache.lookup(Freshness::Fresh, now()), Some(Read::StandIn(taken(60))));
     }
 
     #[test]
     fn a_rate_limited_login_with_an_old_reading_reads_as_unknown() {
         let mut cache = read_at(10 * 60);
         cache.rate_limited_until = Some(now() + secs(1));
-        assert_eq!(cache.lookup(false, now()), Some(Read::Unknown));
+        assert_eq!(cache.lookup(Freshness::Recent, now()), Some(Read::Unknown));
     }
 
     #[test]
     fn once_the_rate_limit_passes_a_call_goes_out() {
         let mut cache = read_at(60);
         cache.rate_limited_until = Some(now());
-        assert_eq!(cache.lookup(false, now()), None);
+        assert_eq!(cache.lookup(Freshness::Recent, now()), None);
     }
 
     #[test]
@@ -251,11 +248,10 @@ mod tests {
         let mut cache = read_at(60);
         cache.rate_limited_until = Some(now() - secs(1));
         let fresh = Reading {
-            usage: usage(50.0, 60.0),
-            fable: None,
-            plan: None,
-            resets: None,
-            unlisted_resets: None,
+            report: UsageReport {
+                usage: usage(50.0, 60.0),
+                ..UsageReport::default()
+            },
             at: now(),
         };
         assert_eq!(
@@ -374,7 +370,10 @@ mod tests {
         };
         cache.record(UsageRead::Limits(report), now());
         assert_eq!(
-            cache.without_call(now()).reading().and_then(|reading| reading.fable),
+            cache
+                .without_call(now())
+                .reading()
+                .and_then(|reading| reading.report.fable),
             Some(fable)
         );
         assert_eq!(cache.next_change(now() + secs(11 * 60)), Some(now() + secs(45 * 60)));
@@ -385,11 +384,11 @@ mod tests {
         let mut cache = read_at(5);
         cache.rate_limited_until = Some(now() + secs(30));
         cache.forget_reading();
-        assert_eq!(cache.lookup(false, now()), Some(Read::Unknown));
+        assert_eq!(cache.lookup(Freshness::Recent, now()), Some(Read::Unknown));
         assert_eq!(cache.rate_limited_until(now()), Some(now() + secs(30)));
         let mut unlimited = read_at(5);
         unlimited.forget_reading();
-        assert_eq!(unlimited.lookup(false, now()), None);
+        assert_eq!(unlimited.lookup(Freshness::Recent, now()), None);
     }
 
     #[test]
@@ -401,5 +400,47 @@ mod tests {
         );
         assert_eq!(Read::Unknown.reading(), None);
         assert_eq!(Read::Rejected.usage(), None);
+    }
+
+    /// A cache holding a reading of every field the service can report, rate-limited until a minute
+    /// from now.
+    fn full_cache() -> UsageCache {
+        let mut cache = UsageCache::default();
+        let report = UsageReport {
+            usage: usage(10.0, 20.0),
+            fable: Some(FableAllowance {
+                window: window(19.0, 45),
+                share_of_weekly: Some(50.0),
+            }),
+            plan: Some(String::from("pro")),
+            resets: Some(Resets {
+                grants: vec![grant("g", "full", 1)],
+                usable_count: Some(1),
+            }),
+            unlisted_resets: Some(2),
+        };
+        cache.record(UsageRead::Limits(report), now());
+        cache.rate_limited_until = Some(now() + secs(60));
+        cache
+    }
+
+    #[test]
+    fn a_saved_reading_keeps_its_json_layout() {
+        let full = concat!(
+            r#"{"last":{"usage":{"five_hour":{"used_percent":10.0,"resets_at":"2026-11-07T13:00:00Z"},"#,
+            r#""weekly":{"used_percent":20.0,"resets_at":"2026-11-10T12:00:00Z"}},"#,
+            r#""fable":{"window":{"used_percent":19.0,"resets_at":"2026-11-07T12:45:00Z"},"share_of_weekly":50.0},"#,
+            r#""plan":"pro","resets":{"grants":[{"id":"g","service_type":"full","count":1,"usable_now":true}],"#,
+            r#""usable_count":1},"unlisted_resets":2,"at":"2026-11-07T12:00:00Z"},"#,
+            r#""rate_limited_until":"2026-11-07T12:01:00Z"}"#,
+        );
+        assert_eq!(serde_json::to_string(&full_cache()).unwrap(), full);
+        assert_eq!(serde_json::from_str::<UsageCache>(full).unwrap(), full_cache());
+
+        let mut bare = UsageCache::default();
+        bare.record(limits(Usage::default()), now());
+        let bare_json = r#"{"last":{"usage":{"five_hour":null,"weekly":null},"at":"2026-11-07T12:00:00Z"}}"#;
+        assert_eq!(serde_json::to_string(&bare).unwrap(), bare_json);
+        assert_eq!(serde_json::from_str::<UsageCache>(bare_json).unwrap(), bare);
     }
 }

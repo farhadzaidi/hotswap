@@ -17,10 +17,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::json;
 use crate::services::http::{
     API_TIMEOUT, AUTHORIZATION, Http, JSON_MEDIA_TYPE, REFRESH_GRANT, TOKEN_TIMEOUT, TokenAnswer, bearer, call,
-    request_id, url,
+    json_body, request_id, url,
 };
 
 /// The time the credit list gets, as Codex gives it.
@@ -186,10 +185,10 @@ impl OpenAi for OpenAiApi {
         workspace: &str,
         credit: &str,
     ) -> Result<SpendAnswer, CallError> {
-        let body = json::to_bytes(&ConsumeRequest {
+        let body = json_body(&ConsumeRequest {
             redeem_request_id: request_id()?,
             credit_id: credit,
-        });
+        })?;
         let (http, url, authorization, workspace) = (
             self.http.clone(),
             self.consume_url.clone(),
@@ -218,12 +217,12 @@ impl OpenAi for OpenAiApi {
     }
 
     async fn renew(&self, refresh_token: &Secret<String>) -> Result<RenewedTokens, CallError> {
-        let body = Secret::new(json::to_bytes(&RenewRequest {
+        let body = Secret::new(json_body(&RenewRequest {
             client_id: CLIENT_ID,
             grant_type: REFRESH_GRANT,
             refresh_token: refresh_token.expose(),
             scope: SCOPE,
-        }));
+        })?);
         let (http, url, old) = (self.http.clone(), self.token_url.clone(), refresh_token.clone());
         let answer: TokenAnswer = call(move || http.post_json(&url, &body, TOKEN_TIMEOUT)).await?;
         Ok(answer.renewed(old))

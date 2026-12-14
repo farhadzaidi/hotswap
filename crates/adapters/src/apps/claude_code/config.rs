@@ -59,6 +59,8 @@ pub(crate) enum ConfigError {
     Raced,
     #[error("another program wrote over the change")]
     Overwritten,
+    #[error("couldn't write the change as JSON: {0}")]
+    Unwritable(serde_json::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -117,7 +119,8 @@ fn try_once(
     if changed == config {
         return Ok(ConfigUpdate::Unchanged);
     }
-    if files::write_atomic_unless_changed(path, &json::to_pretty_bytes(&changed), stamp.as_ref())? {
+    let bytes = json::to_pretty_bytes(&changed).map_err(ConfigError::Unwritable)?;
+    if files::write_atomic_unless_changed(path, &bytes, stamp.as_ref())? {
         Ok(ConfigUpdate::Updated)
     } else {
         Err(ConfigError::Raced)

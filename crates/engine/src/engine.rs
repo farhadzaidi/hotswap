@@ -275,10 +275,7 @@ impl<P: Ports> Engine<P> {
                 let next_timer = self.next_timer();
                 tokio::select! {
                     biased;
-                    Some(asker) = stops.next() => {
-                        if let Some(asker) = asker {
-                            asker.shutting_down();
-                        }
+                    Some(()) = stops.next() => {
                         stopping = Some(stop::deadline(clock.now()));
                         self.log("stopping");
                         continue;
