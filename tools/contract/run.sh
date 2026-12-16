@@ -65,6 +65,78 @@ codex_exec() {
     timeout 90 codex exec --skip-git-repo-check "say hi" >"$STATE/codex.out" 2>&1
 }
 
+# One thread through `codex app-server`; the thread it started is in $STATE/app-server.json.
+codex_app_server() {
+    timeout 120 python3 "$here/app-server.py" "$STATE/app-server.json"
+}
+
+# The transcript path a recorded hook's input gives.
+transcript_of() {
+    python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['transcript_path'])" "$1" 2>/dev/null
+}
+
+# Whether the transcript $1 has the usage-limit note hotswap reads: a meta user entry with a uuid and a
+# timestamp, whose content starts with "[Usage limit reached".
+has_limit_note() {
+    [ -n "$1" ] && python3 -c "
+import json, sys
+for line in open(sys.argv[1]):
+    e = json.loads(line)
+    c = e.get('message', {}).get('content')
+    if e.get('type') == 'user' and e.get('isMeta') and isinstance(c, str) and c.startswith('[Usage limit reached') \
+            and e.get('uuid') and e.get('timestamp'):
+        sys.exit(0)
+sys.exit(1)" "$1"
+}
+
+has_wrap_up_tag() {
+    [ -n "$1" ] && python3 -c "
+import json, sys
+sys.exit(0 if any(json.loads(line).get('usageLimitNote') == 'wrap_up' for line in open(sys.argv[1])) else 1)" "$1"
+}
+
+tagged_limit_note() {
+    has_limit_note "$1" && has_wrap_up_tag "$1"
+}
+
+# The newest rollout written since the check started (`fresh` rewrites anthropic.log).
+newest_rollout() {
+    find "$CODEX_HOME/sessions" -name 'rollout-*.jsonl' -newer "$STATE/anthropic.log" 2>/dev/null | sort | tail -1
+}
+
+# Whether the rollout $1 has a limit marker as hotswap reads one: a whole entry with a timestamp, whose
+# payload is a token_count with payload.rate_limits.rate_limit_reached_type set to $2.
+has_limit_marker() {
+    [ -n "$1" ] && python3 -c "
+import json, sys
+for line in open(sys.argv[1]):
+    e = json.loads(line)
+    p = e.get('payload') or {}
+    if e.get('timestamp') and p.get('type') == 'token_count' \
+            and (p.get('rate_limits') or {}).get('rate_limit_reached_type') == sys.argv[2]:
+        sys.exit(0)
+sys.exit(1)" "$1" "$2"
+}
+
+# Whether the rollout $1 is sessions/<year>/<month>/<day>/rollout-<time>-<thread id>[_<anything>].jsonl, with a
+# UUID for the thread ID that equals the first entry's session_meta payload.id, and $2 when it's given.
+named_for_its_thread() {
+    [ -n "$1" ] && python3 -c "
+import json, re, sys
+uuid = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+m = re.search(r'/sessions/\d{4}/\d{2}/\d{2}/rollout-[^_/]+-(' + uuid + r')(?:_[^/]*)?\.jsonl$', sys.argv[1])
+with open(sys.argv[1]) as f:
+    first = json.loads(f.readline())
+meta = first.get('payload', {}).get('id') if first.get('type') == 'session_meta' else None
+sys.exit(0 if m and m.group(1) == meta and sys.argv[2] in ('', meta) else 1)" "$1" "${2:-}"
+}
+
+# The field $1 of the thread the app server started.
+app_thread() {
+    python3 -c "import json,sys; print((json.load(open(sys.argv[1]))['thread'] or {}).get(sys.argv[2]) or '')" \
+        "$STATE/app-server.json" "$1" 2>/dev/null
+}
+
 # --- invented logins and settings -----------------------------------------------------------------------
 
 expires=$((($(date +%s) + 30 * 86400) * 1000))
@@ -149,22 +221,10 @@ fresh
 limit_headers allowed ', "anthropic-ratelimit-unified-grace-5h-utilization": "0.5"'
 echo tool >"$STATE/mode"
 claude_p "read note.txt"
-transcript="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['transcript_path'])" "$(recorded stop json)" 2>/dev/null)"
+transcript="$(transcript_of "$(recorded stop json)")"
 check "a turn in the grace window gets the usage-limit note: a meta user entry with a uuid and a timestamp" \
-    python3 -c "
-import json, sys
-for line in open(sys.argv[1]):
-    e = json.loads(line)
-    c = e.get('message', {}).get('content')
-    if e.get('type') == 'user' and e.get('isMeta') and isinstance(c, str) and c.startswith('[Usage limit reached') \
-            and e.get('uuid') and e.get('timestamp'):
-        sys.exit(0)
-sys.exit(1)" "$transcript"
-check "the usage-limit note carries usageLimitNote wrap_up" \
-    python3 -c "
-import json, sys
-sys.exit(0 if any(json.loads(line).get('usageLimitNote') == 'wrap_up' for line in open(sys.argv[1])) else 1)" \
-    "$transcript"
+    has_limit_note "$transcript"
+check "the usage-limit note carries usageLimitNote wrap_up" has_wrap_up_tag "$transcript"
 
 fresh
 limit_headers rejected ""
@@ -186,22 +246,32 @@ check "Codex with a ChatGPT login sends its turns to the configured backend" \
 fresh
 echo limit >"$STATE/codex-mode"
 codex_exec
-rollout="$(find "$CODEX_HOME/sessions" -name 'rollout-*.jsonl' -newer "$STATE/anthropic.log" | sort | tail -1)"
-check "a Codex usage limit puts a token_count entry with a timestamp and payload.rate_limits.rate_limit_reached_type in the transcript" \
-    python3 -c "
-import json, sys
-for line in open(sys.argv[1]):
-    e = json.loads(line)
-    p = e.get('payload') or {}
-    if e.get('timestamp') and p.get('type') == 'token_count' \
-            and (p.get('rate_limits') or {}).get('rate_limit_reached_type') is not None:
-        sys.exit(0)
-sys.exit(1)" "$rollout"
-check "a Codex thread's rollout is sessions/<year>/<month>/<day>/rollout-<time>-<thread id>.jsonl" \
-    python3 -c "
-import re, sys
-sys.exit(0 if re.search(r'/sessions/\d{4}/\d{2}/\d{2}/rollout-.+-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl$', sys.argv[1]) else 1)" \
-    "$rollout"
+rollout="$(newest_rollout)"
+check "a codex exec usage limit puts a token_count entry with a timestamp and payload.rate_limits.rate_limit_reached_type in the transcript" \
+    has_limit_marker "$rollout" rate_limit_reached
+check "a codex exec thread's rollout is sessions/<year>/<month>/<day>/rollout-<time>-<thread id>[_<anything>].jsonl, and the thread ID is its session_meta payload.id" \
+    named_for_its_thread "$rollout"
+echo ok >"$STATE/codex-mode"
+
+fresh
+codex_app_server
+check "codex app-server starts a thread and runs a turn against the configured backend" \
+    grep -q '"turn": "completed"' "$STATE/app-server.json"
+
+fresh
+echo limit >"$STATE/codex-mode"
+codex_app_server
+rollout="$(newest_rollout)"
+check "an app server turn at a usage limit writes a limit marker with rate_limit_reached to its rollout" \
+    has_limit_marker "$rollout" rate_limit_reached
+check "an app server thread's rollout is sessions/<year>/<month>/<day>/rollout-<time>-<thread id>[_<anything>].jsonl, and the thread ID is its session_meta payload.id and the one thread/start gave" \
+    named_for_its_thread "$rollout" "$(app_thread id)"
+
+fresh
+echo credits >"$STATE/codex-mode"
+codex_app_server
+check "an app server turn refused for spent workspace credits writes a limit marker with workspace_member_credits_depleted" \
+    has_limit_marker "$(newest_rollout)" workspace_member_credits_depleted
 echo ok >"$STATE/codex-mode"
 
 check "codex queue takes --thread, --message, and --resume" \
