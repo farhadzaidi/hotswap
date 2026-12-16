@@ -178,6 +178,7 @@ pub(crate) mod api {
             last_switch: None,
             settling_until: None,
             chat_signed_out: false,
+            threadless_rollouts: 0,
             accounts,
         }
     }

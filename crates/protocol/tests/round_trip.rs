@@ -204,6 +204,7 @@ fn app_entry(active: ActiveAccount) -> AppEntry {
         }),
         settling_until: Some(at("2026-11-12T15:04:25Z")),
         chat_signed_out: false,
+        threadless_rollouts: 0,
         accounts: usages().into_iter().map(account).collect(),
     }
 }

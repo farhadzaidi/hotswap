@@ -85,6 +85,11 @@ impl<P: Ports> Engine<P> {
             }),
             settling_until: self.settling_until(app, now).map(Into::into),
             chat_signed_out: look.chat_signed_out,
+            threadless_rollouts: if app == App::Codex {
+                u32::try_from(self.threadless_rollouts.len()).unwrap_or(u32::MAX)
+            } else {
+                0
+            },
             accounts,
         })
     }

@@ -459,6 +459,16 @@ fn account_checks(app: App, report: &AppReport, now: Timestamp, tz: &TimeZone, c
     if entry.chat_signed_out {
         checks.push(warn("chat is signed out in the desktop app").fix("sign in to chat in the app"));
     }
+    // Nothing the user does fixes it, and the log names the files, so it only informs.
+    match entry.threadless_rollouts {
+        0 => {}
+        1 => checks.push(info(
+            "couldn't tell which thread 1 rollout belongs to, so auto-swap at a usage limit may miss it; the log names it",
+        )),
+        count => checks.push(info(format!(
+            "couldn't tell which threads {count} rollouts belong to, so auto-swap at a usage limit may miss them; the log names them"
+        ))),
+    }
     // Only Claude Code's saved logins are checked for the account they belong to.
     if let Err(reason) = &report.misfiled
         && app == App::ClaudeCode
@@ -1138,6 +1148,34 @@ mod tests {
         );
         let codex = section(&app_facts(App::Codex, unchecked(App::Codex)));
         assert_eq!(lines(&codex)[2..], ["  ✓ 2 saved accounts, using work"]);
+    }
+
+    #[test]
+    fn rollouts_the_daemon_couldnt_tell_the_thread_of_are_a_quiet_line_that_fails_nothing() {
+        let threadless = |count| {
+            let mut report = report(App::Codex, saved("work"), vec![login("work"), login("home")]);
+            report.entry.threadless_rollouts = count;
+            vec![section(&app_facts(App::Codex, report))]
+        };
+        assert_eq!(
+            render(&threadless(0))[2..],
+            ["  ✓ 2 saved accounts, using work", "", "No problems."]
+        );
+        assert_eq!(
+            render(&threadless(1))[2..],
+            [
+                "  ✓ 2 saved accounts, using work",
+                "    couldn't tell which thread 1 rollout belongs to, so auto-swap at a usage limit may miss it; the \
+                 log names it",
+                "",
+                "No problems.",
+            ]
+        );
+        assert_eq!(
+            render(&threadless(3))[3],
+            "    couldn't tell which threads 3 rollouts belong to, so auto-swap at a usage limit may miss them; the log \
+             names them"
+        );
     }
 
     /// Claude Code with `work` and `personal` saved, under keys that name an organization, and this config.

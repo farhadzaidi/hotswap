@@ -56,6 +56,10 @@ pub struct AppEntry {
     pub settling_until: Option<Time>,
     /// The app has a login, but its chat is signed out (`claude-desktop` only).
     pub chat_signed_out: bool,
+    /// How many files named like rollouts the daemon couldn't tell the thread of since it started, so
+    /// auto-swap at a usage limit may miss those threads (`codex` only).
+    #[serde(default)]
+    pub threadless_rollouts: u32,
     /// The app's saved accounts, in the order hotswap first saved them.
     pub accounts: Vec<AccountEntry>,
 }

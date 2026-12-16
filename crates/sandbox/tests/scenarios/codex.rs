@@ -2,6 +2,7 @@
 //! limits that Codex records in a rollout without running its hook.
 
 use hotswap_core::model::{App, Service};
+use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::Request;
 use hotswap_protocol::settings::AutoSwapSetting;
 use hotswap_protocol::settings::EarlySwitch;
@@ -644,6 +645,44 @@ async fn a_rollout_neither_whose_name_nor_first_line_says_its_thread_is_logged_o
     );
     assert_eq!(s.log_count("couldn't tell which thread"), 1);
     assert_eq!(s.switches(CODEX), 0);
+}
+
+/// How many rollouts the daemon couldn't tell the thread of, as `doctor` reads it: no usage read.
+async fn threadless_rollouts(s: &mut Scenario) -> u32 {
+    let list = Request::AccountsList {
+        apps: None,
+        refresh: false,
+        environment: None,
+    };
+    let Ok(Outcome::Accounts { accounts }) = s.request(list).await else {
+        panic!("expected the accounts");
+    };
+    let mut counts = accounts.apps.iter().map(|entry| (entry.app, entry.threadless_rollouts));
+    assert!(counts.clone().all(|(app, count)| app == CODEX.into() || count == 0));
+    match counts.find_map(|(app, count)| (app == CODEX.into()).then_some(count)) {
+        Some(count) => count,
+        None => panic!("the snapshot has no Codex"),
+    }
+}
+
+#[tokio::test]
+async fn the_daemon_reports_the_rollouts_it_couldnt_tell_the_thread_of_since_it_started() {
+    let mut s = Scenario::two(CODEX).await;
+    assert_eq!(threadless_rollouts(&mut s).await, 0);
+
+    let unread = r#"{"type":"response_item","payload":{}}"#;
+    s.world
+        .append_to_rollout(&World::rollout_named(UNNAMED_ROLLOUT), unread);
+    s.world
+        .append_to_rollout(&World::rollout_named("rollout-2026-12-14T02-15-00.jsonl"), unread);
+    s.watchers_report().await;
+    s.world
+        .append_to_rollout(&World::rollout_named(UNNAMED_ROLLOUT), unread);
+    s.watchers_report().await;
+    assert_eq!(threadless_rollouts(&mut s).await, 2);
+
+    let mut s = s.restart();
+    assert_eq!(threadless_rollouts(&mut s).await, 0);
 }
 
 #[tokio::test]

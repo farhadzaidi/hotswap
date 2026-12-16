@@ -1032,7 +1032,7 @@ session until you answer it. So hotswap switches before the active account reach
     UUID. hotswap reads at most 256 KB of that line. When neither the name nor the first line says the
     thread, a limit in that file goes unseen, so the daemon logs `codex: couldn't tell which thread
     <file> belongs to, so auto-swap at a usage limit may miss that thread`, once per file each time it
-    starts, however often Codex writes to it. No command prints it.
+    starts, however often Codex writes to it. No command prints it, and `doctor` notes it (`INST-05`).
   - The daemon watches `$CODEX_HOME/sessions` and every folder below it, or the nearest folder that
     exists until it appears (`LOGIN-03`). When it appears, the files already in it count as written,
     since a rollout written before the watch moved there made no event of its own. It gathers the files
@@ -1957,6 +1957,10 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
       with `hotswap <app> login`. An app signed in to nothing warns `not logged in`, with the sign-in
       command; a login hotswap can't name fails, with `hotswap <app> list` to check again;
     - for the desktop app, a chat that is signed out warns (`DESK-03`);
+    - for Codex, when the daemon has seen files named like rollouts whose thread it couldn't tell since it
+      started (`CODEX-08`), one line of information: `couldn't tell which thread 1 rollout belongs to, so
+      auto-swap at a usage limit may miss it; the log names it`, or `couldn't tell which threads <n>
+      rollouts belong to, …`;
     - for `claude-code`, a saved login whose unexpired token belongs to another account fails, with the
       commands that repair it. When the daemon couldn't check (`API-34`), that warns, in the daemon's
       words: `couldn't check the saved logins; the log says why: <log>, so a login saved under the wrong

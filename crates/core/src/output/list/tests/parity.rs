@@ -53,6 +53,11 @@ const HIDDEN: &[(&str, Instead, &str)] = &[
         "the list says whether a login works, not since when",
     ),
     (
+        "apps[].threadless_rollouts",
+        Instead::Doctor,
+        "it says how auto-swap fares, not how the accounts stand, and the log names the files",
+    ),
+    (
         "apps[].accounts[].renewal_failed.at",
         Instead::Doctor,
         "a failed renewal is tried again, and the list warns once the login nears its expiry",

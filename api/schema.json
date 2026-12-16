@@ -511,6 +511,13 @@
             }
           ],
           "description": "While set, hotswap doesn't manage the app."
+        },
+        "threadless_rollouts": {
+          "default": 0,
+          "description": "How many files named like rollouts the daemon couldn't tell the thread of since it started, so\nauto-swap at a usage limit may miss those threads (`codex` only).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -522,6 +529,7 @@
         "last_switch",
         "settling_until",
         "chat_signed_out",
+        "threadless_rollouts",
         "accounts"
       ],
       "type": "object"

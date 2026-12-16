@@ -267,6 +267,7 @@ The result:
           "last_switch": {"at": "2026-11-12T15:03:50Z", "to": {"key": "user-7d1c/org-41f0", "name": "work"}},
           "settling_until": "2026-11-12T15:04:25Z",
           "chat_signed_out": false,
+          "threadless_rollouts": 0,
           "accounts": [
             {
               "key": "user-7d1c/org-41f0",
@@ -353,6 +354,7 @@ The result:
           "last_switch": null,
           "settling_until": null,
           "chat_signed_out": false,
+          "threadless_rollouts": 0,
           "accounts": []
         }
       ]
@@ -373,6 +375,7 @@ An **app entry**:
 | `last_switch` | `{at, to}`, or `null` | The last switch, by any client or by auto-swap. |
 | `settling_until` | time, or `null` | `claude-code` only: running sessions may use the previous login until then. |
 | `chat_signed_out` | boolean | `claude-desktop` only: the app has a login, but its chat is signed out. |
+| `threadless_rollouts` | number | `codex` only: how many files named like Codex rollouts the daemon couldn't tell the thread of since it started, so auto-swap at a usage limit may miss those threads. The log names each file. `0` for the other apps. |
 | `accounts` | account entries | The app's saved accounts, in the order hotswap first saved them. |
 
 Setup problem codes: `environment` (a Claude Code variable is set), `not_installed`, `not_available`
