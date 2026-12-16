@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the real Claude Code, Codex, and Claude Agent SDK against fake servers, in a container with no
-# network, and checks the assumptions hotswap makes about them (docs/testing.md). It is opt-in and not
-# part of tools/check.sh.
+# network, and checks the assumptions hotswap makes about them (docs/testing.md). It is not part of
+# tools/check.sh; .github/workflows/contract.yml runs it daily against the latest versions.
 #
 #   tools/contract/check.sh                  the latest versions from npm
 #   CLAUDE_CODE_VERSION=2.1.319 CODEX_VERSION=0.167.0 CLAUDE_AGENT_SDK_VERSION=0.3.319 tools/contract/check.sh
