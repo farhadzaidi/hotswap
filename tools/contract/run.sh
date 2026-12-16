@@ -70,6 +70,10 @@ codex_app_server() {
     timeout 120 python3 "$here/app-server.py" "$STATE/app-server.json"
 }
 
+sdk_session() {
+    timeout 90 node "$here/sdk-session.mjs" "$@" >"$STATE/sdk.err" 2>&1
+}
+
 # The transcript path a recorded hook's input gives.
 transcript_of() {
     python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['transcript_path'])" "$1" 2>/dev/null
@@ -192,7 +196,10 @@ node "$here/fake-anthropic.js" 8787 >"$STATE/fake-anthropic.out" 2>&1 &
 node "$here/fake-chatgpt.js" 8788 >"$STATE/fake-chatgpt.out" 2>&1 &
 sleep 1
 
-echo "Claude Code $(claude --version 2>/dev/null | cut -d' ' -f1), $(codex --version 2>/dev/null)"
+sdk_package="$SDK_HOME/node_modules/@anthropic-ai/claude-agent-sdk"
+sdk_version="$(node -p "require('$sdk_package/package.json').version" 2>/dev/null)"
+echo "Claude Code $(claude --version 2>/dev/null | cut -d' ' -f1), $(codex --version 2>/dev/null)," \
+    "Claude Agent SDK $sdk_version"
 
 # --- Claude Code ----------------------------------------------------------------------------------------
 
@@ -235,6 +242,47 @@ woke=$?
 check "an interactive session wakes when its StopFailure hook exits 2 (asyncRewake)" test "$woke" -eq 0
 check "an interactive session's hooks get CLAUDE_CODE_ENTRYPOINT=cli" \
     grep -q '^CLAUDE_CODE_ENTRYPOINT=cli$' "$(recorded stop-failure env)"
+
+# --- Claude Agent SDK -----------------------------------------------------------------------------------
+
+fresh
+sdk_session "say hi"
+check "an Agent SDK session sends its OAuth login to ANTHROPIC_BASE_URL" \
+    grep -qF '"url":"/v1/messages?beta=true","authorization":"Bearer sk-ant-oat01-"' "$STATE/anthropic.log"
+check "an Agent SDK session runs the user's Stop hook, whose input has session_id, transcript_path, and cwd" \
+    json_has "$(recorded stop json)" "all(d.get(k) for k in ('session_id', 'transcript_path', 'cwd'))"
+check "an Agent SDK session's transcript is ~/.claude/projects/<folder>/<session id>.jsonl" \
+    json_has "$(recorded stop json)" "__import__('re').fullmatch(r'$HOME/\.claude/projects/[^/]+/' + d['session_id'] + r'\.jsonl', d['transcript_path']) and __import__('os').path.isfile(d['transcript_path'])"
+entrypoint="$(sed -n 's/^CLAUDE_CODE_ENTRYPOINT=//p' "$(recorded stop env)" 2>/dev/null)"
+check "an Agent SDK session's hooks get CLAUDE_CODE_ENTRYPOINT=sdk-cli, which hotswap reads as headless (it got ${entrypoint:-none})" \
+    test "$entrypoint" = sdk-cli
+check "an Agent SDK session's hooks get CLAUDE_PID" grep -qE '^CLAUDE_PID=[0-9]+$' "$(recorded stop env)"
+
+fresh
+printf '2\n%s\n0\n' "$WAKE" >"$STATE/exit-stop"
+sdk_session "say hi"
+check "an Agent SDK session given one prompt continues when its Stop hook (asyncRewake) exits 2, as a headless one does" \
+    sent_wake
+
+fresh
+printf '2\n%s\n0\n' "$WAKE" >"$STATE/exit-stop"
+sdk_session "say hi" --stream
+check "an Agent SDK session with streaming input continues when its Stop hook (asyncRewake) exits 2" sent_wake
+
+fresh
+limit_headers rejected ""
+echo status:429 >"$STATE/mode"
+sdk_session "say hi"
+check "a usage-limit 429 in an Agent SDK session runs StopFailure with error rate_limit" \
+    json_has "$(recorded stop-failure json)" "d.get('error') == 'rate_limit'"
+
+fresh
+limit_headers allowed ', "anthropic-ratelimit-unified-grace-5h-utilization": "0.5"'
+echo tool >"$STATE/mode"
+sdk_session "read note.txt"
+transcript="$(transcript_of "$(recorded stop json)")"
+check "an Agent SDK turn in the grace window gets the usage-limit note, tagged usageLimitNote wrap_up" \
+    tagged_limit_note "$transcript"
 
 # --- Codex ----------------------------------------------------------------------------------------------
 
