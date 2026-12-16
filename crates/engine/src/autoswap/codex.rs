@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use hotswap_core::model::{AccountKey, AccountName, App, ThreadId};
 use hotswap_core::output::messages;
-use hotswap_core::session::rollout::{self, Marker};
+use hotswap_core::session::rollout::{self, Marker, Named};
 use hotswap_core::session::transcript;
 use hotswap_core::switching::codex::{self, ContinueInput};
 use hotswap_core::switching::pick::{Candidate, UsageSign};
@@ -123,12 +123,7 @@ impl<P: Ports> Engine<P> {
     pub(crate) async fn codex_rollouts_written(&mut self, files: &[PathBuf]) {
         let mut threads = Vec::new();
         for file in files {
-            let Some(thread) = file
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(rollout::thread_of)
-                .map(ThreadId::from)
-            else {
+            let Some(thread) = self.rollout_thread(file).await else {
                 continue;
             };
             let Some(marker) = self.latest_codex_marker(file).await else {
@@ -152,6 +147,39 @@ impl<P: Ports> Engine<P> {
         for thread in &threads {
             self.plan_continuation(thread);
         }
+    }
+
+    /// The thread of a file Codex wrote in its rollouts folder: as its name says, or as its first line says
+    /// when it is named like a rollout but its name doesn't. Such a file that says neither is logged once
+    /// per run, since a limit in it goes unseen, and Codex writes to it often.
+    async fn rollout_thread(&mut self, file: &Path) -> Option<ThreadId> {
+        let name = file.file_name()?.to_string_lossy();
+        match rollout::named(&name) {
+            Named::Thread(thread) => return Some(ThreadId::from(thread)),
+            Named::Other => return None,
+            Named::Unknown => {}
+        }
+        let thread = match self
+            .ports
+            .transcripts()
+            .first_line(file, rollout::FIRST_LINE_BYTES)
+            .await
+        {
+            Ok(Some(line)) => rollout::thread_in_first_line(&line),
+            // Gone since Codex wrote it, so it holds no limit to act on.
+            Ok(None) => return None,
+            Err(error) => {
+                self.debug(|| format!("{APP}: couldn't read {}: {error}", file.display()));
+                None
+            }
+        };
+        if thread.is_none() && self.threadless_rollouts.insert(file.to_path_buf()) {
+            self.log(&format!(
+                "{APP}: couldn't tell which thread {} belongs to, so auto-swap at a usage limit may miss that thread",
+                file.display()
+            ));
+        }
+        thread.map(ThreadId::from)
     }
 
     /// Records the thread's marker as handled, and says whether it was new. The marker stays in the

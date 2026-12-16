@@ -451,6 +451,14 @@ pub trait Transcripts {
     /// Returns an error when the transcript exists but can't be read.
     async fn read_from(&self, path: &Path, from: u64) -> Result<Option<Vec<u8>>, PortError>;
 
+    /// The transcript's first line, without its newline, and at most its first `bytes` bytes; `None` when
+    /// it doesn't exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the transcript exists but can't be read.
+    async fn first_line(&self, path: &Path, bytes: u64) -> Result<Option<Vec<u8>>, PortError>;
+
     /// The folder Codex writes its rollouts in, one folder per day below it: `$CODEX_HOME/sessions`.
     fn codex_rollouts(&self) -> PathBuf;
 }

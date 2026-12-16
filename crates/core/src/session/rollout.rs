@@ -73,6 +73,48 @@ fn record(line: &[u8]) -> Option<Record> {
     entry.marker().map(Record::Limit)
 }
 
+/// The most of a rollout's first line hotswap reads for its thread. Codex's first entry carries the
+/// session's instructions as well as its ID, so it can run to tens of KB.
+pub const FIRST_LINE_BYTES: u64 = 256 * 1024;
+
+/// The type of Codex's first entry in a rollout, which names the thread.
+const SESSION_META: &str = "session_meta";
+
+/// What a file's name says of the rollout it may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named<'a> {
+    /// A rollout of this thread.
+    Thread(&'a str),
+    /// A file named like a rollout, `rollout-*.jsonl`, whose name doesn't say its thread. Its first line
+    /// may.
+    Unknown,
+    /// No rollout.
+    Other,
+}
+
+/// What the file's name says of it: a rollout of the thread [`thread_of`] reads, a file named like a rollout
+/// whose thread only its first line can say, or no rollout.
+pub fn named(file_name: &str) -> Named<'_> {
+    match thread_of(file_name) {
+        Some(thread) => Named::Thread(thread),
+        None if file_name.starts_with(PREFIX) && file_name.ends_with(EXTENSION) => Named::Unknown,
+        None => Named::Other,
+    }
+}
+
+/// The thread a rollout's first line names: Codex's first entry, of type `session_meta`, whose
+/// `payload.id` is the thread ID, a UUID. Any other line names none.
+pub fn thread_in_first_line(line: &[u8]) -> Option<String> {
+    let entry: FirstEntry = serde_json::from_slice(line).ok()?;
+    if entry.kind != SESSION_META {
+        return None;
+    }
+    match entry.payload?.id {
+        Value::String(id) if is_uuid(&id) => Some(id),
+        _ => None,
+    }
+}
+
 /// The thread a rollout belongs to, from its file name, `rollout-<time>-<thread id>.jsonl`, where the
 /// thread ID is a UUID. Codex may follow the thread ID with `_` and more, as it does for threads its app
 /// server runs, which can write several rollouts per thread. Any other file is no rollout.
@@ -147,6 +189,20 @@ impl Entry {
             at,
         })
     }
+}
+
+/// A rollout's first entry, read leniently, so an odd value only means it names no thread.
+#[derive(Deserialize)]
+struct FirstEntry {
+    #[serde(rename = "type", default)]
+    kind: Value,
+    payload: Option<SessionMeta>,
+}
+
+#[derive(Deserialize)]
+struct SessionMeta {
+    #[serde(default)]
+    id: Value,
 }
 
 #[derive(Deserialize)]
@@ -333,6 +389,68 @@ mod tests {
             "rollout-2026-12-14T02-14-01-01a2708e-60b0-7f11-989d-d188561db718_01a2737f-0c4e-7a32-8d1e-5f0b6c2d9e41.jsonl",
         ] {
             assert_eq!(thread_of(name), Some("01a2708e-60b0-7f11-989d-d188561db718"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_named_like_a_rollout_without_a_thread_is_left_to_its_first_line() {
+        assert_eq!(
+            named("rollout-2026-11-12T22-31-58-0199a213-81c0-7800-8aa1-bbab2a035a53_x.jsonl"),
+            Named::Thread("0199a213-81c0-7800-8aa1-bbab2a035a53")
+        );
+        for name in [
+            "rollout-2026-11-12T22-31-58-t1.jsonl",
+            "rollout-.jsonl",
+            "rollout-0199a213.jsonl",
+        ] {
+            assert_eq!(named(name), Named::Unknown, "{name}");
+        }
+        for name in [
+            "rollout-2026-11-12T22-31-58-0199a213-81c0-7800-8aa1-bbab2a035a53.json",
+            "session-2026-11-12T22-31-58-0199a213-81c0-7800-8aa1-bbab2a035a53.jsonl",
+            "rollout.jsonl",
+            ".DS_Store",
+        ] {
+            assert_eq!(named(name), Named::Other, "{name}");
+        }
+    }
+
+    /// The start of a rollout's first line as Codex writes it, around the thread ID.
+    fn session_meta(id: &str) -> String {
+        format!(
+            r#"{{"timestamp":"2026-12-14T02:14:01.512Z","type":"session_meta","payload":{{"id":"{id}","session_id":"{id}","timestamp":"2026-12-14T02:14:01.498Z","cwd":"/home/someone","originator":"codex_app_server","cli_version":"0.177.0"}}}}"#
+        )
+    }
+
+    #[test]
+    fn a_rollouts_first_line_names_its_thread() {
+        let line = session_meta("01a2708e-60b0-7f11-989d-d188561db718");
+        assert_eq!(
+            thread_in_first_line(line.as_bytes()).as_deref(),
+            Some("01a2708e-60b0-7f11-989d-d188561db718")
+        );
+        let ended = format!("{line}\r");
+        assert_eq!(
+            thread_in_first_line(ended.as_bytes()).as_deref(),
+            Some("01a2708e-60b0-7f11-989d-d188561db718")
+        );
+    }
+
+    #[test]
+    fn a_first_line_that_isnt_codexs_session_meta_names_no_thread() {
+        let id = "01a2708e-60b0-7f11-989d-d188561db718";
+        let meta = session_meta(id);
+        for line in [
+            meta.replace("session_meta", "response_item"),
+            meta.replace(&format!(r#""id":"{id}","#), ""),
+            meta.replace(&format!(r#""id":"{id}""#), r#""id":"t1""#),
+            meta.replace(&format!(r#""id":"{id}""#), r#""id":7"#),
+            meta[..meta.len() / 2].to_owned(),
+            format!(r#"{{"type":"session_meta","payload":"{id}"}}"#),
+            format!(r#"{{"type":"event_msg","payload":{{"type":"session_meta","id":"{id}"}}}}"#),
+            String::new(),
+        ] {
+            assert_eq!(thread_in_first_line(line.as_bytes()), None, "{line}");
         }
     }
 

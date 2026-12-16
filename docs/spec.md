@@ -1027,6 +1027,12 @@ session until you answer it. So hotswap switches before the active account reach
     started. For a thread its app server runs, Codex adds `_` and more after the thread ID, as in
     `rollout-<time>-<thread id>_<uuid>.jsonl`, and one thread can have several such files. The thread is
     the UUID right after the time, whatever follows it.
+  - A file named like a rollout, `rollout-*.jsonl`, whose name doesn't say its thread is read for it in
+    its first line: Codex's first entry, of type `session_meta`, whose `payload.id` is the thread ID, a
+    UUID. hotswap reads at most 256 KB of that line. When neither the name nor the first line says the
+    thread, a limit in that file goes unseen, so the daemon logs `codex: couldn't tell which thread
+    <file> belongs to, so auto-swap at a usage limit may miss that thread`, once per file each time it
+    starts, however often Codex writes to it. No command prints it.
   - The daemon watches `$CODEX_HOME/sessions` and every folder below it, or the nearest folder that
     exists until it appears (`LOGIN-03`). When it appears, the files already in it count as written,
     since a rollout written before the watch moved there made no event of its own. It gathers the files

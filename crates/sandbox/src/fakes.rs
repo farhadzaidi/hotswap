@@ -584,6 +584,15 @@ impl Transcripts for FakeTranscripts {
         }))
     }
 
+    async fn first_line(&self, path: &Path, bytes: u64) -> Result<Option<Vec<u8>>, PortError> {
+        Ok(self.0.transcripts.borrow().get(path).map(|transcript| {
+            let most = usize::try_from(bytes).unwrap_or(usize::MAX).min(transcript.len());
+            let head = &transcript[..most];
+            let end = head.iter().position(|&byte| byte == b'\n').unwrap_or(head.len());
+            head[..end].to_vec()
+        }))
+    }
+
     fn codex_rollouts(&self) -> PathBuf {
         PathBuf::from(CODEX_ROLLOUTS)
     }

@@ -199,7 +199,7 @@ real, and the sandbox implements each one with a fake.
 | `OpenAi` | Usage with the reset credits (two calls when the account holds any), spending a credit, and token renewal. | HTTPS |
 | `Processes` | A process's starting environment, and whether any process runs with a matching command line. | per-OS |
 | `Watcher` | Reports changes to the watched files as events. All watches share one OS watcher, since Linux allows each user few inotify instances (128 by default) across all their programs; the thread that owns it routes each event to the watches it concerns and moves them as folders come and go. A login watch covers, on macOS, the login files themselves, on Linux their folders, and on Windows their folders and the folders above them, since a removed folder's watch ends there without an event; a missing folder is watched from its nearest existing parent until it appears. A second kind of watch covers a whole folder tree, Codex's rollouts, and reports the files written in it, gathered for a second. A third covers the transcripts of held wakes, a set each call replaces, and reports them the same way, by the paths the engine named. | file watching |
-| `Transcripts` | Reads the last bytes of a session's transcript with the length it has, or the transcript from a point on, and names the folder Codex writes its rollouts in. | file reads |
+| `Transcripts` | Reads the last bytes of a session's transcript with the length it has, the transcript from a point on, or its first line, and names the folder Codex writes its rollouts in. | file reads |
 | `ClaudeConfig` | Applies a change the engine gives, as a function from the config to the config, to Claude Code's `~/.claude.json` under Claude Code's own lock (`LOGIN-14`). | `apps::claude_code::config` |
 
 A port reports facts, and the engine decides. For example, `LoginSlot::read_active` returns the raw
@@ -901,7 +901,9 @@ and only the client at the other end differs (`API-50`).
 1. The rollout watch, one recursive watch on `$CODEX_HOME/sessions`, gathers the files Codex writes for
    a second, then sends them as one `RolloutsWritten` event.
 2. For each rollout, the engine reads the tail through `Transcripts`; `core::session::rollout` names the
-   thread from the file name, finds the latest marker, and says whether it is recent.
+   thread from the file name, finds the latest marker, and says whether it is recent. A file named like a
+   rollout whose name doesn't say its thread has its first line read through `Transcripts` for it; when
+   that doesn't say it either, the engine logs the file once per run.
 3. A new marker is recorded in the same handled-marker records a turn end uses, so whichever comes first
    handles it. Then the flow above runs from step 1's check, once for every thread in the event; a thread
    a client holds gets no continuation.

@@ -152,6 +152,9 @@ pub struct Engine<P: Ports> {
     /// When the engine last tried to renew each saved login before it expires. Not saved: after a restart a
     /// login only comes due again sooner.
     pub(crate) renewals_tried: BTreeMap<AccountKey, Timestamp>,
+    /// The files named like Codex rollouts whose thread neither their name nor their first line says, seen
+    /// since the daemon started. Not saved: each is logged once per run.
+    pub(crate) threadless_rollouts: BTreeSet<PathBuf>,
 }
 
 impl<P: Ports> Engine<P> {
@@ -197,6 +200,7 @@ impl<P: Ports> Engine<P> {
             events: None,
             watched_transcripts: Some(Vec::new()),
             renewals_tried: BTreeMap::new(),
+            threadless_rollouts: BTreeSet::new(),
         };
         // A state.json from an older hotswap differs from what this build would write, so the first save
         // brings it up to date.

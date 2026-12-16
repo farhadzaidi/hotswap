@@ -591,6 +591,61 @@ async fn a_limit_in_a_threads_second_rollout_counts_for_the_same_thread() {
     assert_eq!(threads, [SERVED_THREAD]);
 }
 
+/// A file named like a rollout whose name doesn't say its thread.
+const UNNAMED_ROLLOUT: &str = "rollout-2026-12-14T02-14-01.jsonl";
+
+/// Codex's first entry in a rollout, which names its thread.
+fn session_meta(thread: &str) -> String {
+    format!(
+        r#"{{"timestamp":"2026-12-14T02:14:01.512Z","type":"session_meta","payload":{{"id":"{thread}","session_id":"{thread}","originator":"codex_app_server"}}}}"#
+    )
+}
+
+#[tokio::test]
+async fn a_rollout_whose_name_says_no_thread_is_read_for_its_thread_in_its_first_line() {
+    let mut s = Scenario::two(CODEX).await;
+    s.world.set_used(OPENAI, "personal", 100.0, 20.0);
+    let rollout = World::rollout_named(UNNAMED_ROLLOUT);
+    s.world.append_to_rollout(&rollout, &session_meta(SERVED_THREAD));
+
+    let line = codex_limit_line(s.world.now(), "workspace_member_credits_depleted");
+    s.world.append_to_rollout(&rollout, &line);
+    s.watchers_report().await;
+    s.advance(secs(10)).await;
+
+    assert_eq!(active(&s).as_deref(), Some("work"));
+    let threads: Vec<String> = continued(&s).into_iter().map(|(thread, _)| thread).collect();
+    assert_eq!(threads, [SERVED_THREAD]);
+    assert!(!s.logged_text("couldn't tell which thread"));
+}
+
+#[tokio::test]
+async fn a_rollout_neither_whose_name_nor_first_line_says_its_thread_is_logged_once() {
+    let mut s = Scenario::two(CODEX).await;
+    s.world.set_used(OPENAI, "personal", 100.0, 20.0);
+    let rollout = World::rollout_named(UNNAMED_ROLLOUT);
+
+    s.world
+        .append_to_rollout(&rollout, r#"{"type":"response_item","payload":{}}"#);
+    s.watchers_report().await;
+    s.world
+        .append_to_rollout(&rollout, &codex_limit_line(s.world.now(), "rate_limit_reached"));
+    s.watchers_report().await;
+    // A file that isn't named like a rollout isn't one, and says nothing.
+    s.world.append_to_rollout(&World::rollout_named("notes.txt"), "{}");
+    s.watchers_report().await;
+
+    assert_eq!(
+        s.log_count(&format!(
+            "codex: couldn't tell which thread {} belongs to, so auto-swap at a usage limit may miss that thread",
+            rollout.display()
+        )),
+        1
+    );
+    assert_eq!(s.log_count("couldn't tell which thread"), 1);
+    assert_eq!(s.switches(CODEX), 0);
+}
+
 #[tokio::test]
 async fn threads_that_hit_a_limit_together_switch_once_and_each_continue() {
     let mut s = Scenario::two(CODEX).await;
