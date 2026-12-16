@@ -2177,8 +2177,10 @@ These are targets. The latest measurements are in [architecture.md](architecture
   integrations that need a real login session (the Keychain, launchd, and quitting and reopening the
   macOS apps) are tested through their command lines, scripts, and files; a real install exercises them.
 - **TEST-05** A contract check, `tools/contract/check.sh`, runs the real `claude` and `codex` against
-  fake servers, in a container with no network. It confirms that the assumptions below still hold after
-  Claude Code or Codex updates. It is opt-in and not part of the normal checks.
+  fake servers, in a container with no network: their command lines, Codex's app server, and the Claude
+  Agent SDK. It confirms that the assumptions below still hold after Claude Code or Codex updates. It
+  isn't part of the normal checks: it runs daily against their latest versions, and a failure opens an
+  issue.
 - **TEST-06** Test names say what they check in plain words.
 - **TEST-07** `api/schema.json` is the API's JSON Schema, generated from the message types and checked
   in. A test fails when it is out of date. Another test reads every JSON example in
