@@ -74,13 +74,23 @@ fn record(line: &[u8]) -> Option<Record> {
 }
 
 /// The thread a rollout belongs to, from its file name, `rollout-<time>-<thread id>.jsonl`, where the
-/// thread ID is a UUID. Any other file is no rollout.
+/// thread ID is a UUID. Codex may follow the thread ID with `_` and more, as it does for threads its app
+/// server runs, which can write several rollouts per thread. Any other file is no rollout.
 pub fn thread_of(file_name: &str) -> Option<&str> {
-    let stem = file_name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let stem = file_name.strip_prefix(PREFIX)?.strip_suffix(EXTENSION)?;
+    // Neither the time nor the thread ID holds the separator, so the first one ends the thread ID.
+    let stem = stem.split_once(SUFFIX_SEPARATOR).map_or(stem, |(named, _)| named);
     let thread = stem.get(stem.len().checked_sub(UUID_LENGTH)?..)?;
     let time = stem.strip_suffix(thread)?.strip_suffix('-')?;
     (!time.is_empty() && is_uuid(thread)).then_some(thread)
 }
+
+/// How a rollout's file name starts.
+const PREFIX: &str = "rollout-";
+/// How a rollout's file name ends.
+const EXTENSION: &str = ".jsonl";
+/// What separates the thread ID in a rollout's file name from a suffix Codex may add after it.
+const SUFFIX_SEPARATOR: char = '_';
 
 const UUID_LENGTH: usize = 36;
 /// Where a UUID's hyphens go: between its groups of 8, 4, 4, 4, and 12 hex digits.
@@ -303,6 +313,30 @@ mod tests {
     }
 
     #[test]
+    fn a_rollouts_thread_is_the_uuid_after_its_time_whatever_follows_it() {
+        assert_eq!(
+            thread_of(
+                "rollout-2026-12-14T02-14-01-01a2708e-60b0-7f11-989d-d188561db718_01a27366-b91d-7961-b7c9-b654bbc18239.jsonl"
+            ),
+            Some("01a2708e-60b0-7f11-989d-d188561db718")
+        );
+        assert_eq!(
+            thread_of("rollout-2026-12-14T02-14-01-01a2708e-60b0-7f11-989d-d188561db718_.jsonl"),
+            Some("01a2708e-60b0-7f11-989d-d188561db718")
+        );
+    }
+
+    #[test]
+    fn two_rollouts_of_one_thread_name_the_same_thread() {
+        for name in [
+            "rollout-2026-12-14T02-14-01-01a2708e-60b0-7f11-989d-d188561db718_01a27366-b91d-7961-b7c9-b654bbc18239.jsonl",
+            "rollout-2026-12-14T02-14-01-01a2708e-60b0-7f11-989d-d188561db718_01a2737f-0c4e-7a32-8d1e-5f0b6c2d9e41.jsonl",
+        ] {
+            assert_eq!(thread_of(name), Some("01a2708e-60b0-7f11-989d-d188561db718"), "{name}");
+        }
+    }
+
+    #[test]
     fn other_files_are_no_rollouts() {
         for name in [
             "rollout-2026-11-12T22-31-58-0199a213-81c0-7800-8aa1-bbab2a035a53.json",
@@ -311,6 +345,11 @@ mod tests {
             "rollout-2026-11-12T22-31-58-t1.jsonl",
             "rollout-2026-11-12T22-31-58-0199a213x81c0-7800-8aa1-bbab2a035a53.jsonl",
             "rollout-2026-11-12T22-31-58-0199a213-81c0-7800-8aa1-bbab2a035a5g.jsonl",
+            "rollout-2026-11-12T22-31-58-0199a213-81c0-7800-8aa1-bbab2a035a53_suffix.json",
+            "rollout-2026-11-12T22-31-58-0199a213-81c0-7800-8aa1-bbab2a035a5_3.jsonl",
+            "rollout-0199a213-81c0-7800-8aa1-bbab2a035a53_01a27366-b91d-7961-b7c9-b654bbc18239.jsonl",
+            "rollout-2026-11-12T22-31-58-t1_0199a213-81c0-7800-8aa1-bbab2a035a53.jsonl",
+            "rollout-2026-11-12T22-31-58-0199a213-81c0-7800-8aa1-bbab2a035a53x01a27366.jsonl",
             "2026",
         ] {
             assert_eq!(thread_of(name), None, "{name}");

@@ -1024,7 +1024,9 @@ session until you answer it. So hotswap switches before the active account reach
   daemon also watches the rollouts:
   - Codex writes each thread to `$CODEX_HOME/sessions/<year>/<month>/<day>/rollout-<time>-<thread
     id>.jsonl`, where the thread ID is a UUID. A thread keeps writing to the folder of the day it
-    started.
+    started. For a thread its app server runs, Codex adds `_` and more after the thread ID, as in
+    `rollout-<time>-<thread id>_<uuid>.jsonl`, and one thread can have several such files. The thread is
+    the UUID right after the time, whatever follows it.
   - The daemon watches `$CODEX_HOME/sessions` and every folder below it, or the nearest folder that
     exists until it appears (`LOGIN-03`). When it appears, the files already in it count as written,
     since a rollout written before the watch moved there made no event of its own. It gathers the files

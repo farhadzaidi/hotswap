@@ -5,7 +5,7 @@ use hotswap_core::model::{App, Service};
 use hotswap_protocol::request::Request;
 use hotswap_protocol::settings::AutoSwapSetting;
 use hotswap_protocol::settings::EarlySwitch;
-use hotswap_sandbox::{Action, Scenario, Verdict, codex_limit_line, codex_stop};
+use hotswap_sandbox::{Action, Scenario, Verdict, World, codex_limit_line, codex_stop};
 use jiff::SignedDuration;
 
 use crate::secs;
@@ -541,6 +541,54 @@ async fn a_workspace_out_of_credits_counts_as_a_limit() {
     s.watchers_report().await;
 
     assert_eq!(active(&s).as_deref(), Some("work"));
+}
+
+/// A thread an app server runs, whose rollouts Codex names with a suffix after the thread ID.
+const SERVED_THREAD: &str = "01a2708e-60b0-7f11-989d-d188561db718";
+const SERVED_ROLLOUT: &str =
+    "rollout-2026-12-14T02-14-01-01a2708e-60b0-7f11-989d-d188561db718_01a27366-b91d-7961-b7c9-b654bbc18239.jsonl";
+const SERVED_ROLLOUT_TOO: &str =
+    "rollout-2026-12-14T02-14-01-01a2708e-60b0-7f11-989d-d188561db718_01a2737f-0c4e-7a32-8d1e-5f0b6c2d9e41.jsonl";
+
+#[tokio::test]
+async fn a_workspace_out_of_credits_in_a_rollout_named_with_a_suffix_switches_and_continues_its_thread() {
+    let mut s = Scenario::two(CODEX).await;
+    s.world.set_used(OPENAI, "personal", 100.0, 20.0);
+
+    let line = codex_limit_line(s.world.now(), "workspace_member_credits_depleted");
+    s.world.append_to_rollout(&World::rollout_named(SERVED_ROLLOUT), &line);
+    s.watchers_report().await;
+
+    assert_eq!(active(&s).as_deref(), Some("work"));
+    assert!(s.logged_line(&format!(
+        "codex: thread {SERVED_THREAD} stopped at a usage limit without a turn end"
+    )));
+    s.advance(secs(10)).await;
+    let threads: Vec<String> = continued(&s).into_iter().map(|(thread, _)| thread).collect();
+    assert_eq!(threads, [SERVED_THREAD]);
+}
+
+#[tokio::test]
+async fn a_limit_in_a_threads_second_rollout_counts_for_the_same_thread() {
+    let mut s = Scenario::two(CODEX).await;
+    s.world.set_used(OPENAI, "personal", 100.0, 20.0);
+    let done = format!(
+        r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"task_complete"}}}}"#,
+        s.world.now()
+    );
+    s.world.append_to_rollout(&World::rollout_named(SERVED_ROLLOUT), &done);
+    s.watchers_report().await;
+    assert_eq!(s.switches(CODEX), 0);
+
+    let line = codex_limit_line(s.world.now(), "rate_limit_reached");
+    s.world
+        .append_to_rollout(&World::rollout_named(SERVED_ROLLOUT_TOO), &line);
+    s.watchers_report().await;
+    s.advance(secs(10)).await;
+
+    assert_eq!(s.switches(CODEX), 1);
+    let threads: Vec<String> = continued(&s).into_iter().map(|(thread, _)| thread).collect();
+    assert_eq!(threads, [SERVED_THREAD]);
 }
 
 #[tokio::test]

@@ -739,14 +739,23 @@ impl World {
 
     /// Where a Codex thread's rollout is: in the folder of the day the thread started.
     pub fn rollout_path(thread: &str) -> PathBuf {
-        PathBuf::from(format!(
-            "{CODEX_ROLLOUTS}/2026/11/07/rollout-2026-11-07T12-00-00-{thread}.jsonl"
-        ))
+        Self::rollout_named(&format!("rollout-2026-11-07T12-00-00-{thread}.jsonl"))
+    }
+
+    /// Where a file of this name is in Codex's rollouts folder, in the folder of a day.
+    pub fn rollout_named(file_name: &str) -> PathBuf {
+        PathBuf::from(format!("{CODEX_ROLLOUTS}/2026/11/07/{file_name}"))
     }
 
     /// Codex adds one entry, a line of JSON, to the thread's rollout, and the rollout watch reports it.
     pub fn append_rollout(&self, thread: &str, line: &str) {
-        let path = Self::rollout_path(thread);
+        self.append_to_rollout(&Self::rollout_path(thread), line);
+    }
+
+    /// Codex adds one entry, a line of JSON, to the file at `path` in its rollouts folder, and the rollout
+    /// watch reports it.
+    pub fn append_to_rollout(&self, path: &Path, line: &str) {
+        let path = path.to_path_buf();
         let mut transcripts = self.transcripts.borrow_mut();
         let rollout = transcripts.entry(path.clone()).or_default();
         rollout.extend_from_slice(line.as_bytes());
