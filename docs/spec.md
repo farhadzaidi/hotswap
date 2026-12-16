@@ -833,10 +833,10 @@ hotswap shows them in the list and spends one on request. It never spends one on
 - **WAKE-05** A wake that hotswap leaves for a session (`HEADLESS-03`) is delivered at that session's
   next turn end. It is delivered only if auto-swap is still on and the active account has room, and
   is dropped otherwise. Left wakes expire after one hour.
-- **WAKE-06** From version 2.1.326, Claude Code stops its own automatic continue about 10 seconds after
-  its login changes, and asks for a prompt. The session is on the new login by then, so a wake goes out
-  as soon as the session's transcript records that, without waiting for the settle time. The entry
-  counts when:
+- **WAKE-06** From version 2.1.326, Claude Code stops its own automatic continue within about 30 seconds
+  after its login changes, and asks for a prompt. The session is on the new login by then, so a wake
+  goes out as soon as the session's transcript records that, without waiting for the settle time. The
+  entry counts when:
   - its `type` is `system` and its `content` holds `your login changed`, as in `Automatic continue
     stopped · your login changed or ended · send a prompt to continue`;
   - it comes after the end the transcript had when the hook's event reached the daemon;
@@ -2277,12 +2277,12 @@ hotswap reads the tag first, and the text only for an entry without a tag it kno
   `~/.claude.json`, an empty `.lock` folder beside it that its holder touches every few seconds and that
   Claude Code takes over once untouched for 10 seconds (`LOGIN-13`, `LOGIN-14`).
 - The starting session's `CLAUDE_CODE_SESSION_ID` in a headless process's starting environment.
-- Claude Code 2.1.326 and later stopping its own automatic continue about 10 seconds after its login
-  changes, with a `system` entry whose `content` holds `your login changed` (`WAKE-06`). Turn starts in
-  the transcript (`WAKE-07`): a prompt, a task notification, and the automatic continue are `user` entries
-  (the continue with `isMeta` true and `turnOrigin` `auto_continuation`, seen with 2.1.310), a tool
-  result is a `user` entry whose content is all `tool_result` blocks, and a failed request's entry is an
-  `assistant` one with `isApiErrorMessage` true.
+- Claude Code 2.1.326 and later stopping its own automatic continue within about 30 seconds after its
+  login changes (seen with 2.1.348), with a `system` entry whose `content` holds `your login changed`
+  (`WAKE-06`). Turn starts in the transcript (`WAKE-07`): a prompt, a task notification, and the
+  automatic continue are `user` entries (the continue with `isMeta` true and `turnOrigin`
+  `auto_continuation`, seen with 2.1.310), a tool result is a `user` entry whose content is all
+  `tool_result` blocks, and a failed request's entry is an `assistant` one with `isApiErrorMessage` true.
 - The token endpoint's `refresh_token_expires_in`, and a `claude-code` refresh token lasting only days
   unless renewed (`LOGIN-15`).
 - `codex queue --resume` continuing a thread on a running Codex daemon, and the daemon's command line.
