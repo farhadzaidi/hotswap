@@ -100,7 +100,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 
 | Group | Module | Holds |
 | --- | --- | --- |
-| `switching` | `pick` | The next account (`PICK-01`, `PICK-02`, `PICK-05`, `PICK-06`), the early pick (`EARLY-02`), the turn-end check for both apps, and the first account back (`PICK-04`). |
+| `switching` | `pick` | The next account (`PICK-01`, `PICK-02`, `PICK-05`, `PICK-06`), the early pick (`EARLY-02`), the check at a turn end or on a fresh reading for both apps, and the first account back (`PICK-04`). |
 | | `limit` | `LimitInput` → `LimitDecision`: the `LIMIT-03` table, including when to wake and when to wait. |
 | | `wait` | Whether to wait, until when, and what to do when the wait ends (`WAIT`). |
 | | `codex` | When a Codex thread is due a continuation, whether hotswap continues it itself or leaves it to the client that holds it, which threads stopped and weren't continued since, when a continuation fires, and when to look again for an account that is back (`CODEX-05`, `CODEX-10`, `API-80`). |
@@ -907,6 +907,20 @@ and only the client at the other end differs (`API-50`).
 3. A new marker is recorded in the same handled-marker records a turn end uses, so whichever comes first
    handles it. Then the flow above runs from step 1's check, once for every thread in the event; a thread
    a client holds gets no continuation.
+
+**Any read gets a fresh reading of an app's active account** (`EARLY-01`), such as `list`'s:
+1. When a usage read records a reading the service just gave (`Read::Fresh`) for the app's last active
+   account, and auto-swap is on, the engine sets `Timer::FreshReading` due at once, unless one for the
+   app stands already. So readings in quick succession are checked once.
+2. The timer fires in a step of its own, after the step that read has answered: `list`'s table is the
+   reading as taken, and no handler runs inside another, so a switch from inside a list can't deadlock or
+   overlap one.
+3. Unless the app has switched off the account read, it runs the turn-end check with
+   `UsageSign::FreshReading`, which `core::switching::pick` lets past the spacing with `Freshness::Recent`,
+   so the reading just taken is reused. The check and its switch are the turn end's: the outgoing
+   renewal for Claude Code, and the stalled Codex threads.
+4. A step that decides on its own reading takes the timer away (`decided_on_reading`): the turn-end check
+   itself, a limit, a spent reset, and a new login's check.
 
 **A login file changes:**
 1. `Watcher` reports the change.

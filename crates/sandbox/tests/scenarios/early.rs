@@ -1,12 +1,14 @@
-//! The early switch at a Claude Code turn end.
+//! The early switch at a Claude Code turn end, and on any fresh reading of the active account.
 
 use hotswap_core::model::{App, Service};
 use hotswap_engine::ports::StoreFile;
+use hotswap_protocol::accounts::{self as api, Accounts, ActiveAccount};
 use hotswap_protocol::request::Request;
-use hotswap_protocol::settings::EarlySwitch;
-use hotswap_sandbox::{Scenario, Verdict, stop, stop_failure};
+use hotswap_protocol::settings::{AutoSwapSetting, EarlySwitch};
+use hotswap_sandbox::{Scenario, Verdict, World, stop, stop_failure};
+use jiff::SignedDuration;
 
-use crate::mins;
+use crate::{mins, out_until, secs};
 
 const CODE: App = App::ClaudeCode;
 const ANTHROPIC: Service = Service::Anthropic;
@@ -150,4 +152,136 @@ async fn a_note_handled_earlier_does_not_stop_the_check() {
     assert_eq!(s.hook(stop("s1")).await, Verdict::Done);
 
     assert_eq!(active(&s).as_deref(), Some("work"));
+}
+
+/// The account a list showed Claude Code on.
+fn listed_active(accounts: &Accounts) -> Option<&str> {
+    let entry = accounts.apps.iter().find(|entry| entry.app == api::App::from(CODE))?;
+    match &entry.active {
+        ActiveAccount::Saved(account) => Some(&account.name),
+        _ => None,
+    }
+}
+
+fn list_request() -> Request {
+    Request::AccountsList {
+        apps: Some(vec![CODE.into()]),
+        refresh: true,
+        environment: None,
+    }
+}
+
+#[tokio::test]
+async fn a_list_that_reads_the_active_account_out_switches_as_an_early_switch_does() {
+    let mut s = Scenario::two(CODE).await;
+    s.world.set_used(ANTHROPIC, "personal", 100.0, 20.0);
+    let left = s.world.saved_login(CODE, "personal").unwrap();
+
+    let accounts = s.list(Some(CODE)).await;
+
+    assert_eq!(
+        listed_active(&accounts),
+        Some("personal"),
+        "the list shows what it read"
+    );
+    assert_eq!(active(&s).as_deref(), Some("work"));
+    assert!(s.logged_line("claude-code: early switch, the active account is out: personal -> work"));
+    assert_eq!(s.world.usage_calls(ANTHROPIC, "personal"), 1);
+    assert_eq!(s.world.usage_calls(ANTHROPIC, "work"), 1);
+    let renewed = s.world.saved_login(CODE, "personal").unwrap();
+    assert!(
+        !World::same_tokens(CODE, &left, &renewed),
+        "the login it left is renewed"
+    );
+}
+
+#[tokio::test]
+async fn a_list_that_reads_the_active_account_at_the_early_percentage_switches() {
+    let mut s = Scenario::two(CODE).await;
+    s.world.set_used(ANTHROPIC, "personal", 20.0, 92.0);
+
+    s.list(Some(CODE)).await;
+
+    assert_eq!(active(&s).as_deref(), Some("work"));
+    assert!(s.logged_line("claude-code: early switch, the active account is near its limit: personal -> work"));
+}
+
+#[tokio::test]
+async fn a_list_that_reads_the_active_account_below_the_early_percentage_switches_nothing() {
+    let mut s = Scenario::two(CODE).await;
+    s.world.set_used(ANTHROPIC, "personal", 85.0, 20.0);
+
+    s.list(Some(CODE)).await;
+
+    assert_eq!(active(&s).as_deref(), Some("personal"));
+    assert_eq!(s.switches(CODE), 0);
+}
+
+#[tokio::test]
+async fn with_auto_swap_off_a_list_that_reads_the_active_account_out_switches_nothing() {
+    let mut s = Scenario::two(CODE).await;
+    let set = s
+        .request(Request::SettingsSetAutoSwap {
+            app: None,
+            value: AutoSwapSetting::Off,
+        })
+        .await;
+    assert!(set.is_ok(), "{set:?}");
+    s.world.set_used(ANTHROPIC, "personal", 100.0, 20.0);
+
+    s.list(Some(CODE)).await;
+
+    assert_eq!(active(&s).as_deref(), Some("personal"));
+    assert_eq!(s.switches(CODE), 0);
+}
+
+#[tokio::test]
+async fn a_list_that_reads_every_account_out_switches_nothing() {
+    let mut s = Scenario::two(CODE).await;
+    out_until(&s, ANTHROPIC, "personal", mins(90));
+    out_until(&s, ANTHROPIC, "work", mins(30));
+
+    s.list(Some(CODE)).await;
+
+    assert_eq!(active(&s).as_deref(), Some("personal"));
+    assert_eq!(s.switches(CODE), 0);
+    assert!(
+        !s.logged_text("no other account is better"),
+        "a list's check logs only in detail"
+    );
+}
+
+#[tokio::test]
+async fn two_fresh_readings_in_quick_succession_switch_once() {
+    let mut s = Scenario::two(CODE).await;
+    s.world.set_used(ANTHROPIC, "personal", 100.0, 20.0);
+
+    // Two lists, each reading fresh, both answered before the check runs.
+    s.start_request(list_request()).await;
+    s.world.set_now(s.world.now() + secs(21));
+    s.start_request(list_request()).await;
+    assert_eq!(s.world.usage_calls(ANTHROPIC, "personal"), 2);
+    s.advance(SignedDuration::ZERO).await;
+
+    assert_eq!(active(&s).as_deref(), Some("work"));
+    assert_eq!(s.switches(CODE), 1);
+    s.advance(secs(30)).await;
+    s.list(Some(CODE)).await;
+    assert_eq!(s.switches(CODE), 1, "the account switched to has room");
+}
+
+#[tokio::test]
+async fn a_turn_end_right_after_a_lists_check_reads_nothing_more() {
+    let mut s = Scenario::two(CODE).await;
+    s.world.set_used(ANTHROPIC, "personal", 50.0, 20.0);
+    s.list(Some(CODE)).await;
+    s.advance(secs(30)).await;
+
+    assert_eq!(s.hook(stop("s1")).await, Verdict::Done);
+
+    assert_eq!(
+        s.world.usage_calls(ANTHROPIC, "personal"),
+        1,
+        "the list's check counts for the spacing"
+    );
 }

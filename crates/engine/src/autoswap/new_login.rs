@@ -60,6 +60,7 @@ impl<P: Ports> Engine<P> {
         let mut reads = self
             .read_usage(vec![(app, key.clone())], &actives, Freshness::Recent)
             .await;
+        self.decided_on_reading(app);
         let Some(usage) = reads.get(&(app, key.clone())).and_then(Read::usage) else {
             self.debug(|| format!("{app}: {arrival}, usage for {label} is unknown"));
             return None;

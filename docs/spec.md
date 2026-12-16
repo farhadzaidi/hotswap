@@ -352,7 +352,9 @@ code or test names. A retired ID is never used again, and neither are the retire
   - a new login: a finished sign-in (`SIGNIN-05`), or another account the login watch finds active
     (`LOGIN-12`).
 
-  Nothing reads usage on a timer while nothing is happening.
+  Nothing reads usage on a timer while nothing is happening. Any of these reads that gets a fresh
+  reading of the active account also runs the early-switch check on it (`EARLY-01`), which reuses that
+  reading instead of reading again.
 - **USAGE-09** Some logins can't be read normally:
   - A saved `claude-code` login that can't be renewed reads as out, with the error "login expired".
   - A `claude-desktop` login with no unexpired token reads as unknown.
@@ -901,16 +903,33 @@ hotswap shows them in the list and spends one on request. It never spends one on
 A turn that fails at the limit can open Claude Code's `/rate-limit-options` menu, which holds the
 session until you answer it. So hotswap switches before the active account reaches its limit.
 
-- **EARLY-01** At a turn end, at most once every 5 minutes across all sessions of an app, hotswap reads
-  the active account's usage. It reads the other accounts only when the active account is out, or at
-  the early-switch percentage or more on either window. The endpoint rate-limits each login after a
-  few calls, so the check stays this sparse.
-- **EARLY-02** When the check reads the other accounts, it decides:
+- **EARLY-01** hotswap checks the active account whenever it has a fresh reading of it: a reading the
+  service just gave, not one reused from the last 20 seconds (`USAGE-04`). The reading comes from:
+  - a turn end, at most once every 5 minutes across all sessions of an app. The endpoint rate-limits
+    each login after a few calls, so turn ends read this sparsely. A turn end's check runs even when it
+    reuses a reading;
+  - any other read that needs usage (`USAGE-08`), such as `list`, `next`, a host's `accounts.list` with
+    `refresh`, or the end of a wait. The check reuses that reading, so it adds no call to the active
+    account. It runs once the read's own request is answered, so `list` shows its table as it read it,
+    with no line about the switch; the log has the switch as usual. Readings in quick succession are
+    checked once, and a reading of an account the app has switched off since isn't checked. A read
+    that decides by a rule of its own on the same reading, a usage limit (`LIMIT-03`), a spent reset
+    (`RESET-15`), or a new login (`LOGIN-12`), isn't checked again.
+
+  The check runs only while the app's auto-swap is on and at least two logins are saved, so never for
+  `claude-desktop`. It counts as the turn end's check for the 5-minute spacing. It reads the other
+  accounts only when the active account is out, or at the early-switch percentage or more on either
+  window, reusing readings under 20 seconds old. A check on a reading taken for something else logs that
+  the account has room, or that no other account is better, only in the debug log.
+- **EARLY-02** Whenever hotswap has a fresh reading of the active account and the check reads the other
+  accounts, it decides:
   - If the active account is out, it switches to the account `PICK-01` chooses.
   - If another account with room is below the percentage, it switches to the one `PICK-01` chooses
     among those.
-- **EARLY-03** The turn ended normally, so an early switch wakes nothing. Sessions use the new account
-  within the settle time (`LIMIT-04`).
+- **EARLY-03** An early switch wakes nothing: no turn failed. Sessions use the new account within the
+  settle time (`LIMIT-04`). A switch made this way is otherwise the same as one at a turn end: for
+  Claude Code, the old login is renewed (`SWITCH-08`); for Codex, the switch is `CODEX-03`'s, and the
+  stalled threads continue (`CODEX-10`).
 - **EARLY-04** The early-switch percentage is 90%. It is part of auto-swap and has no setting of its
   own. A debug setting can change it to 50–99% or turn it off (`SET-04`).
 - **EARLY-05** A usage-limit note that was handled earlier does not stop the check.
@@ -967,8 +986,10 @@ session until you answer it. So hotswap switches before the active account reach
   the daemon answers at once and runs the check afterwards, because a switch quits the Codex app, which
   can be the process that ran the hook. A host that runs Codex sessions waits for a verdict instead
   (`API-54`).
-- **CODEX-02** When the active account is out, hotswap switches to the account `PICK-01` chooses. When
-  it is at the early-switch percentage, hotswap switches as in `EARLY-02`.
+- **CODEX-02** When a check finds the active account out, hotswap switches to the account `PICK-01`
+  chooses. When it is at the early-switch percentage, hotswap switches as in `EARLY-02`. The check runs
+  at a turn end, at a limit, and on any fresh reading of the active account (`EARLY-01`), such as the one
+  `list` takes.
 - **CODEX-03** A `codex` switch:
   1. quits the Codex app if it is open;
   2. replaces `auth.json` (mode `0600`);
@@ -1064,7 +1085,8 @@ session until you answer it. So hotswap switches before the active account reach
   continuation (`CODEX-11`).
 - **CODEX-10** A thread that stopped at a limit and wasn't continued since is **stalled**. Stalled
   threads continue (`CODEX-05`) whenever an account becomes usable, though no turn end of theirs is new:
-  - after any `codex` switch: by hand, by auto-swap, or by a sign-in through hotswap (`SIGNIN-02`);
+  - after any `codex` switch: by hand, by auto-swap, including one on a fresh reading (`EARLY-01`), or
+    by a sign-in through hotswap (`SIGNIN-02`);
   - after a login hotswap didn't switch to (`LOGIN-12`), such as a sign-in in the Codex app, when the new
     account isn't out;
   - after a spent reset (`RESET-15`);
@@ -1536,7 +1558,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   `refresh`, it reads usage as `list` does (`USAGE-04`–`USAGE-06`, `PERF-04`). Without it, it reads no
   usage, and answers with the readings the daemon has: one under 20 seconds old as `recent`, else the
   last one under 10 minutes old as `stand_in` (`USAGE-05`), else `unknown`. A host refreshes when a person
-  asks, never on a timer (`USAGE-08`).
+  asks, never on a timer (`USAGE-08`). A refresh that gets a fresh reading of an app's active account
+  runs the early-switch check on it after the answer (`EARLY-01`), so a switch can follow; subscribers
+  hear of it as of any switch.
 - **API-30** A request may carry `environment`: the names of the variables that are set, and not empty,
   where the client runs the app. The daemon judges Claude Code's variables (`APP-02`) by these names,
   and the rest of each app's setup by itself. It never receives the variables' values.

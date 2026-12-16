@@ -204,7 +204,10 @@ impl<P: Ports> Engine<P> {
             _ => Read::Unknown,
         };
         match read {
-            Read::Fresh(_) => self.clear_signed_out(app, key),
+            Read::Fresh(_) => {
+                self.clear_signed_out(app, key);
+                self.fresh_reading(app, key);
+            }
             Read::Rejected => self.mark_signed_out(app, key, SignedOutReason::Rejected),
             Read::Reused(_) | Read::StandIn(_) | Read::Unknown => {}
         }

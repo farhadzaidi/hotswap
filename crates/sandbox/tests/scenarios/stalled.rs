@@ -91,6 +91,21 @@ async fn at_the_reset_time_an_active_account_still_out_is_switched_off() {
 }
 
 #[tokio::test]
+async fn a_list_that_reads_the_active_account_out_switches_and_continues_the_stalled_threads() {
+    let (mut s, _) = stalled(SignedDuration::from_hours(4)).await;
+    // The service reports work back before its last reading said it would be.
+    s.world.set_used(OPENAI, "work", 10.0, 20.0);
+
+    s.list(Some(CODEX)).await;
+    s.advance(secs(10)).await;
+
+    assert_eq!(s.world.active_handle(CODEX).as_deref(), Some("work"));
+    assert!(s.logged_line("codex: early switch, the active account is out: personal -> work"));
+    assert_eq!(continued_threads(&s), ["t1"]);
+    assert!(s.logged_line("codex: the active account changed, so 1 threads that stopped at a usage limit continue"));
+}
+
+#[tokio::test]
 async fn a_thread_that_ran_again_since_its_limit_is_no_longer_stalled() {
     let (mut s, _) = stalled(SignedDuration::from_hours(4)).await;
     // You resumed the thread yourself, and its next turn started.

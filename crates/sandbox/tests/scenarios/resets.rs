@@ -609,8 +609,11 @@ fn followed(reply: &Reply) -> (&AfterReset, u32, u32) {
 #[tokio::test]
 async fn a_spend_while_the_active_account_is_out_switches_to_the_account() {
     let mut s = claude_code().await;
-    out_until(&s, Service::Anthropic, "personal", SignedDuration::from_mins(90));
     s.list(None).await;
+    // Out only after the list read it, or the list's own reading would switch first, and past the reuse of
+    // that reading, so the spend reads it again.
+    out_until(&s, Service::Anthropic, "personal", SignedDuration::from_mins(90));
+    s.advance(secs(21)).await;
     let mut subscription = s.subscribe(Some(&[App::ClaudeCode]), None).await;
 
     let reply = s.request(reset(Some(App::ClaudeCode), "work", None)).await;

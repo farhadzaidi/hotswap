@@ -291,6 +291,7 @@ impl<P: Ports> Engine<P> {
         let actives = BTreeMap::from([(app, active)]);
         let (reads, check) = if limit::reads_usage(auto_swap, targets.len()) {
             let (reads, check) = self.read_to_switch(app, targets, &actives).await;
+            self.decided_on_reading(app);
             (reads, Some(check))
         } else {
             (Reads::new(), None)

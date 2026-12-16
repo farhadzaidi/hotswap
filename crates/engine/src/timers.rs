@@ -46,6 +46,9 @@ pub(crate) enum Timer {
     /// Renew the saved `claude-code` logins whose refresh tokens expire soon. One stands at the earliest
     /// time one comes due, set again after every step.
     RenewLogins,
+    /// Check the app's active account, whose usage a step just read from the service for another reason,
+    /// as a turn end's check would. `key` is the account read; a switch since then moved the app off it.
+    FreshReading { app: App, key: AccountKey },
     /// Check for an account with room for the stalled Codex threads, once a saved account is back by its last
     /// reading. One stands while a thread is stalled, set again after every step.
     AccountBack,

@@ -241,7 +241,9 @@ Without `environment`, the daemon assumes none of them is set.
 
 - The daemon first saves each app's active login if it is new.
 - With `refresh`, it reads every saved login's usage, reusing a reading under 20 seconds old. That
-  takes about as long as one call to the service.
+  takes about as long as one call to the service. When that finds an app's active account out, or at the
+  early-switch percentage, with auto-swap on, the daemon switches after it answers, as at a turn end.
+  The answer shows the accounts as read; subscribers hear of the switch.
 - Without it, it calls no usage endpoint, and answers at once with the readings it has: one under 20
   seconds old as `recent`, else the last one under 10 minutes old as `stand_in`, else `unknown`.
 - **Refresh only when a person asks**, such as when they open your accounts panel or press refresh.

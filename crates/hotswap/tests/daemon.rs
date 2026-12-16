@@ -446,7 +446,10 @@ fn a_host_reports_a_turn_end_and_gets_progress_then_the_verdict() {
     assert!(machine.run("list").succeeded());
     machine.claude_code_signs_in(Account("personal"));
     machine.services.set_usage(Account("personal"), 100.0, 20.0);
+    // With auto-swap on, the list's own reading of the out account would switch before the limit does.
+    assert!(machine.run("auto off").succeeded());
     assert!(machine.run("list").succeeded());
+    assert!(machine.run("auto on").succeeded());
     let (mut stream, _) = machine.connect();
     let turn = json!({
         "type": "session.turn_ended",

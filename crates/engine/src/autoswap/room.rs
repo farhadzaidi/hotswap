@@ -54,6 +54,7 @@ impl<P: Ports> Engine<P> {
             reads = self
                 .read_usage(vec![(app, key.clone())], &actives, Freshness::Recent)
                 .await;
+            self.decided_on_reading(app);
             let current = self.candidates(app, &reads).into_iter().find(|login| &login.key == key);
             if reset::reads_others(auto_swap, current.as_ref(), threshold, self.now()) {
                 let (others, checked) = self.read_others(app, key, &actives).await;

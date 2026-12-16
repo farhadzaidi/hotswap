@@ -362,6 +362,7 @@ impl<P: Ports> Engine<P> {
                 Timer::RenewOutgoing { key } => self.renew_outgoing(key).await,
                 Timer::RenewLogins => self.renew_due_logins().await,
                 Timer::AccountBack => self.account_back().await,
+                Timer::FreshReading { app, key } => self.check_fresh_reading(app, &key).await,
                 // Publishing at the end of the step sends what changed.
                 Timer::EntriesChange => {}
             }

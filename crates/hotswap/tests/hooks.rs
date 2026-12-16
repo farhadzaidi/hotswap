@@ -40,6 +40,14 @@ fn a_hook_with_unexpected_arguments_still_exits_0() {
     }
 }
 
+/// Lists with auto-swap off, so the list's own reading of an out account doesn't switch before the hook
+/// under test does.
+fn list_without_auto_swap(machine: &Machine) {
+    assert!(machine.run("auto off").succeeded());
+    assert!(machine.run("list").succeeded());
+    assert!(machine.run("auto on").succeeded());
+}
+
 #[test]
 fn a_failed_turn_on_an_out_account_switches_and_wakes_the_session_after_the_settle_time() {
     let machine = Machine::new();
@@ -48,7 +56,7 @@ fn a_failed_turn_on_an_out_account_switches_and_wakes_the_session_after_the_sett
     assert!(machine.run("list").succeeded());
     machine.claude_code_signs_in(PERSONAL);
     machine.services.set_usage(PERSONAL, 100.0, 20.0);
-    assert!(machine.run("list").succeeded());
+    list_without_auto_swap(&machine);
     let started = Instant::now();
 
     let run = machine.hook("claude-code stop-failure", &hook_input("s1"), &[]);
@@ -80,7 +88,7 @@ fn a_hook_that_ends_while_its_wake_waits_has_the_wake_dropped() {
     assert!(machine.run("list").succeeded());
     machine.claude_code_signs_in(PERSONAL);
     machine.services.set_usage(PERSONAL, 100.0, 20.0);
-    assert!(machine.run("list").succeeded());
+    list_without_auto_swap(&machine);
     let mut child = machine
         .command("hook claude-code stop-failure")
         .stdin(Stdio::piped())
@@ -107,7 +115,7 @@ fn a_hook_whose_wake_waits_when_the_daemon_stops_exits_0_silently() {
     assert!(machine.run("list").succeeded());
     machine.claude_code_signs_in(PERSONAL);
     machine.services.set_usage(PERSONAL, 100.0, 20.0);
-    assert!(machine.run("list").succeeded());
+    list_without_auto_swap(&machine);
     let mut child = machine
         .command("hook claude-code stop-failure")
         .stdin(Stdio::piped())

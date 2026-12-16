@@ -163,7 +163,7 @@ fn early_check_due(last_check: Option<Timestamp>, spacing: SignedDuration, now: 
     last_check.is_none_or(|last| now >= shift(last, spacing))
 }
 
-/// What a turn showed about the active account's usage.
+/// What prompted the check, and what it showed about the active account's usage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageSign {
     /// Nothing: the turn ended as any other does.
@@ -172,9 +172,12 @@ pub enum UsageSign {
     NearLimit,
     /// The turn reached a usage limit.
     Limit,
+    /// hotswap just read the active account's usage from the service for some other reason, such as a
+    /// list. The reading is new, so the check reuses it rather than asking again.
+    FreshReading,
 }
 
-/// What a turn end's check looks at.
+/// What a check of the active account looks at.
 #[derive(Debug, Clone, Copy)]
 pub struct CheckInput {
     pub auto_swap: bool,
@@ -187,10 +190,11 @@ pub struct CheckInput {
     pub now: Timestamp,
 }
 
-/// Whether a turn end checks the active account's usage, and how it reads it. A turn that reached a
-/// limit skips the spacing and reads fresh. So does one told it nears its limit, while the early switch
-/// is on: the account is about to run out, and only the early switch would move off it before then.
-/// Otherwise the early check runs when it is on and due.
+/// Whether hotswap checks the active account's usage, and how it reads it. A turn that reached a limit
+/// skips the spacing and reads fresh. So does one told it nears its limit, while the early switch is on:
+/// the account is about to run out, and only the early switch would move off it before then. A fresh
+/// reading taken for another reason is checked at once, reused: it costs no call, and an out account
+/// moves even with the early switch off. Otherwise the early check runs when it is on and due.
 pub fn turn_end_check(input: &CheckInput) -> Option<Freshness> {
     if !input.auto_swap || input.saved_logins < 2 {
         return None;
@@ -199,6 +203,7 @@ pub fn turn_end_check(input: &CheckInput) -> Option<Freshness> {
     match input.sign {
         UsageSign::Limit => Some(Freshness::Fresh),
         UsageSign::NearLimit if early_switch => Some(Freshness::Fresh),
+        UsageSign::FreshReading => Some(Freshness::Recent),
         UsageSign::NearLimit | UsageSign::Ordinary => {
             (early_switch && early_check_due(input.last_check, input.spacing, input.now)).then_some(Freshness::Recent)
         }
@@ -830,6 +835,32 @@ mod tests {
             ..near
         };
         assert_eq!(turn_end_check(&no_auto_swap), None);
+    }
+
+    #[test]
+    fn a_fresh_reading_is_checked_at_once_reusing_it_even_with_the_early_switch_off() {
+        let fresh = CheckInput {
+            sign: UsageSign::FreshReading,
+            ..check(false, Some(in_minutes(-1)))
+        };
+        assert_eq!(turn_end_check(&fresh), Some(Freshness::Recent));
+        let off = CheckInput {
+            threshold: None,
+            ..fresh
+        };
+        assert_eq!(turn_end_check(&off), Some(Freshness::Recent));
+        for input in [
+            CheckInput {
+                auto_swap: false,
+                ..fresh
+            },
+            CheckInput {
+                saved_logins: 1,
+                ..fresh
+            },
+        ] {
+            assert_eq!(turn_end_check(&input), None);
+        }
     }
 
     #[test]
