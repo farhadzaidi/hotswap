@@ -1074,7 +1074,9 @@ account becomes usable (`CODEX-10`), unless it ran again some other way meanwhil
   moment it goes out apply as before. With auto-swap off it does nothing, whoever called it.
 - **Stalled is the handled marker's record.** A thread is stalled while its handled marker is newer than its
   last continuation and it hasn't run again. The marker keeps the rollout it was found in, and `ran_again`
-  once a check found the thread past it.
+  once a check found the thread past it. It also keeps `subagent`, read from the rollout's first line when
+  the marker is handled (`rollout::is_subagent_first_line`): a sub-agent thread is never stalled, and
+  `core::switching::codex` never makes it due a continuation, so it is read once, not at every plan.
 - **The rollout is read at the last moment.** When a continuation is due, before `codex queue` runs, the
   engine reads the rollout's tail again; `rollout::latest_marker` already applies `CODEX-09`, so a thread
   whose latest turn no longer ends at a limit, or whose rollout is gone, is marked and left alone.

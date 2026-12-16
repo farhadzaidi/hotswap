@@ -647,6 +647,72 @@ async fn a_rollout_neither_whose_name_nor_first_line_says_its_thread_is_logged_o
     assert_eq!(s.switches(CODEX), 0);
 }
 
+/// A thread that spawned a sub-agent, and the sub-agent's own thread.
+const PARENT_THREAD: &str = "01a2766d-1d2c-7b30-9f6e-1c2b3a4d5e6f";
+const SUBAGENT_THREAD: &str = "01a2767a-9b8c-7d6e-8f5a-4b3c2d1e0f9a";
+
+/// Codex's first entry in a sub-agent's rollout: its source names the thread that spawned it.
+fn subagent_meta(thread: &str, parent: &str) -> String {
+    format!(
+        r#"{{"timestamp":"2026-12-14T02:14:01.512Z","type":"session_meta","payload":{{"id":"{thread}","source":{{"subagent":{{"thread_spawn":{{"parent_thread_id":"{parent}","depth":1}}}}}},"originator":"codex_app_server"}}}}"#
+    )
+}
+
+/// Codex with `personal` active and out, debug logging on, and a parent thread whose sub-agent has started.
+async fn with_a_subagent() -> Scenario {
+    let mut s = Scenario::two(CODEX).await;
+    let set = s
+        .request(Request::SettingsSetDebug {
+            log: Some(true),
+            early_switch: None,
+        })
+        .await;
+    assert!(set.is_ok(), "{set:?}");
+    s.world.set_used(OPENAI, "personal", 100.0, 20.0);
+    s.world.append_rollout(PARENT_THREAD, &session_meta(PARENT_THREAD));
+    s.world
+        .append_rollout(SUBAGENT_THREAD, &subagent_meta(SUBAGENT_THREAD, PARENT_THREAD));
+    s.watchers_report().await;
+    s
+}
+
+#[tokio::test]
+async fn a_subagents_limit_switches_and_its_parent_continues_but_the_subagent_does_not() {
+    let mut s = with_a_subagent().await;
+
+    hit_limit(&s, SUBAGENT_THREAD);
+    hit_limit(&s, PARENT_THREAD);
+    s.watchers_report().await;
+    s.advance(secs(10)).await;
+
+    assert_eq!(active(&s).as_deref(), Some("work"));
+    assert_eq!(s.switches(CODEX), 1);
+    let threads: Vec<String> = continued(&s).into_iter().map(|(thread, _)| thread).collect();
+    assert_eq!(threads, [PARENT_THREAD]);
+    let said = format!("codex: thread {SUBAGENT_THREAD} is a sub-agent, so its parent continues it");
+    assert_eq!(s.log_count(&said), 1);
+}
+
+#[tokio::test]
+async fn a_subagent_that_stopped_alone_switches_but_is_never_continued_or_stalled() {
+    let mut s = with_a_subagent().await;
+
+    hit_limit(&s, SUBAGENT_THREAD);
+    s.hook(codex_stop(SUBAGENT_THREAD)).await;
+    s.advance(secs(10)).await;
+
+    assert_eq!(active(&s).as_deref(), Some("work"));
+    assert_eq!(continued(&s).len(), 0);
+    // A later switch continues the stalled threads, and the sub-agent isn't one.
+    s.world.set_used(OPENAI, "personal", 10.0, 20.0);
+    s.use_account(CODEX, "personal").await.unwrap();
+    s.advance(secs(10)).await;
+    assert_eq!(continued(&s).len(), 0);
+    assert!(!s.logged_text("threads that stopped at a usage limit continue"));
+    let said = format!("codex: thread {SUBAGENT_THREAD} is a sub-agent, so its parent continues it");
+    assert_eq!(s.log_count(&said), 1);
+}
+
 /// How many rollouts the daemon couldn't tell the thread of, as `doctor` reads it: no usage read.
 async fn threadless_rollouts(s: &mut Scenario) -> u32 {
     let list = Request::AccountsList {

@@ -115,6 +115,28 @@ pub fn thread_in_first_line(line: &[u8]) -> Option<String> {
     }
 }
 
+/// Whether a rollout's first line says its thread is a sub-agent another thread spawned: Codex's first entry,
+/// of type `session_meta`, with `payload.source.subagent.thread_spawn`. Codex refuses to continue such a thread
+/// from outside, and its parent continues it, so hotswap never does. Any other line says it isn't.
+pub fn is_subagent_first_line(line: &[u8]) -> bool {
+    let Ok(entry) = serde_json::from_slice::<FirstEntry>(line) else {
+        return false;
+    };
+    entry.kind == SESSION_META
+        && entry.payload.is_some_and(|payload| {
+            payload
+                .source
+                .get(SUBAGENT_KEY)
+                .and_then(|subagent| subagent.get(THREAD_SPAWN_KEY))
+                .is_some_and(|spawn| !spawn.is_null())
+        })
+}
+
+/// The key under `payload.source` of a rollout's first entry that says another agent started the thread.
+const SUBAGENT_KEY: &str = "subagent";
+/// The key under `subagent` that says another thread spawned this one.
+const THREAD_SPAWN_KEY: &str = "thread_spawn";
+
 /// The thread a rollout belongs to, from its file name, `rollout-<time>-<thread id>.jsonl`, where the
 /// thread ID is a UUID. Codex may follow the thread ID with `_` and more, as it does for threads its app
 /// server runs, which can write several rollouts per thread. Any other file is no rollout.
@@ -203,6 +225,9 @@ struct FirstEntry {
 struct SessionMeta {
     #[serde(default)]
     id: Value,
+    /// What started the session: a string for most, an object for a spawned sub-agent.
+    #[serde(default)]
+    source: Value,
 }
 
 #[derive(Deserialize)]
@@ -451,6 +476,47 @@ mod tests {
             String::new(),
         ] {
             assert_eq!(thread_in_first_line(line.as_bytes()), None, "{line}");
+        }
+    }
+
+    /// A sub-agent's first line as Codex writes it: its `source` names the thread that spawned it.
+    fn subagent_meta(id: &str, parent: &str) -> String {
+        session_meta(id).replace(
+            r#""cwd":"#,
+            &format!(
+                r#""source":{{"subagent":{{"thread_spawn":{{"parent_thread_id":"{parent}","depth":1,"agent_nickname":"helper"}}}}}},"cwd":"#
+            ),
+        )
+    }
+
+    #[test]
+    fn a_rollout_spawned_by_another_thread_is_a_subagent() {
+        let id = "01a2766d-1d2c-7b30-9f6e-1c2b3a4d5e6f";
+        let line = subagent_meta("01a2708e-60b0-7f11-989d-d188561db718", id);
+        assert!(is_subagent_first_line(line.as_bytes()));
+        assert_eq!(
+            thread_in_first_line(line.as_bytes()).as_deref(),
+            Some("01a2708e-60b0-7f11-989d-d188561db718"),
+            "a sub-agent's first line still names its own thread"
+        );
+    }
+
+    #[test]
+    fn a_rollout_no_thread_spawned_is_no_subagent() {
+        let id = "01a2708e-60b0-7f11-989d-d188561db718";
+        let meta = session_meta(id);
+        let subagent = subagent_meta(id, "01a2766d-1d2c-7b30-9f6e-1c2b3a4d5e6f");
+        for line in [
+            meta.clone(),
+            meta.replace(r#""cwd":"#, r#""source":"cli","cwd":"#),
+            meta.replace(r#""cwd":"#, r#""source":{"subagent":"review"},"cwd":"#),
+            meta.replace(r#""cwd":"#, r#""source":{"subagent":{"thread_spawn":null}},"cwd":"#),
+            subagent.replace("session_meta", "response_item"),
+            subagent.replace("thread_spawn", "other"),
+            subagent[..subagent.len() / 2].to_owned(),
+            String::new(),
+        ] {
+            assert!(!is_subagent_first_line(line.as_bytes()), "{line}");
         }
     }
 

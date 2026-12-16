@@ -26,6 +26,9 @@ pub struct ContinueInput {
     /// A client holds the thread: it runs the thread in its own Codex process. Only whether hotswap continues
     /// the thread itself depends on it; the client's own turn ends get their verdicts as before.
     pub held: bool,
+    /// The thread is a sub-agent another thread spawned. Codex refuses to continue it from outside, and its
+    /// parent, continued in its place, restarts it.
+    pub subagent: bool,
 }
 
 impl ContinueInput {
@@ -35,11 +38,12 @@ impl ContinueInput {
     }
 }
 
-/// Whether the thread is due a continuation: auto-swap is on, and an account became usable since hotswap last
-/// continued the thread. So a thread that fails on the new account too is left alone until the next time.
-/// Whether the active account has room is checked when the continuation goes out.
+/// Whether the thread is due a continuation: auto-swap is on, the thread is no sub-agent, and an account became
+/// usable since hotswap last continued the thread. So a thread that fails on the new account too is left alone
+/// until the next time. Whether the active account has room is checked when the continuation goes out.
 pub fn continuation_due(input: &ContinueInput) -> bool {
     input.auto_swap
+        && !input.subagent
         && input
             .last_room()
             .is_some_and(|room| input.last_continued.is_none_or(|continued| room > continued))
@@ -66,11 +70,22 @@ pub fn continue_at(input: &ContinueInput, now: Timestamp) -> Timestamp {
         .map_or(now, |switch| now.max(shift(switch, CONTINUE_DELAY)))
 }
 
+/// What hotswap knows of the limit a thread stopped at.
+#[derive(Debug, Clone, Copy)]
+pub struct HandledLimit {
+    /// When hotswap handled it.
+    pub at: Timestamp,
+    /// The thread ran again since, some other way than a continuation.
+    pub ran_again: bool,
+    /// The thread is a sub-agent, which its parent continues.
+    pub subagent: bool,
+}
+
 /// Whether a thread stopped at a limit and wasn't continued since: its latest limit was handled after its last
-/// continuation, and it hasn't run again some other way (`ran_again`). Such a thread waits for an account with
-/// room.
-pub fn is_stalled(limit_handled: Timestamp, ran_again: bool, last_continued: Option<Timestamp>) -> bool {
-    !ran_again && last_continued.is_none_or(|continued| limit_handled > continued)
+/// continuation, it hasn't run again some other way, and it is no sub-agent, which hotswap never continues.
+/// Such a thread waits for an account with room.
+pub fn is_stalled(limit: &HandledLimit, last_continued: Option<Timestamp>) -> bool {
+    !limit.ran_again && !limit.subagent && last_continued.is_none_or(|continued| limit.at > continued)
 }
 
 /// When to check for an account with room again while a thread is stalled: a minute past the earliest time a
@@ -142,6 +157,7 @@ mod tests {
             last_usable: None,
             last_continued: last_continued.map(in_minutes),
             held: false,
+            subagent: false,
         }
     }
 
@@ -194,6 +210,22 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_thread_is_never_due_a_continuation() {
+        let subagent = ContinueInput {
+            subagent: true,
+            ..input(Some(-1), None)
+        };
+        assert!(!continuation_due(&subagent));
+        assert!(!continues_itself(&subagent));
+        assert!(!continues(&subagent, Some(&login("a", 20.0, 0.0)), now()));
+        let usable = ContinueInput {
+            last_usable: Some(in_minutes(-1)),
+            ..subagent
+        };
+        assert!(!continuation_due(&usable));
+    }
+
+    #[test]
     fn a_continuation_goes_out_only_while_the_active_account_has_room() {
         let due = input(Some(-1), None);
         assert!(continues(&due, Some(&login("a", 20.0, 0.0)), now()));
@@ -224,16 +256,38 @@ mod tests {
         assert_eq!(continue_at(&spent, now()), now());
     }
 
+    fn limit(minutes: i64) -> HandledLimit {
+        HandledLimit {
+            at: in_minutes(minutes),
+            ran_again: false,
+            subagent: false,
+        }
+    }
+
     #[test]
     fn a_thread_whose_limit_came_after_its_last_continuation_is_stalled() {
-        assert!(is_stalled(in_minutes(-1), false, None));
-        assert!(is_stalled(in_minutes(-1), false, Some(in_minutes(-5))));
-        assert!(!is_stalled(in_minutes(-5), false, Some(in_minutes(-1))));
+        assert!(is_stalled(&limit(-1), None));
+        assert!(is_stalled(&limit(-1), Some(in_minutes(-5))));
+        assert!(!is_stalled(&limit(-5), Some(in_minutes(-1))));
     }
 
     #[test]
     fn a_thread_that_ran_again_since_its_limit_is_not_stalled() {
-        assert!(!is_stalled(in_minutes(-1), true, None));
+        let ran_again = HandledLimit {
+            ran_again: true,
+            ..limit(-1)
+        };
+        assert!(!is_stalled(&ran_again, None));
+    }
+
+    #[test]
+    fn a_subagent_thread_that_stopped_at_a_limit_is_not_stalled() {
+        let subagent = HandledLimit {
+            subagent: true,
+            ..limit(-1)
+        };
+        assert!(!is_stalled(&subagent, None));
+        assert!(!is_stalled(&subagent, Some(in_minutes(-5))));
     }
 
     /// A saved login whose 5-hour window is full until `minutes` from now.

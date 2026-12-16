@@ -1009,6 +1009,15 @@ session until you answer it. So hotswap switches before the active account reach
   hotswap never continues a thread a client holds (`API-79`, `API-80`): that client runs the thread in a
   Codex process of its own, which a second process continuing the thread would race. The client gets
   the continuation as its own turn end's verdict (`API-54`) instead.
+
+  hotswap never continues a sub-agent thread, one another thread spawned. Codex refuses `codex queue` for
+  it, and the wake message to its parent tells the agent to restart its sub-agents. A thread is a
+  sub-agent when its rollout's first line, Codex's `session_meta` entry, has
+  `payload.source.subagent.thread_spawn`, which names the parent in `parent_thread_id`. hotswap reads at
+  most 256 KB of that line when it handles the thread's limit marker. Its marker still counts for the
+  check (`CODEX-01`, `CODEX-08`), so it can switch, but the thread is never planned a continuation, and
+  never stalled (`CODEX-10`). The debug log says so once per marker: `codex: thread <id> is a sub-agent,
+  so its parent continues it`. A first line that can't be read counts as no sub-agent's.
 - **CODEX-06** hotswap runs Codex commands with the first `codex` that works:
   1. the configured binary (`SET-06`);
   2. `codex` on `PATH`;
@@ -1066,7 +1075,8 @@ session until you answer it. So hotswap switches before the active account reach
     stalled threads continue.
 
   Each logs why: `codex: <why>, so <n> threads that stopped at a usage limit continue`. A thread a
-  client holds is left to its client (`API-80`). With auto-swap off, nothing continues.
+  client holds is left to its client (`API-80`). A sub-agent thread is never stalled, so it neither
+  continues nor keeps the timer (`CODEX-05`). With auto-swap off, nothing continues.
 - **CODEX-11** Before hotswap continues a stalled thread itself, it reads the thread's rollout again.
   hotswap keeps the rollout's path with the thread's handled marker (`CODEX-01`). When the rollout's
   latest turn no longer ends at a limit (`CODEX-09`), or the rollout is gone, the thread ran again some

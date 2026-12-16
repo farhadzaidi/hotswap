@@ -106,6 +106,9 @@ pub(crate) struct HandledMarker {
     /// The thread ran again since, some other way than a continuation, so it no longer waits for one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) ran_again: bool,
+    /// The thread is a sub-agent another thread spawned, which its parent continues, never hotswap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) subagent: bool,
 }
 
 /// A service's answer about whom a token belongs to.
@@ -585,6 +588,7 @@ mod tests {
                         at: hours_ago(24),
                         rollout: None,
                         ran_again: false,
+                        subagent: false,
                     },
                 ),
                 (
@@ -594,6 +598,7 @@ mod tests {
                         at: hours_ago(23),
                         rollout: Some(PathBuf::from("/c/sessions/rollout-m2.jsonl")),
                         ran_again: true,
+                        subagent: false,
                     },
                 ),
             ]),

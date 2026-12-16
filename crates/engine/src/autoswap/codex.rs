@@ -11,7 +11,7 @@ use hotswap_core::model::{AccountKey, AccountName, App, ThreadId};
 use hotswap_core::output::messages;
 use hotswap_core::session::rollout::{self, Marker, Named};
 use hotswap_core::session::transcript;
-use hotswap_core::switching::codex::{self, ContinueInput};
+use hotswap_core::switching::codex::{self, ContinueInput, HandledLimit};
 use hotswap_core::switching::pick::{Candidate, UsageSign};
 use hotswap_core::usage::cache::Freshness;
 
@@ -105,7 +105,7 @@ impl<P: Ports> Engine<P> {
         // ordinary ones.
         let new_marker = match &turn.transcript_path {
             Some(path) => match self.latest_codex_marker(path).await {
-                Some(marker) => self.claim_codex_marker(thread, marker, path),
+                Some(marker) => self.claim_codex_marker(thread, marker, path).await,
                 None => false,
             },
             None => false,
@@ -133,7 +133,7 @@ impl<P: Ports> Engine<P> {
                 self.debug(|| format!("{APP}: thread {thread}'s usage-limit marker is too old to act on"));
                 continue;
             }
-            if self.claim_codex_marker(&thread, marker, file) {
+            if self.claim_codex_marker(&thread, marker, file).await {
                 self.log(&format!(
                     "{APP}: thread {thread} stopped at a usage limit without a turn end"
                 ));
@@ -185,21 +185,43 @@ impl<P: Ports> Engine<P> {
     /// Records the thread's marker as handled, and says whether it was new. The marker stays in the
     /// rollout's tail for many turns, and both a turn end and the rollout watch see it, so it is handled
     /// once, by whichever comes first. The record keeps the rollout, which tells later whether the thread ran
-    /// again.
-    fn claim_codex_marker(&mut self, thread: &ThreadId, marker: Marker, rollout: &Path) -> bool {
+    /// again, and whether the thread is a sub-agent, which its parent continues.
+    async fn claim_codex_marker(&mut self, thread: &ThreadId, marker: Marker, rollout: &Path) -> bool {
         let handled = self.state.handled_markers.get(thread).map(|handled| &handled.id);
         if !marker.is_new(handled) {
             self.debug(|| format!("{APP}: thread {thread}'s usage-limit marker was handled already"));
             return false;
+        }
+        let subagent = self.is_subagent(rollout).await;
+        if subagent {
+            self.debug(|| format!("{APP}: thread {thread} is a sub-agent, so its parent continues it"));
         }
         let handled = HandledMarker {
             id: marker.id,
             at: self.now(),
             rollout: Some(rollout.to_path_buf()),
             ran_again: false,
+            subagent,
         };
         self.state.handled_markers.insert(thread.to_owned(), handled);
         true
+    }
+
+    /// Whether the rollout's first line says another thread spawned its thread. One that can't be read says it
+    /// isn't, so the thread is continued as before.
+    async fn is_subagent(&self, rollout: &Path) -> bool {
+        match self
+            .ports
+            .transcripts()
+            .first_line(rollout, rollout::FIRST_LINE_BYTES)
+            .await
+        {
+            Ok(line) => line.is_some_and(|line| rollout::is_subagent_first_line(&line)),
+            Err(error) => {
+                self.debug(|| format!("{APP}: couldn't read {}: {error}", rollout.display()));
+                false
+            }
+        }
     }
 
     async fn latest_codex_marker(&self, path: &Path) -> Option<Marker> {
@@ -251,6 +273,10 @@ impl<P: Ports> Engine<P> {
     /// client.
     fn plan_continuation(&mut self, thread: &ThreadId) -> Plan {
         let input = self.continue_input(thread);
+        // Said once, when its limit was handled.
+        if input.subagent {
+            return Plan::None;
+        }
         if !codex::continuation_due(&input) {
             self.debug(|| format!("{APP}: thread {thread} isn't due a continuation"));
             return Plan::None;
@@ -306,8 +332,13 @@ impl<P: Ports> Engine<P> {
             .handled_markers
             .iter()
             .filter(|(thread, marker)| {
+                let limit = HandledLimit {
+                    at: marker.at,
+                    ran_again: marker.ran_again,
+                    subagent: marker.subagent,
+                };
                 let continued = self.state.continued_threads.get(*thread).copied();
-                codex::is_stalled(marker.at, marker.ran_again, continued)
+                codex::is_stalled(&limit, continued)
             })
             .map(|(thread, _)| thread.clone())
             .collect()
@@ -459,6 +490,11 @@ impl<P: Ports> Engine<P> {
             last_usable: self.state.app(APP).last_usable,
             last_continued: self.state.continued_threads.get(thread).copied(),
             held: self.is_held(APP, &thread.clone().into()),
+            subagent: self
+                .state
+                .handled_markers
+                .get(thread)
+                .is_some_and(|marker| marker.subagent),
         }
     }
 }
