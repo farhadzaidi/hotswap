@@ -2199,8 +2199,9 @@ real terminals, are retired with the typing they tested. `TEST-12` and `TEST-13`
 ## Assumptions about other tools
 
 None of these is a published contract. Re-check them after Claude Code, Codex, or the Anthropic and
-OpenAI services change. The contract check (`TEST-05`) last ran with Claude Code 2.1.319 and Codex
-0.167.0 on 2026-11-13.
+OpenAI services change. The contract check (`TEST-05`) runs daily against the latest versions. The notes
+below match its run with Claude Code 2.1.348, Codex 0.178.0, and the Claude Agent SDK 0.3.348 on
+2026-12-16.
 
 **Confirmed by the contract check:**
 - Claude Code sends its OAuth login to `ANTHROPIC_BASE_URL`, so a fake server can stand in for
@@ -2219,11 +2220,28 @@ OpenAI services change. The contract check (`TEST-05`) last ran with Claude Code
   flag turns the note on. The entry carries `usageLimitNote` `wrap_up`.
 - Codex's limit marker in a thread's rollout: an `event_msg` entry with a `timestamp`, whose
   `payload.type` is `token_count` and whose `payload.rate_limits.rate_limit_reached_type` names the
-  limit, such as `rate_limit_reached`. It is `null` in other token counts.
+  limit, such as `rate_limit_reached`. It is `null` in other token counts. Codex takes the name from the
+  `x-codex-rate-limit-reached-type` header of the refusal, so a workspace out of credits gives
+  `workspace_member_credits_depleted`. Threads run by `codex exec` and by `codex app-server` write it
+  alike.
 - A thread's rollout is `$CODEX_HOME/sessions/<year>/<month>/<day>/rollout-<time>-<thread id>.jsonl`, with
-  a UUID for the thread ID.
+  a UUID for the thread ID, which may be followed by `_` and more before `.jsonl`. The thread ID is the
+  first entry's `session_meta` `payload.id`, and for the app server the ID `thread/start` returns. Codex
+  0.177 named some app server rollouts with such a suffix; the check, which runs the app server over
+  standard input and output, has seen only names without one.
+- A program built on the Claude Agent SDK, with the SDK's defaults, loads the user's settings, so its
+  sessions run hotswap's hooks with `session_id`, `transcript_path`, and `cwd`, and with `CLAUDE_PID` set.
+  A usage limit runs `StopFailure` with `rate_limit`, the usage-limit note is the same as in other
+  sessions, and the transcript is `~/.claude/projects/<folder>/<session id>.jsonl`.
 - `codex queue` takes `--thread`, `--message`, and `--resume`.
 - On Linux, Claude Code keeps its login in `~/.claude/.credentials.json`.
+
+**Differs from what hotswap expects (contract check, Claude Agent SDK 0.3.348):**
+- An Agent SDK session's hooks get `CLAUDE_CODE_ENTRYPOINT` `sdk-ts`, not `sdk-cli`, so hotswap reads it
+  as interactive, not headless (`HEADLESS-01`).
+- An Agent SDK session given one prompt doesn't continue when its `Stop` hook, installed with
+  `asyncRewake`, exits 2: the SDK ends the session at its first result. A session whose prompt is
+  streaming input that is still open does continue (`HEADLESS-02`).
 
 **Read from Claude Code 2.1.319's code:** Claude Code tags its usage-limit notes with `usageLimitNote`,
 and takes their text from a server-side flag when one is set, so only the tag is reliable:

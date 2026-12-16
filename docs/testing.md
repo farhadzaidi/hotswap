@@ -102,13 +102,34 @@ tools"). `tools/contract/check.sh` checks it against the real programs:
 
 ```sh
 tools/contract/check.sh                                         # the latest versions
-CLAUDE_CODE_VERSION=2.1.319 CODEX_VERSION=0.167.0 tools/contract/check.sh
+CLAUDE_CODE_VERSION=2.1.319 CODEX_VERSION=0.167.0 CLAUDE_AGENT_SDK_VERSION=0.3.319 tools/contract/check.sh
 ```
 
-It builds an image with Claude Code and Codex from npm, then runs the check in a container with no network.
-Inside, invented logins point both programs at fake servers (`fake-anthropic.js`, `fake-chatgpt.js`), and
-a recording hook (`record-hook.sh`) keeps each hook's input. It prints one line per assumption and exits 1
-when any fails. It takes about two minutes and is not part of `tools/check.sh`.
+It builds an image with Claude Code, Codex, and the Claude Agent SDK from npm, then runs the check in a
+container with no network. Inside, invented logins point every program at fake servers
+(`fake-anthropic.js`, `fake-chatgpt.js`), and a recording hook (`record-hook.sh`) keeps each hook's input.
+It prints the versions, then one line per assumption, and exits 1 when any fails. It takes a few minutes
+and is not part of `tools/check.sh`. It needs Docker.
+
+Each way hotswap meets the two programs gets its own run:
+
+- **Claude Code, headless and interactive.** `claude -p`, and an interactive session in a pseudo-terminal
+  (`interactive.py`): the hooks' input and `CLAUDE_CODE_ENTRYPOINT`, a `Stop` hook's exit code 2, the
+  `StopFailure` a usage limit runs, and the usage-limit note in the transcript.
+- **The Claude Agent SDK.** `sdk-session.mjs` runs a session as a program built on the SDK does, with the
+  SDK's defaults, which load the user's settings and so hotswap's hooks. It checks the same things as for
+  `claude -p` against what the spec's "Headless Claude Code sessions" expects, once with one prompt and
+  once with streaming input that stays open.
+- **`codex exec`.** The turn reaches the fake backend, and a turn at a limit writes a limit marker.
+- **Codex's app server.** `app-server.py` speaks the JSON-RPC protocol apps embed `codex app-server` with
+  (`initialize`, `thread/start`, `turn/start`) over standard input and output. `codex app-server
+  generate-ts` writes the protocol's types, for when it changes. A turn at a limit writes a limit marker,
+  and a turn the fake refuses because the workspace is out of credits writes one with
+  `workspace_member_credits_depleted`.
+
+For both Codex paths, the rollout must be `sessions/<year>/<month>/<day>/rollout-<time>-<thread
+id>.jsonl`, where the thread ID may be followed by `_` and anything, and the thread ID must be the first
+entry's `session_meta` `payload.id`; for the app server, also the ID `thread/start` gave.
 
 How the fakes reach each program:
 
@@ -117,18 +138,46 @@ How the fakes reach each program:
   `StopFailure` of `rate_limit`. A normal answer whose `anthropic-ratelimit-unified-grace-5h-utilization`
   is above 0 starts a grace window, and the next request in the turn adds the usage-limit note. The note
   is behind a server-side flag, `tengu_lantern_wick_mode`; the check sets it in Claude Code's cached
-  flags in `~/.claude.json`.
+  flags in `~/.claude.json`. The Agent SDK runs the Claude Code it bundles, which reads the same files.
 - **Codex** with a ChatGPT login uses `chatgpt_base_url` for its account calls. Its built-in provider
   first asks the backend which workspace server to use, which the fake doesn't answer, so the check
   configures a provider of its own with `requires_openai_auth = true` and the fake's URL. A `429` with
-  `usage_limit_reached` and `x-codex-rate-limit-reached-type` ends the turn at the limit.
+  `usage_limit_reached` ends the turn at the limit, and the limit the marker names comes from
+  `x-codex-rate-limit-reached-type`: `rate_limit_reached`, or `workspace_member_credits_depleted` when the
+  fake's mode is `credits`. `codex exec` and the app server read the same `config.toml`.
 
 The real transcripts these runs write are the source of the fixtures in `crates/core/src/session/fixtures/`:
 a Claude Code note with its `usageLimitNote` tag, and the end of a Codex rollout at a limit. The check's run
 ends at the limit, so the next turn after it (`codex-rollout-next-turn.jsonl`) is written by hand in the
 same shape, with the `task_started` entry from Codex's event protocol.
 
-Not covered yet: the Codex `Stop` hook's input, and that Codex runs no hook for a turn that fails at a
-limit, because Codex runs a hook only after it is approved with a hash of its command;
-`codex queue --resume` against a running Codex daemon (the check confirms only the flags); and how often
-running Claude Code sessions re-read the login.
+### The daily run
+
+`.github/workflows/contract.yml` runs the check every day, and on demand from the Actions tab, against the
+latest versions, so a change in Claude Code, Codex, or the SDK shows up without pinning one. The job
+summary shows the versions and the whole output. The job that runs the check can only read the
+repository; a second job, which can only write issues, reports:
+
+- When a check fails, it opens an issue labelled `contract-drift` (making the label if it's missing) with
+  the versions and the failing checks' lines, or, when an issue with that label is open, comments on it
+  instead. When the check couldn't run at all, such as when npm was down, the issue has the end of the
+  output.
+- When the check passes again, it comments on the open issue and closes it.
+
+A failure means a program changed what hotswap relies on, or that the check's fakes need to follow it.
+Re-run it by hand with the versions in the issue, and with the last good ones, to see which.
+
+Not covered yet:
+
+- The Codex `Stop` hook's input, and that Codex runs no hook for a turn that fails at a limit, because
+  Codex runs a hook only after it is approved with a hash of its command.
+- `codex queue --resume` against a running Codex daemon (the check confirms only the flags), and Codex's
+  managed daemon (`app-server --listen unix:// --managed-daemon`), which the check doesn't start.
+- A Codex turn after the one at the limit, with its `task_started` entry.
+- Rollouts named with a suffix after the thread ID: the check accepts one, but with the app server over
+  standard input and output it has only seen rollouts without one.
+- Claude Code finding the session that started a headless one (`CLAUDE_CODE_SESSION_ID` in the headless
+  process's starting environment), and an Agent SDK session started from inside a Claude Code session.
+- The Agent SDK for Python, which sets its own `CLAUDE_CODE_ENTRYPOINT`.
+- How often running Claude Code sessions re-read the login.
+- The real services' endpoints, which the check never calls.
