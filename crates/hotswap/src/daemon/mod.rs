@@ -90,7 +90,7 @@ fn start(env: &Env, log: &Log) -> Result<(), DaemonError> {
         engine.start(&events);
         drop(events);
         let loop_ends = Loop { receiver, stops };
-        let result = serve(engine, loop_ends, &mut listener, &inbox, log, &progress).await;
+        let result = Box::pin(serve(engine, loop_ends, &mut listener, &inbox, log, &progress)).await;
         log.write("daemon: stopped");
         // Closed last, so a socket's absence means the daemon is done.
         listener.close();
