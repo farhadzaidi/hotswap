@@ -106,7 +106,7 @@ The modules every crate uses sit at the top; the rest are grouped by what they d
 | | `codex` | When a Codex thread is due a continuation, whether hotswap continues it itself or leaves it to the client that holds it, which threads stopped and weren't continued since, when a continuation fires, and when to look again for an account that is back (`CODEX-05`, `CODEX-10`, `API-80`). |
 | | `reset` | What a spent reset does to the app's active account: nothing, a switch, or a stay with the reset banked (`RESET-15`). |
 | | `retention` | How long each short-lived record is kept. |
-| `session` | `hook` | `HookEvent`: the turn ends the hooks report, each hook command's argument, and whether its hook waits for the verdict. Facts about the session a hook ran in: whether it bypasses the saved login, whether it is headless, and which session started it. |
+| `session` | `hook` | `HookEvent`: the turn ends the hooks report, each hook command's argument, and whether its hook waits for the verdict. Facts about the session a hook ran in: whether it bypasses the saved login, how it was started and which session started it. |
 | | `transcript` | Finding an unhandled usage-limit note in a transcript tail, by its `usageLimitNote` tag first and its text otherwise (`LIMIT-02`); in what a session wrote since its hook, Claude Code noticing a login change (`WAKE-06`) and a turn the session ran (`WAKE-07`). |
 | | `rollout` | Codex's rollouts: the limit marker in a rollout's tail, of any limit type (`CODEX-01`); whether a marker is recent enough to act on, and the thread a rollout's file name names (`CODEX-08`). |
 | `setup` | | `Setup`: the facts that decide an app's setup problem, and the problem itself (`APP-02`). |

@@ -8,6 +8,7 @@ const http = require('http');
 const fs = require('fs');
 
 const state = process.env.STATE;
+const expected = JSON.parse(fs.readFileSync(`${process.env.HOME}/.claude/.credentials.json`, 'utf8')).claudeAiOauth.accessToken;
 const read = (name, fallback) => {
   try {
     return fs.readFileSync(`${state}/${name}`, 'utf8').trim();
@@ -42,9 +43,9 @@ http.createServer((req, res) => {
     const mode = read('mode', 'ok');
     fs.mkdirSync(`${state}/bodies`, {recursive: true});
     fs.writeFileSync(`${state}/bodies/${String(count).padStart(4, '0')}.json`, body);
-    const auth = req.headers.authorization || '';
+    const authenticated = req.headers.authorization === `Bearer ${expected}`;
     fs.appendFileSync(`${state}/anthropic.log`, JSON.stringify({n: count, mode, method: req.method, url: req.url,
-      authorization: auth.slice(0, 'Bearer sk-ant-oat01-'.length)}) + '\n');
+      authenticated}) + '\n');
 
     if (req.url.startsWith('/v1/messages/count_tokens')) {
       res.writeHead(200, {'content-type': 'application/json'});

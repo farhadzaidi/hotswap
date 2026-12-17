@@ -8,8 +8,7 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
 export CODEX_HOME="$HOME/.codex"
 WAKE="[contract] A usage limit may have interrupted your last turn. Continue."
 here=/contract
-mkdir -p "$STATE" "$HOME/work" "$HOME/.claude" "$CODEX_HOME"
-echo "a note" >"$HOME/work/note.txt"
+bash "$here/fixtures.sh" || exit 1
 cd "$HOME/work" || exit 1
 
 failures=0
@@ -72,6 +71,48 @@ codex_app_server() {
 
 sdk_session() {
     timeout 90 node "$here/sdk-session.mjs" "$@" >"$STATE/sdk.err" 2>&1
+}
+
+# Check both ends of a wake. A request alone can be a retry that failed or never reached the SDK.
+sdk_wake() {
+    local event="$1" mode="$2" after=""
+    local -a args=()
+    if [ "$event" = stop-failure ]; then after=recover; fi
+    if [ "$mode" = stream ]; then args+=(--stream); fi
+    printf '2\n%s\n2\n%s\n' "$WAKE" "$after" >"$STATE/exit-$event"
+    sdk_session "say hi" "${args[@]}" || return 1
+    grep -qx '2' "$(recorded "$event" exit)" || return 1
+    grep -qx 'CLAUDE_CODE_ENTRYPOINT=sdk-ts' "$(recorded "$event" env)" || return 1
+    python3 - "$STATE" "$WAKE" "$event" "$mode" <<'PYTHON'
+import json, sys
+from pathlib import Path
+
+state, wake, event, mode = sys.argv[1:]
+state = Path(state)
+
+
+def rows(name):
+    return [json.loads(line) for line in (state / name).read_text().splitlines()]
+
+
+results = [m for m in rows("sdk.out") if m.get("type") == "result"]
+errors = [m.get("is_error") for m in results]
+expected = [event == "stop-failure", False] if mode == "stream" else [False]
+if errors != expected:
+    sys.exit(f"expected SDK result errors {expected}, got {errors}")
+sessions = {result.get("session_id") for result in results}
+if len(sessions) != 1 or not all(sessions):
+    sys.exit("expected all SDK results to name the same session")
+
+# Count the message requests themselves, excluding diagnostics and token estimates.
+requests = [r for r in rows("anthropic.log") if r["url"].split("?")[0] == "/v1/messages"]
+if not requests or not all(r["authenticated"] for r in requests):
+    sys.exit("missing SDK requests or login")
+bodies = [state / "bodies" / f"{r['n']:04d}.json" for r in requests]
+wakes = sum(wake in json.dumps(json.loads(body.read_text())["messages"]) for body in bodies)
+if wakes != len(expected) - 1:
+    sys.exit(f"SDK result errors {errors}, requests carrying the wake {wakes}")
+PYTHON
 }
 
 # The transcript path a recorded hook's input gives.
@@ -141,57 +182,6 @@ app_thread() {
         "$STATE/app-server.json" "$1" 2>/dev/null
 }
 
-# --- invented logins and settings -----------------------------------------------------------------------
-
-expires=$((($(date +%s) + 30 * 86400) * 1000))
-cat >"$HOME/.claude/.credentials.json" <<JSON
-{"claudeAiOauth": {"accessToken": "sk-ant-oat01-contract", "refreshToken": "sk-ant-ort01-contract",
- "expiresAt": $expires, "scopes": ["user:inference", "user:profile", "user:sessions:claude_code"],
- "subscriptionType": "max"}}
-JSON
-chmod 600 "$HOME/.claude/.credentials.json"
-# The usage-limit note is behind a server-side flag; with no network, Claude Code reads its cached value.
-cat >"$HOME/.claude.json" <<JSON
-{"hasCompletedOnboarding": true, "numStartups": 5,
- "oauthAccount": {"accountUuid": "11111111-1111-1111-1111-111111111111", "emailAddress": "tester@example.com",
-  "organizationUuid": "22222222-2222-2222-2222-222222222222"},
- "projects": {"$HOME/work": {"hasTrustDialogAccepted": true, "allowedTools": []}},
- "cachedGrowthBookFeatures": {"tengu_lantern_wick_mode": "wrap-up"}}
-JSON
-cat >"$HOME/.claude/settings.json" <<JSON
-{"hooks": {
- "StopFailure": [{"matcher": "rate_limit", "hooks": [{"type": "command",
-   "command": "bash $here/record-hook.sh stop-failure", "asyncRewake": true, "timeout": 21600}]}],
- "Stop": [{"hooks": [{"type": "command", "command": "bash $here/record-hook.sh stop", "asyncRewake": true,
-   "timeout": 21600}]}]}}
-JSON
-
-jwt_part() { printf '%s' "$1" | base64 -w0 | tr '+/' '-_' | tr -d '='; }
-now=$(date +%s)
-header="$(jwt_part '{"alg":"none","typ":"JWT"}')"
-id_token="$header.$(jwt_part "{\"email\":\"tester@example.com\",\"exp\":$((now + 864000)),\"iat\":$now,\"sub\":\"user-contract\",\"https://api.openai.com/auth\":{\"chatgpt_plan_type\":\"plus\",\"chatgpt_user_id\":\"user-contract\",\"chatgpt_account_id\":\"account-contract\"}}").sig"
-access_token="$header.$(jwt_part "{\"exp\":$((now + 864000)),\"iat\":$now,\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"account-contract\"}}").sig"
-cat >"$CODEX_HOME/auth.json" <<JSON
-{"auth_mode": "chatgpt", "OPENAI_API_KEY": null, "last_refresh": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
- "tokens": {"id_token": "$id_token", "access_token": "$access_token", "refresh_token": "cr-contract",
-  "account_id": "account-contract"}}
-JSON
-chmod 600 "$CODEX_HOME/auth.json"
-# The built-in provider first asks ChatGPT which backend serves the workspace; a provider of its own that
-# uses the ChatGPT login skips that and sends turns straight to the fake.
-cat >"$CODEX_HOME/config.toml" <<TOML
-chatgpt_base_url = "http://127.0.0.1:8788/backend-api/"
-cli_auth_credentials_store = "file"
-check_for_update_on_startup = false
-model_provider = "contract"
-
-[model_providers.contract]
-name = "contract"
-base_url = "http://127.0.0.1:8788/backend-api/codex"
-wire_api = "responses"
-requires_openai_auth = true
-TOML
-
 node "$here/fake-anthropic.js" 8787 >"$STATE/fake-anthropic.out" 2>&1 &
 node "$here/fake-chatgpt.js" 8788 >"$STATE/fake-chatgpt.out" 2>&1 &
 sleep 1
@@ -206,7 +196,7 @@ echo "Claude Code $(claude --version 2>/dev/null | cut -d' ' -f1), $(codex --ver
 fresh
 claude_p "say hi"
 check "Claude Code sends its OAuth login to ANTHROPIC_BASE_URL" \
-    grep -qF '"url":"/v1/messages?beta=true","authorization":"Bearer sk-ant-oat01-"' "$STATE/anthropic.log"
+    grep -qF '"url":"/v1/messages?beta=true","authenticated":true' "$STATE/anthropic.log"
 check "the Stop hook's input has session_id, transcript_path, and cwd" \
     json_has "$(recorded stop json)" "all(d.get(k) for k in ('session_id', 'transcript_path', 'cwd'))"
 check "a headless session's hooks get CLAUDE_CODE_ENTRYPOINT=sdk-cli and CLAUDE_PID" \
@@ -248,26 +238,27 @@ check "an interactive session's hooks get CLAUDE_CODE_ENTRYPOINT=cli" \
 fresh
 sdk_session "say hi"
 check "an Agent SDK session sends its OAuth login to ANTHROPIC_BASE_URL" \
-    grep -qF '"url":"/v1/messages?beta=true","authorization":"Bearer sk-ant-oat01-"' "$STATE/anthropic.log"
+    grep -qF '"url":"/v1/messages?beta=true","authenticated":true' "$STATE/anthropic.log"
 check "an Agent SDK session runs the user's Stop hook, whose input has session_id, transcript_path, and cwd" \
     json_has "$(recorded stop json)" "all(d.get(k) for k in ('session_id', 'transcript_path', 'cwd'))"
 check "an Agent SDK session's transcript is ~/.claude/projects/<folder>/<session id>.jsonl" \
     json_has "$(recorded stop json)" "__import__('re').fullmatch(r'$HOME/\.claude/projects/[^/]+/' + d['session_id'] + r'\.jsonl', d['transcript_path']) and __import__('os').path.isfile(d['transcript_path'])"
 entrypoint="$(sed -n 's/^CLAUDE_CODE_ENTRYPOINT=//p' "$(recorded stop env)" 2>/dev/null)"
-check "an Agent SDK session's hooks get CLAUDE_CODE_ENTRYPOINT=sdk-cli, which hotswap reads as headless (it got ${entrypoint:-none})" \
-    test "$entrypoint" = sdk-cli
+check "an Agent SDK session's hooks get CLAUDE_CODE_ENTRYPOINT=sdk-ts (got ${entrypoint:-none})" \
+    test "$entrypoint" = sdk-ts
 check "an Agent SDK session's hooks get CLAUDE_PID" grep -qE '^CLAUDE_PID=[0-9]+$' "$(recorded stop env)"
 
 fresh
-printf '2\n%s\n0\n' "$WAKE" >"$STATE/exit-stop"
-sdk_session "say hi"
-check "an Agent SDK session given one prompt continues when its Stop hook (asyncRewake) exits 2, as a headless one does" \
-    sent_wake
+check "single-prompt SDK limitation confirmed: delayed Stop feedback does not continue the session" sdk_wake stop single
 
 fresh
-printf '2\n%s\n0\n' "$WAKE" >"$STATE/exit-stop"
-sdk_session "say hi" --stream
-check "an Agent SDK session with streaming input continues when its Stop hook (asyncRewake) exits 2" sent_wake
+check "an open SDK stream continues exactly once when Stop exits 2" sdk_wake stop stream
+
+fresh
+limit_headers rejected ""
+echo status:429 >"$STATE/mode"
+check "an open SDK stream recovers once after a usage limit when StopFailure exits 2" \
+    sdk_wake stop-failure stream
 
 fresh
 limit_headers rejected ""

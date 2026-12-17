@@ -6,6 +6,7 @@ const http = require('http');
 const fs = require('fs');
 
 const state = process.env.STATE;
+const expected = JSON.parse(fs.readFileSync(`${process.env.CODEX_HOME}/auth.json`, 'utf8')).tokens.access_token;
 // The limit each refusing mode names in x-codex-rate-limit-reached-type.
 const reached = {limit: 'rate_limit_reached', credits: 'workspace_member_credits_depleted'};
 const mode = () => {
@@ -21,7 +22,8 @@ http.createServer((req, res) => {
   req.on('data', (chunk) => (body += chunk));
   req.on('end', () => {
     const current = mode();
-    fs.appendFileSync(`${state}/chatgpt.log`, JSON.stringify({mode: current, method: req.method, url: req.url}) + '\n');
+    const authenticated = req.headers.authorization === `Bearer ${expected}`;
+    fs.appendFileSync(`${state}/chatgpt.log`, JSON.stringify({mode: current, method: req.method, url: req.url, authenticated}) + '\n');
     const reset = Math.floor(Date.now() / 1000) + 3600;
     const limits = {
       'x-codex-primary-used-percent': reached[current] ? '100' : '10',

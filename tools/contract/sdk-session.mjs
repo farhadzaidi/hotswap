@@ -3,7 +3,7 @@
 // writes each message the SDK yields to $STATE/sdk.out, one JSON line each, and exits 1 when the session
 // threw.
 //
-// With one prompt, the SDK ends the session at its first result. With --stream, the prompt comes as
+// A string prompt closes input and can miss delayed hook feedback. With --stream, the prompt comes as
 // streaming input that stays open for a few seconds after it, as a program that keeps a session going does.
 //
 // usage: node sdk-session.mjs <prompt> [--stream]

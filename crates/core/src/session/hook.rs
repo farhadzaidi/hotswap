@@ -1,5 +1,5 @@
 //! The turn ends hotswap's hooks report, and facts about the session a hook ran in: whether its hooks are
-//! off, whether it bypasses the saved login, whether it is headless, which session started it, and a
+//! off, whether it bypasses the saved login, which hooks can wake it, which session started it, and a
 //! headless session's stop at a limit.
 
 use jiff::{SignedDuration, Timestamp};
@@ -17,14 +17,14 @@ pub const SESSION_ID_VAR: &str = "CLAUDE_CODE_SESSION_ID";
 /// The variable a host sets in the sessions it reports itself, so hotswap's hooks don't report them too.
 pub const HOOKS_VAR: &str = "HOTSWAP_HOOKS";
 
-/// The variable that says how a Claude Code session was started, which tells a headless one apart.
+/// How Claude Code was started, as reported in the hook environment.
 pub const ENTRYPOINT_VAR: &str = "CLAUDE_CODE_ENTRYPOINT";
 
 /// The variable that holds the pid of the Claude Code process a hook runs under.
 pub const APP_PID_VAR: &str = "CLAUDE_PID";
 
-/// What `CLAUDE_CODE_ENTRYPOINT` says in a headless session's hooks.
-const HEADLESS_ENTRYPOINT: &str = "sdk-cli";
+/// The `claude -p` entrypoint hands failures to the daemon because it exits on a limit.
+const PRINT_ENTRYPOINT: &str = "sdk-cli";
 
 /// Whether the session's hooks do nothing, from its [`HOOKS_VAR`].
 pub fn hooks_off(hooks_var: Option<&str>) -> bool {
@@ -49,12 +49,6 @@ pub fn overrides(app: App, is_set: impl Fn(&str) -> bool) -> Vec<&'static str> {
         App::ClaudeDesktop | App::Codex => &[],
     };
     vars.iter().copied().filter(|var| is_set(var)).collect()
-}
-
-/// Whether a session runs without a terminal UI (`claude -p` or an SDK run), from its hook's
-/// `CLAUDE_CODE_ENTRYPOINT`.
-pub fn is_headless(entrypoint: Option<&str>) -> bool {
-    entrypoint == Some(HEADLESS_ENTRYPOINT)
 }
 
 /// The session that started a headless one, from the session ID in the headless process's starting
@@ -101,12 +95,12 @@ impl HookEvent {
         matches!(self, HookEvent::StopFailure)
     }
 
-    /// Whether the app's hook waits for its verdict. A headless session's exit code can't wake it, and a
-    /// switch may quit the Codex app that ran the hook, so neither waits: the daemon follows up itself.
-    pub const fn waits(self, app: App, headless: bool) -> bool {
+    /// A live SDK stream can accept both wake hooks. Only `claude -p` hands off its failures.
+    /// A Codex switch may quit the app that ran the hook, so the daemon always follows up.
+    pub fn waits(self, app: App, entrypoint: Option<&str>) -> bool {
         match (app, self) {
             (App::Codex, _) => false,
-            (_, HookEvent::StopFailure) => !headless,
+            (_, HookEvent::StopFailure) => entrypoint != Some(PRINT_ENTRYPOINT),
             (_, HookEvent::Stop) => true,
         }
     }
@@ -148,13 +142,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_sdk_entrypoint_is_headless() {
-        assert!(is_headless(Some("sdk-cli")));
-        assert!(!is_headless(Some("cli")));
-        assert!(!is_headless(None));
-    }
-
-    #[test]
     fn every_event_parses_back_from_its_argument_for_claude_code() {
         for event in HookEvent::ALL {
             assert_eq!(HookEvent::parse(App::ClaudeCode, event.as_arg()), Some(event));
@@ -171,11 +158,20 @@ mod tests {
     }
 
     #[test]
-    fn only_a_claude_code_turn_waits_and_a_headless_limit_does_not() {
-        assert!(HookEvent::Stop.waits(App::ClaudeCode, true));
-        assert!(HookEvent::StopFailure.waits(App::ClaudeCode, false));
-        assert!(!HookEvent::StopFailure.waits(App::ClaudeCode, true));
-        assert!(!HookEvent::Stop.waits(App::Codex, false));
+    fn only_print_mode_hands_a_claude_failure_to_the_daemon() {
+        assert!(HookEvent::Stop.waits(App::ClaudeCode, Some("sdk-cli")));
+        assert!(!HookEvent::StopFailure.waits(App::ClaudeCode, Some("sdk-cli")));
+        for entrypoint in [Some("sdk-ts"), Some("cli"), Some("unknown"), None] {
+            assert!(HookEvent::Stop.waits(App::ClaudeCode, entrypoint));
+            assert!(HookEvent::StopFailure.waits(App::ClaudeCode, entrypoint));
+        }
+    }
+
+    #[test]
+    fn a_codex_stop_always_hands_off_even_when_started_under_claude() {
+        for entrypoint in [Some("sdk-ts"), Some("sdk-cli"), Some("cli"), None] {
+            assert!(!HookEvent::Stop.waits(App::Codex, entrypoint));
+        }
     }
 
     #[test]

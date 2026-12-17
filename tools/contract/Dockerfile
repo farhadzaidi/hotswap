@@ -16,6 +16,17 @@ RUN echo "$FRESH" >/dev/null \
     && npm install --no-fund --no-audit "@anthropic-ai/claude-agent-sdk@$CLAUDE_AGENT_SDK_VERSION" \
     && useradd --create-home tester
 
+# Optional second versions live outside PATH. The mixed check invokes both installations by path.
+ARG OTHER_CLAUDE_CODE_VERSION
+ARG OTHER_CODEX_VERSION
+RUN set -e; \
+    if [ -n "$OTHER_CLAUDE_CODE_VERSION" ]; then \
+        npm install --global --prefix /other --no-fund --no-audit "@anthropic-ai/claude-code@$OTHER_CLAUDE_CODE_VERSION"; \
+    fi; \
+    if [ -n "$OTHER_CODEX_VERSION" ]; then \
+        npm install --global --prefix /other --no-fund --no-audit "@openai/codex@$OTHER_CODEX_VERSION"; \
+    fi
+
 # A program built on the Agent SDK, sdk-session.mjs, imports it from here.
 ENV SDK_HOME=/sdk
 COPY . /contract

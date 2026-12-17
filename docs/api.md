@@ -855,8 +855,8 @@ The hook client that Claude Code and Codex run is one more client of this reques
 | Hook | `outcome` | `waits` | Exit code |
 | --- | --- | --- | --- |
 | `claude-code stop` | `completed` | on | 2 with the message on `continue`, else 0 |
-| `claude-code stop-failure`, interactive | `usage_limit` | on | 2 with the message on `continue`, else 0 |
-| `claude-code stop-failure`, headless | `usage_limit` | off | 0 at once |
+| `claude-code stop-failure`, interactive or TypeScript SDK | `usage_limit` | on | 2 with the message on `continue`, else 0 |
+| `claude-code stop-failure`, `claude -p` | `usage_limit` | off | 0 at once |
 | `codex stop` | `completed` | off | 0 at once |
 
 With `waits` off, the daemon answers `done` (`handed_off`) at once and follows up itself: a headless
@@ -896,6 +896,11 @@ The daemon saves the app's current login, then answers with the step:
   }
 }
 ```
+The TypeScript Agent SDK reports `CLAUDE_CODE_ENTRYPOINT=sdk-ts` for both string and streaming
+input. Only an open input stream can reliably receive a delayed wake. If you supply a string prompt,
+report `session.turn_ended` in your host with `HOTSWAP_HOOKS=off` and send the
+`continue` message on the resumed session.
+
 
 | App | Step |
 | --- | --- |

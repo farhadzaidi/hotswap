@@ -87,7 +87,6 @@ fn turn_end(args: &[String], input: &[u8], var: impl Fn(&str) -> Option<OsString
         cwd,
     } = serde_json::from_slice(input).ok()?;
     let text = |name| var(name).and_then(|value| value.into_string().ok());
-    let headless = session::hook::is_headless(text(session::hook::ENTRYPOINT_VAR).as_deref());
     Some(TurnEnded {
         app: app.into(),
         session: Session {
@@ -100,7 +99,7 @@ fn turn_end(args: &[String], input: &[u8], var: impl Fn(&str) -> Option<OsString
         } else {
             TurnOutcome::Completed
         },
-        waits: event.waits(app, headless),
+        waits: event.waits(app, text(session::hook::ENTRYPOINT_VAR).as_deref()),
         app_pid: text(session::hook::APP_PID_VAR).and_then(|pid| pid.parse().ok()),
         environment: None,
     })
@@ -179,12 +178,15 @@ mod tests {
     }
 
     #[test]
-    fn a_headless_failure_and_a_codex_turn_do_not_wait_for_their_verdict() {
+    fn the_sdk_stream_waits_for_its_wake_even_on_a_failure() {
         let waits = |list: [&str; 2], vars: &[(&str, &str)]| turn_end(&args(&list), INPUT, env(vars)).unwrap().waits;
-        let headless = [("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")];
-        assert!(!waits(["claude-code", "stop-failure"], &headless));
+        let print = [("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")];
+        let sdk = [("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")];
+        assert!(waits(["claude-code", "stop-failure"], &sdk));
+        assert!(waits(["claude-code", "stop"], &sdk));
+        assert!(!waits(["claude-code", "stop-failure"], &print));
         assert!(waits(["claude-code", "stop-failure"], &[]));
-        assert!(waits(["claude-code", "stop"], &headless));
+        assert!(waits(["claude-code", "stop"], &print));
         assert!(!waits(["codex", "stop"], &[]));
     }
 

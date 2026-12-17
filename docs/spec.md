@@ -65,7 +65,7 @@ code or test names. A retired ID is never used again, and neither are the retire
 | Auto-swap | Switching without a command, at or near a usage limit. |
 | Settle time | How long after a switch every running Claude Code session takes to use the new login. |
 | Wake | A message that tells a Claude Code session to continue its work. |
-| Session | One Claude Code or Codex conversation. A **headless** session runs without a terminal UI (`claude -p` or an SDK run). |
+| Session | One Claude Code or Codex conversation. For hook routing, a **headless** session runs `claude -p`. An SDK can keep its input open to receive wakes. |
 | Daemon | The background hotswap process. It owns all state. |
 | Hook client | The small hotswap process that Claude Code and Codex run as a hook. It passes the event to the daemon. |
 | API | The messages that clients and the daemon exchange over the daemon's endpoint (`API`). |
@@ -941,8 +941,9 @@ session until you answer it. So hotswap switches before the active account reach
 
 ## Headless Claude Code sessions (`HEADLESS`)
 
-- **HEADLESS-01** A session is headless when `CLAUDE_CODE_ENTRYPOINT` is `sdk-cli` in the hook's
-  environment.
+- **HEADLESS-01** Only `CLAUDE_CODE_ENTRYPOINT=sdk-cli` (`claude -p`) hands a failure to the daemon.
+  A TypeScript Agent SDK session reports `sdk-ts` and can keep its input open. Its hooks wait for
+  verdicts on both `Stop` and `StopFailure`, as interactive hooks do.
 - **HEADLESS-02** Claude Code waits for a headless session's `Stop` hook, so exit code 2 makes the
   session continue. A headless session that ends its turn on the usage-limit note is handled like an
   interactive one.
@@ -965,6 +966,10 @@ session until you answer it. So hotswap switches before the active account reach
 
   With several headless sessions, the message lists each one and uses `<session id>` in the command.
 - **HEADLESS-05** A headless session that no Claude Code session started gets no message.
+- **HEADLESS-06** Both a single string prompt and an open input stream report `sdk-ts`. A single
+  prompt can finish before the wake reaches the SDK. A host that needs automatic continuation
+  must keep streaming input open through the wake, or handle `session.turn_ended` itself and
+  disable the hooks (`API-55` to `API-57`).
 
 ## Codex auto-swap (`CODEX`)
 
@@ -1737,7 +1742,7 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   | Hook | Outcome | `waits` |
   | --- | --- | --- |
   | `claude-code stop` | `completed` | on |
-  | `claude-code stop-failure`, interactive | `usage_limit` | on |
+  | `claude-code stop-failure`, interactive or TypeScript SDK | `usage_limit` | on |
   | `claude-code stop-failure`, headless (`HEADLESS-01`) | `usage_limit` | off: its exit code can't wake the session (`HEADLESS-03`) |
   | `codex stop` | `completed` | off: the switch may quit the app that ran it (`CODEX-01`) |
 
@@ -2248,8 +2253,8 @@ below match its run with Claude Code 2.1.348, Codex 0.178.0, and the Claude Agen
   five-hour headers; it retries a `429` without them.
 - `asyncRewake` and exit code 2 wake an interactive session after a `StopFailure`. Claude Code waits for
   a headless session's `Stop` hook, and exit code 2 continues it.
-- `CLAUDE_CODE_ENTRYPOINT` is `sdk-cli` in a headless session's hooks and `cli` in an interactive one's,
-  and `CLAUDE_PID` is set in both.
+- `CLAUDE_CODE_ENTRYPOINT` is `sdk-cli` for `claude -p`, `sdk-ts` for the TypeScript Agent SDK and `cli`
+  for an interactive session. All three set `CLAUDE_PID`.
 - The usage-limit note: a `user` entry with `isMeta` true, a `uuid`, a `timestamp`, and content that
   starts with `[Usage limit reached`. Claude Code adds it in a grace window, which the API reports with
   `anthropic-ratelimit-unified-grace-5h-utilization` (or `-7d-`) above 0, and only while a server-side
@@ -2272,12 +2277,11 @@ below match its run with Claude Code 2.1.348, Codex 0.178.0, and the Claude Agen
 - `codex queue` takes `--thread`, `--message`, and `--resume`.
 - On Linux, Claude Code keeps its login in `~/.claude/.credentials.json`.
 
-**Differs from what hotswap expects (contract check, Claude Agent SDK 0.3.348):**
-- An Agent SDK session's hooks get `CLAUDE_CODE_ENTRYPOINT` `sdk-ts`, not `sdk-cli`, so hotswap reads it
-  as interactive, not headless (`HEADLESS-01`).
-- An Agent SDK session given one prompt doesn't continue when its `Stop` hook, installed with
-  `asyncRewake`, exits 2: the SDK ends the session at its first result. A session whose prompt is
-  streaming input that is still open does continue (`HEADLESS-02`).
+**Agent SDK input lifetime (tested with 0.3.322 and 0.3.348).** With streaming input still open,
+`asyncRewake` and exit code 2 continue the same session after `Stop` and after a usage-limit
+`StopFailure`. With a string prompt, the SDK yielded only its first result when `Stop` exited 2
+after a delay of two seconds. Even an immediate hook sometimes lost that race. This mode has no
+reliable automatic continuation (`HEADLESS-06`).
 
 **Read from Claude Code 2.1.319's code:** Claude Code tags its usage-limit notes with `usageLimitNote`,
 and takes their text from a server-side flag when one is set, so only the tag is reliable:

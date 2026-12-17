@@ -117,9 +117,12 @@ Each way hotswap meets the two programs gets its own run:
   (`interactive.py`): the hooks' input and `CLAUDE_CODE_ENTRYPOINT`, a `Stop` hook's exit code 2, the
   `StopFailure` a usage limit runs, and the usage-limit note in the transcript.
 - **The Claude Agent SDK.** `sdk-session.mjs` runs a session as a program built on the SDK does, with the
-  SDK's defaults, which load the user's settings and so hotswap's hooks. It checks the same things as for
-  `claude -p` against what the spec's "Headless Claude Code sessions" expects, once with one prompt and
-  once with streaming input that stays open.
+  SDK's defaults, which load the user's settings and so hotswap's hooks. Both input modes use
+  `sdk-ts`. For streaming input the check requires one wake request and a second successful result
+  in the same session after both `Stop` and a usage-limit `StopFailure`. In the latter case, the fake
+  lifts the limit before the hook returns. A separate check verifies the single-prompt limitation.
+  The hook exits 2 after two seconds, the query yields one successful result and no wake reaches
+  the backend. A change in either direction fails the check. An immediate hook races input closing.
 - **`codex exec`.** The turn reaches the fake backend, and a turn at a limit writes a limit marker.
 - **Codex's app server.** `app-server.py` speaks the JSON-RPC protocol apps embed `codex app-server` with
   (`initialize`, `thread/start`, `turn/start`) over standard input and output. `codex app-server
@@ -147,9 +150,45 @@ How the fakes reach each program:
   fake's mode is `credits`. `codex exec` and the app server read the same `config.toml`.
 
 The real transcripts these runs write are the source of the fixtures in `crates/core/src/session/fixtures/`:
-a Claude Code note with its `usageLimitNote` tag, and the end of a Codex rollout at a limit. The check's run
+a Claude Code note with its `usageLimitNote` tag, and the end of a Codex rollout at a limit. The daily run
 ends at the limit, so the next turn after it (`codex-rollout-next-turn.jsonl`) is written by hand in the
 same shape, with the `task_started` entry from Codex's event protocol.
+
+### Sharing a home across versions
+
+Use `--mixed` to run just the shared-home checks. Set one or both `OTHER_` versions to select the
+programs to check. The first install uses the usual version variables, defaulting to `latest`.
+
+```sh
+OTHER_CODEX_VERSION=0.167.0 tools/contract/check.sh --mixed
+CLAUDE_CODE_VERSION=2.1.348 CODEX_VERSION=0.178.0 \
+  OTHER_CLAUDE_CODE_VERSION=2.1.322 OTHER_CODEX_VERSION=0.167.0 tools/contract/check.sh --mixed
+```
+
+The image holds two installations at separate paths. For each program, `mixed.py` starts in a clean
+temporary home, runs one version and then the other against the files it left behind, and repeats in
+the opposite order in another clean home. The report gives both installed versions and the direction.
+The check fails if the versions resolve to the same release or either direction fails.
+
+- **Claude Code** runs a headless turn, then resumes by session ID with the other binary. Both Stop
+  hooks must name the same transcript and session. The fake must receive the original OAuth login
+  and, on resume, the first and second prompts together.
+- **Codex** reads the Stop hook's hash with `hooks/list` and saves its approval with
+  `config/value/write`. The first app server completes a turn and hits a usage limit on the next.
+  The other server must report the saved thread as idle or unloaded and identify the failure
+  by reading just the latest turn before resuming.
+  The check runs separately for a rate limit and an exhausted workspace credit balance.
+  The other server resumes by thread ID, with both prior turns, and completes one more turn. The
+  check compares the server's turn IDs with the rollout's `task_started` entries, the limit marker
+  and both successful Stop hook inputs. The original creator stays in `session_meta`. Only the
+  writer approves the hook. Both servers must use the same ChatGPT login at the fake backend.
+  After the successful resume, the reader must reject missing and unrecognized rollouts without
+  creating or rewriting them.
+
+`fixtures.sh` seeds the invented OAuth logins for both modes. The mixed check also exercises
+`codex login --with-api-key` and the other version's `codex login status` in a separate folder with
+an invented key. It covers Linux file storage. Browser sign-in, OS password stores, desktop packaging
+and the Agent SDK are outside this mode.
 
 ### The daily run
 
@@ -167,13 +206,13 @@ repository; a second job, which can only write issues, reports:
 A failure means a program changed what hotswap relies on, or that the check's fakes need to follow it.
 Re-run it by hand with the versions in the issue, and with the last good ones, to see which.
 
+The daily run leaves Codex's Stop hook unapproved. Only `--mixed` checks its input, that Codex
+runs no Stop hook at a limit and the `task_started` entry on the next turn.
+
 Not covered yet:
 
-- The Codex `Stop` hook's input, and that Codex runs no hook for a turn that fails at a limit, because
-  Codex runs a hook only after it is approved with a hash of its command.
 - `codex queue --resume` against a running Codex daemon (the check confirms only the flags), and Codex's
   managed daemon (`app-server --listen unix:// --managed-daemon`), which the check doesn't start.
-- A Codex turn after the one at the limit, with its `task_started` entry.
 - Rollouts named with a suffix after the thread ID: the check accepts one, but with the app server over
   standard input and output it has only seen rollouts without one.
 - Claude Code finding the session that started a headless one (`CLAUDE_CODE_SESSION_ID` in the headless
