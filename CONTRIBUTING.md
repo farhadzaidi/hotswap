@@ -57,7 +57,7 @@ Contributions are accepted under hotswap's licence, GPL-3.0-or-later with the ad
 ## Toolchain
 
 - **Rust:** stable, edition 2024, pinned in `rust-toolchain.toml`. `rustup` installs it on first use.
-- **Release profile:** stripped, with full LTO and one codegen unit, which keep the binary small.
+- **Release profile:** optimized for size (`opt-level = "s"`), stripped, with full LTO and one codegen unit.
 - **Docker:** for the Linux checks and the contract check.
 - **Licence notices:** `cargo-about` (`cargo install --locked --features cli cargo-about@0.9.3`), when
   `Cargo.lock` changes (below). It's a build tool, not a dependency of the binary.

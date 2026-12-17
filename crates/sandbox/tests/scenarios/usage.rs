@@ -247,6 +247,40 @@ async fn a_failed_read_is_tried_once_more_after_2_seconds() {
 }
 
 #[tokio::test]
+async fn list_reads_all_accounts_across_both_services_in_parallel() {
+    let mut s = Scenario::new();
+    let apps = [App::ClaudeCode, App::Codex];
+    let accounts = ["work", "personal"];
+    for app in apps {
+        for name in accounts {
+            s.world.add_account(app.service(), name);
+            s.sign_in(app, name).await;
+        }
+    }
+    s.advance(secs(20)).await;
+    for app in apps {
+        s.world.forget_usage_calls(app.service());
+        for name in accounts {
+            s.world.queue_usage(app.service(), name, [Err(CallError::Timeout)]);
+        }
+    }
+
+    // Each read waits two seconds before retrying. On the fake clock they must all share that wait.
+    let before = s.world.now();
+    let listed = s.list(None).await;
+    assert_eq!(s.world.now().duration_since(before), secs(2));
+    for app in apps {
+        for name in accounts {
+            assert_eq!(s.world.usage_calls(app.service(), name), 2);
+            assert!(matches!(
+                source(entry(&listed, app, name)),
+                Some((UsageSource::Fresh, _))
+            ));
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_read_that_fails_twice_is_logged_and_falls_back_to_the_last_reading() {
     let mut s = Scenario::two(App::ClaudeCode).await;
     s.list(None).await;

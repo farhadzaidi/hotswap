@@ -1146,8 +1146,35 @@ Mac (aarch64, kernel 7.0). Rust 1.99.1.
   100 ms for 30 s, as a running Codex writes it: the daemon with the watch used 0.05 s CPU and made
   about 1,000 context switches, from the watch thread waking for each write and the engine reading the
   rollout once a second. Without the watch, nothing.
-- **Binary size:** the release profile uses full LTO and one codegen unit. With thin LTO the binary was
-  7.77 MB on macOS and 10.90 MB on Linux; `opt-level = "s"` would bring Linux to 8.15 MB.
+
+### Client recovery and release size
+
+The Linux x86-64 build already exceeded the 10 MB target before client recovery. The release
+profile now uses `opt-level = "s"` with full LTO and one codegen unit. This keeps the single
+binary under the target without changing the runtime dependency tree. The compatibility tests
+and their second copies of the agent programs run separately from the shipped service.
+
+Measured on 2026-12-16 with Rust 1.99.1 and four simulated accounts per provider. Each run
+timed 300 no-action Claude Code Stop hooks after ten warmups, then sampled the daemon over
+60 idle seconds. Times include process startup. These are individual runs on a shared machine.
+
+| Build | Binary (bytes) | Hook p95 | Resident memory after 60 s | Idle CPU time |
+| --- | ---: | ---: | ---: | ---: |
+| Before client recovery (`f176075`) | 11,550,472 | 1.69 ms | 9,836 KiB | 0.00 s |
+| With client recovery, previous profile | 11,639,304 | 1.39 ms | 9,968 KiB | 0.00 s |
+| With client recovery, size-optimized profile | 7,905,288 | 1.43 ms | 8,900 KiB | 0.00 s |
+
+The same Linux builds ran `hotswap list` against four Claude Code and four Codex accounts.
+Each time includes starting the client, talking to a running daemon and collecting the table.
+Two batches of 300 cached reads bracketed seven refreshes with changed usage on all eight accounts.
+The fake providers ran on loopback. For the last column a proxy held each request for 300 ms
+and observed all eight requests in flight together on both runs (`PERF-04`).
+
+| Build | Cached median | Cached p95 | Fresh median | Fresh with 300 ms per read |
+| --- | ---: | ---: | ---: | ---: |
+| Before client recovery (`f176075`) | 2.38–2.44 ms | 2.65–2.72 ms | 5.26 ms | 306–309 ms |
+| With client recovery, previous profile | 2.35–2.39 ms | 2.57–2.68 ms | 5.28 ms | — |
+| With client recovery, size-optimized profile | 2.42–2.47 ms | 2.65–2.75 ms | 5.21 ms | 306–310 ms |
 
 ## Dependencies
 
