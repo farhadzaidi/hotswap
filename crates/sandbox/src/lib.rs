@@ -20,4 +20,4 @@ pub use scenario::{
     Hold, PendingHook, PendingRequest, Reply, Reported, Scenario, Subscription, Verdict, by_name, codex_stop, entry,
     environment, headless, name, stop, stop_failure, use_request,
 };
-pub use world::{Action, CODEX_PROGRAM, REFRESH_LIFETIME, UsageAnswer, World, codex_limit_line, key};
+pub use world::{Action, REFRESH_LIFETIME, UsageAnswer, World, codex_limit_line, key};

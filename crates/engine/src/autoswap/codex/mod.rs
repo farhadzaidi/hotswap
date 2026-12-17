@@ -3,6 +3,8 @@
 //! gets the continuation as its verdict; otherwise Codex's own daemon continues the thread, unless a client
 //! holds it and so continues it itself.
 
+pub(crate) mod recovery;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -192,6 +194,21 @@ impl<P: Ports> Engine<P> {
             self.debug(|| format!("{APP}: thread {thread}'s usage-limit marker was handled already"));
             return false;
         }
+        // A later terminal turn can take over a client-created thread. The creator in
+        // session_meta never changes. Only a new start is evidence of a handoff.
+        if let Some(owner) = self.state.client_turns.get(thread)
+            && marker.at >= owner.at
+        {
+            if owner.rollout.as_deref().is_some_and(|recorded| recorded != rollout) {
+                // A conflicting file cannot transfer ownership. Leave either
+                // continuation for the person who can inspect the histories.
+                if let Some(owner) = self.state.client_turns.get_mut(thread) {
+                    owner.stage = crate::state::ClientStage::Closed;
+                }
+            } else if self.latest_start(rollout).await.is_some_and(|id| id != owner.turn) {
+                self.state.client_turns.remove(thread);
+            }
+        }
         let subagent = self.is_subagent(rollout).await;
         if subagent {
             self.debug(|| format!("{APP}: thread {thread} is a sub-agent, so its parent continues it"));
@@ -238,6 +255,9 @@ impl<P: Ports> Engine<P> {
     /// continuation and the active account has room. The client continues it in a new Codex process,
     /// because a running one keeps the login it started with, so nothing waits for Codex's own daemon.
     async fn continue_for_client(&mut self, thread: &ThreadId, stopped_on: Option<&AccountKey>) -> Answer {
+        if self.state.client_turns.contains_key(thread) {
+            return Answer::Done(DoneReason::NothingToDo);
+        }
         let input = self.continue_input(thread);
         if !codex::continuation_due(&input) {
             self.debug(|| format!("{APP}: thread {thread} isn't due a continuation"));
@@ -489,7 +509,7 @@ impl<P: Ports> Engine<P> {
             last_switch: self.last_switch(APP),
             last_usable: self.state.app(APP).last_usable,
             last_continued: self.state.continued_threads.get(thread).copied(),
-            held: self.is_held(APP, &thread.clone().into()),
+            held: self.state.client_turns.contains_key(thread) || self.is_held(APP, &thread.clone().into()),
             subagent: self
                 .state
                 .handled_markers

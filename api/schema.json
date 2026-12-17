@@ -795,6 +795,11 @@
           "type": "string"
         },
         {
+          "const": "recovery_closed",
+          "description": "The recovery was superseded, cancelled or granted already. Never send again.",
+          "type": "string"
+        },
+        {
           "const": "nothing_to_do",
           "description": "The turn ended normally, a Codex thread isn't due a continuation, or the session ran a turn since it\nreported this one, so its wake was dropped.",
           "type": "string"
@@ -2321,6 +2326,17 @@
         }
       ]
     },
+    "RecoveryAction": {
+      "description": "Recovery of one turn submitted through a client's own server.",
+      "enum": [
+        "track",
+        "limit",
+        "retry",
+        "confirm",
+        "cancel"
+      ],
+      "type": "string"
+    },
     "RenewalFailed": {
       "description": "A renewal before expiry that failed.",
       "properties": {
@@ -2717,6 +2733,50 @@
           "type": "object"
         },
         {
+          "description": "Registers a client-run turn, asks for its continuation or confirms its delivery.",
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/RecoveryAction"
+            },
+            "app": {
+              "$ref": "#/$defs/App"
+            },
+            "claim": {
+              "type": "string"
+            },
+            "environment": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Environment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "session": {
+              "$ref": "#/$defs/Session"
+            },
+            "turn_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.recovery",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "app",
+            "session",
+            "turn_id",
+            "claim",
+            "action"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Holds a session the client runs itself, until the client closes the connection. The daemon never\ncontinues a held session on its own; the client's own turn ends still get their verdicts.",
           "properties": {
             "app": {
@@ -3042,7 +3102,7 @@
           "type": "array"
         },
         "program": {
-          "description": "An absolute path, or a bare name to find on the client's own `PATH`.",
+          "description": "The program name, `claude` or `codex`. The client chooses its executable.",
           "type": "string"
         }
       },

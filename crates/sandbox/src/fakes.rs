@@ -24,7 +24,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::services::{FIVE_HOUR_NAME, SEVEN_DAY_NAME, UNAVAILABLE};
-use crate::world::{Action, CODEX_PROGRAM, CODEX_ROLLOUTS, Running, TOKEN_LIFETIME, World};
+use crate::world::{Action, CODEX_ROLLOUTS, Running, TOKEN_LIFETIME, World};
 
 /// Every port, faked over one world.
 pub struct FakePorts {
@@ -359,13 +359,6 @@ impl AppControl for FakeAppControl {
             message: message.to_owned(),
         });
         Ok(())
-    }
-
-    async fn sign_in_command(&self) -> Result<PathBuf, PortError> {
-        match self.app {
-            App::Codex => Ok(PathBuf::from(CODEX_PROGRAM)),
-            App::ClaudeCode | App::ClaudeDesktop => Err(PortError::new("the app signs in some other way")),
-        }
     }
 }
 

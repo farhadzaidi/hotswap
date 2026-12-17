@@ -12,6 +12,7 @@ mod headless;
 mod holds;
 mod limits;
 mod new_logins;
+mod recovery;
 mod renewals;
 mod resets;
 mod saved_logins;

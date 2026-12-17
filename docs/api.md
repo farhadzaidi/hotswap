@@ -140,7 +140,7 @@ The daemon's hello:
     "accounts.list", "accounts.use", "accounts.next", "accounts.rename", "accounts.remove",
     "accounts.reset", "accounts.verify",
     "settings.get", "settings.set_auto_swap", "settings.set_debug",
-    "session.turn_ended", "session.hold",
+    "session.turn_ended", "session.hold", "session.recovery",
     "sign_in.begin", "sign_in.finish", "sign_in.cancel",
     "events.subscribe",
     "daemon.shutdown",
@@ -201,6 +201,7 @@ The client's hello:
 | `settings.set_auto_swap` | Turn auto-swap on or off | `settings` |
 | `settings.set_debug` | Detailed logging and the early-switch override | `settings` |
 | `session.turn_ended` | Report a session's turn end; get a verdict | `continue` or `done` |
+| `session.recovery` | Claim one Codex turn and acknowledge recovery | `done` or `continue` |
 | `session.hold` | Hold a session you run, so the daemon leaves it to you | `session_held`, then nothing until you close |
 | `sign_in.begin` | Start signing in to another account | `sign_in_started` |
 | `sign_in.finish` | Save the account just signed in to | `signed_in` or `sign_in_unconfirmed` |
@@ -791,22 +792,57 @@ The daemon sends nothing more on it. Check the capability `session.hold` first.
   and the turn end does nothing. That also keeps hotswap's own hooks harmless if they run in a session
   you hold: the Codex hook and a headless session's failure hook are refused, their hook client exits 0
   silently, and your own report carries the turn.
-- **When the hold ends**, the daemon treats the session as it treats any other. Ending a hold
+- **When the hold ends**, only an explicit turn claim remains. Ending a hold
   continues nothing by itself.
 - **Holds aren't kept.** When the daemon stops, it closes every hold's connection, with no message
   first. Hold your sessions again once you reconnect.
 - `app` is `claude-code` or `codex`; `claude-desktop` gets `not_supported`. Several connections may
   hold one session; it stays held until the last one closes.
 
+### Recovering a Codex turn
+
+Check for the `session.recovery` capability. Keep the connection hold as well. A host that
+runs its own Codex process registers each accepted `turn/start` with a fresh random claim
+and the returned turn ID. Viewing history, attaching to a shared server, following a session
+or steering an existing turn does not transfer responsibility.
+
+```json
+{"type":"session.recovery","action":"track","app":"codex","session":{"id":"0199a213-81c0-7800-8aa1-bbab2a035a53","transcript_path":"/home/me/.codex/sessions/2026/12/16/rollout-2026-12-16T12-00-00-0199a213-81c0-7800-8aa1-bbab2a035a53.jsonl"},"turn_id":"turn-1","claim":"ae486901-941a-431a-8fd9-aab3199f6141"}
+```
+
+Keep those identifiers for all five actions. Include the same environment as for a turn end.
+
+| Action | When to send it |
+| --- | --- |
+| `track` | After the server accepts the turn. A successful registration returns `done` with `nothing_to_do`. |
+| `limit` | Instead of reporting a usage limit with `session.turn_ended`. Report ordinary turns as usual. |
+| `retry` | When an account has room after `no_account_with_room`. The daemon rechecks the current turn and account. |
+| `confirm` | Once the server accepts the continuation. Only now does the daemon emit `session_resumed`. |
+| `cancel` | On an explicit stop, superseding input or abandoned continuation. |
+
+Only a `continue` verdict authorizes input. Restart as directed and send the supplied message once.
+A grant is reserved on disk before the response. If the connection drops during
+`limit`, a host can repeat `limit` with the same claim after reconnecting. The daemon
+refuses a second grant, even when the first reply was lost. An uncertain send or
+`done` with `recovery_closed` requires manual review. Never retry through the old turn-end
+route or a second executable. An unavailable or ambiguous turn ID prevents a grant.
+A later turn in the same thread can belong to another writer. The original creator stays
+in the transcript even after the writer changes.
+
+While any turn claim remains, `state.json` requires a daemon that understands version 3.
+Older daemons refuse to open it. This prevents a downgrade from forgetting an outstanding
+grant. The daemon writes version 2 again once all claims expire.
+
 ### What a host does
 
 - **Hold each session you run** with `session.hold` for as long as it runs, so the daemon leaves it
   to you ([Holding a session](#holding-a-session)).
-- **Report every turn end** of every session, as `completed`, with the transcript path when you have
+- **Report ordinary turn ends** of sessions you run as `completed`, with the transcript path when you have
   one. That runs the early switch, which moves off an account before it hits its limit, and it finds
   usage-limit notes that Claude Code adds without failing the turn. It also delivers wakes hotswap
   left for the session, such as about a headless session it started that stopped at a limit.
-- **Report a turn that failed at a usage limit** as `usage_limit`. Report each failed turn once; the
+- **Report a turn that failed at a usage limit** with `session.recovery` for a claimed Codex turn,
+  or as `usage_limit` for other turns. Report each failed turn once. The
   daemon counts failures, and a second one on an account that seems to have room makes it switch.
 - **Keep the connection open** until the verdict. Show `settling` and `waiting` progress if you like.
   To give up, such as when the person stops the session, close the connection; the daemon cancels the
@@ -818,8 +854,9 @@ The daemon sends nothing more on it. Check the capability `session.hold` first.
 - **Keep hotswap's hooks out of your sessions**, or a turn is reported twice: either don't load the
   user's Claude Code settings in them, or set `HOTSWAP_HOOKS=off` in their environment, which makes
   the hook client do nothing.
-- **After a restart of your own**, don't report an old failure again. Subscribe to events, and retry
-  the turn when its app's active account has room.
+- **After a restart of your own**, verify the turn and its writer. Reconcile a pending claim with
+  the same identifiers. Never create a new claim for a previous failure or repeat an old
+  `session.turn_ended` report.
 
 ### What the daemon does
 
@@ -859,6 +896,11 @@ The hook client that Claude Code and Codex run is one more client of this reques
 | `claude-code stop-failure`, `claude -p` | `usage_limit` | off | 0 at once |
 | `codex stop` | `completed` | off | 0 at once |
 
+The TypeScript Agent SDK reports `CLAUDE_CODE_ENTRYPOINT=sdk-ts` for both string and streaming
+input. Only an open input stream can reliably receive a delayed wake. If you supply a string prompt,
+report `session.turn_ended` in your host with `HOTSWAP_HOOKS=off` and send the
+`continue` message on the resumed session.
+
 With `waits` off, the daemon answers `done` (`handed_off`) at once and follows up itself: a headless
 session's exit code can't wake it, so the daemon leaves the wake for its next turn end and for the
 session that started it; and a switch may quit the Codex app that ran the hook, so the daemon continues
@@ -888,7 +930,7 @@ The daemon saves the app's current login, then answers with the step:
     "expires_at": "2026-11-12T15:34:05Z",
     "step": {
       "type": "run",
-      "program": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+      "program": "codex",
       "args": ["login"],
       "add_env": {"CODEX_HOME": "/Users/me/Library/Application Support/hotswap/sign-in/3c9e07a1d45b28f6"}
     },
@@ -896,21 +938,18 @@ The daemon saves the app's current login, then answers with the step:
   }
 }
 ```
-The TypeScript Agent SDK reports `CLAUDE_CODE_ENTRYPOINT=sdk-ts` for both string and streaming
-input. Only an open input stream can reliably receive a delayed wake. If you supply a string prompt,
-report `session.turn_ended` in your host with `HOTSWAP_HOOKS=off` and send the
-`continue` message on the resumed session.
-
 
 | App | Step |
 | --- | --- |
 | `claude-code` | `run`: `claude` `auth login`. |
-| `codex` | `run`: the first `codex` that works, `login`, with `CODEX_HOME` set to a private folder the daemon made for this sign-in. `codex login` must not see the current login, because it logs out of it first. |
+| `codex` | `run` `codex login` with `CODEX_HOME` set to a private folder the daemon made for this sign-in. `codex login` must not see the current login, because it logs out of it first. |
 | `claude-desktop` | `in_app`: the daemon quit the desktop app, removed its login from this machine without signing out, and reopened it at its sign-in screen. The person signs in there. When it couldn't reopen the app, `warnings` has `reopen_failed`, as for a switch. |
 
 For `run`:
 
-- `program` is an absolute path, or a bare name to find on your own `PATH`.
+- `program` names the app's command, `claude` or `codex`. Run your own copy, including a bundled
+  executable when you ship one. Older daemons can return an absolute path for Codex. You can use
+  your own Codex executable for those replies too. Keep the arguments and environment below.
 - Run it with your environment plus `add_env`, and without the variables of
   [`environment`](#environment).
 - Run it where the person can follow it: a terminal, or a pane that shows its output and lets it open

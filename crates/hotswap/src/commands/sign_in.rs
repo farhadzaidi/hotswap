@@ -4,18 +4,20 @@
 //! decides everything but how the step runs, as it does for a host.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use hotswap_adapters::{ProgramSearch, interrupt, program_to_run};
+use hotswap_adapters::{Env, ProgramSearch, find_command, interrupt};
 use hotswap_core::model::App;
 use hotswap_core::output::{command_not_installed, messages};
+use hotswap_core::settings::Paths;
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::{Environment, Request};
 use hotswap_protocol::sign_in::{RunCommand, SignInStep};
 use thiserror::Error;
 
 use crate::client::{Client, ClientError, Reply};
+use crate::local;
 
 #[derive(Debug, Error)]
 pub enum SignInError {
@@ -39,13 +41,13 @@ pub enum SignInError {
 }
 
 /// Signs in to another account for `app`, and returns the daemon's last result. `environment` is where
-/// this command runs the app, which the daemon checks the app's setup against, and `search` is where it
-/// finds the program the daemon names.
+/// this command runs the app, which the daemon checks the app's setup against, and `env` is where this
+/// process looks up the command.
 ///
 /// # Errors
 ///
 /// Returns an error when the daemon can't be reached or refuses, or the app's sign-in fails.
-pub fn run(client: &Client, app: App, environment: Environment, search: &ProgramSearch) -> Result<Reply, SignInError> {
+pub fn run(client: &Client, app: App, environment: Environment, env: &Env) -> Result<Reply, SignInError> {
     let started = client.call(&Request::SignInBegin {
         app: app.into(),
         environment: Some(environment),
@@ -55,7 +57,7 @@ pub fn run(client: &Client, app: App, environment: Environment, search: &Program
     };
     let sign_in = sign_in.clone();
     let outcome = match step {
-        SignInStep::Run(command) => run_interactive(app, command, search),
+        SignInStep::Run(command) => run_interactive(app, command, env),
         // The desktop app signs in in the app, and the result says how to save the account after.
         SignInStep::InApp => return Ok(started),
         SignInStep::Other => Err(SignInError::UnknownStep),
@@ -69,15 +71,22 @@ pub fn run(client: &Client, app: App, environment: Environment, search: &Program
     Ok(client.call(&Request::SignInFinish { sign_in })?)
 }
 
+/// Older daemons named their own Codex executable. Use the same local lookup as the installation
+/// check, including when the daemon runs with a different PATH.
+fn sign_in_program(app: App, program: &str, paths: &Paths, search: &ProgramSearch) -> Result<PathBuf, SignInError> {
+    if app.command() != Some(program) && !(app == App::Codex && Path::new(program).is_absolute()) {
+        return Err(SignInError::UnknownStep);
+    }
+    find_command(app, paths, search)
+        .ok_or_else(|| command_not_installed(app).map_or(SignInError::UnknownStep, SignInError::NotInstalled))
+}
+
 /// Runs the command in this terminal and waits for it to succeed. Ctrl-C ends the command, and this
 /// process lives on to cancel the sign-in.
-///
-/// The daemon names the command, found on its own `PATH`, and this process runs it from where the person's
-/// finds it, so a `.cmd` found through `PATHEXT` runs too. The command line refused an app whose command it
-/// couldn't find, but only running it tells for sure that the program the daemon named is there.
-fn run_interactive(app: App, command: &RunCommand, search: &ProgramSearch) -> Result<(), SignInError> {
-    let program = program_name(Path::new(&command.program));
-    let to_run = program_to_run(Path::new(&command.program), search);
+fn run_interactive(app: App, command: &RunCommand, env: &Env) -> Result<(), SignInError> {
+    let paths = local::settings(env).map(|settings| settings.paths).unwrap_or_default();
+    let to_run = sign_in_program(app, &command.program, &paths, &env.program_search())?;
+    let program = app.command().ok_or(SignInError::UnknownStep)?.to_owned();
     let status = interrupt::outlast(|| {
         Command::new(&to_run)
             .args(&command.args)
@@ -95,21 +104,67 @@ fn run_interactive(app: App, command: &RunCommand, search: &ProgramSearch) -> Re
     }
 }
 
-/// The program's name without its folder or extension, as the messages name it.
-fn program_name(program: &Path) -> String {
-    program.file_stem().map_or_else(
-        || program.display().to_string(),
-        |stem| stem.to_string_lossy().into_owned(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn program_in(folder: &Path, name: &str) -> PathBuf {
+        let path = folder.join(name).with_extension(std::env::consts::EXE_EXTENSION);
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
     #[test]
-    fn messages_name_the_program_without_its_folder() {
-        assert_eq!(program_name(Path::new("/opt/codex/bin/codex")), "codex");
-        assert_eq!(program_name(Path::new("claude")), "claude");
+    fn codex_login_tries_the_configured_program_then_path_then_the_desktop_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let configured = program_in(dir.path(), "configured");
+        let bin = dir.path().join("bin");
+        let on_path = program_in(&bin, "codex");
+        let app = dir.path().join("ChatGPT.app");
+        let bundled = program_in(
+            &app.join("Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS"),
+            "codex",
+        );
+        let paths = Paths {
+            codex: Some(configured.clone()),
+            codex_app: Some(app),
+            ..Default::default()
+        };
+        let search = ProgramSearch {
+            path: Some(bin.into_os_string()),
+            pathext: Some(".exe".into()),
+        };
+        let choose = |name: &str| sign_in_program(App::Codex, name, &paths, &search);
+
+        assert_eq!(choose("codex").unwrap(), configured);
+        assert_eq!(choose(on_path.to_str().unwrap()).unwrap(), configured);
+        std::fs::remove_file(configured).unwrap();
+        assert_eq!(choose("codex").unwrap(), on_path);
+        std::fs::remove_file(on_path).unwrap();
+        assert_eq!(choose("codex").unwrap(), bundled);
+        std::fs::remove_file(bundled).unwrap();
+        assert!(matches!(choose("codex"), Err(SignInError::NotInstalled(_))));
+        assert!(matches!(choose("claude"), Err(SignInError::UnknownStep)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_may_not_be_run_is_not_the_sign_in_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("codex");
+        std::fs::write(&plain, "").unwrap();
+        let paths = Paths {
+            codex: Some(plain),
+            codex_app: Some(dir.path().join("missing")),
+            ..Default::default()
+        };
+        let result = sign_in_program(App::Codex, "codex", &paths, &ProgramSearch::default());
+        assert!(matches!(result, Err(SignInError::NotInstalled(_))));
     }
 }

@@ -234,10 +234,6 @@ impl AppProgram for DesktopApp {
     fn continue_thread(&self, _thread: &str, _message: &str) -> Result<(), PortError> {
         Err(PortError::new("only Codex continues threads"))
     }
-
-    fn sign_in_command(&self) -> Result<PathBuf, PortError> {
-        Err(PortError::new("the Claude desktop app signs in in the app"))
-    }
 }
 
 #[cfg(test)]

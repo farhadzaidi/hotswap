@@ -74,6 +74,9 @@ It removes hotswap and everything it set up, whichever way you installed it, and
 
 ## Contributing
 
+Apps that run their own Codex process can [claim recovery of individual turns](docs/api.md#recovering-a-codex-turn).
+hotswap still manages the account switch. The app sends the continuation through its own process.
+
 Bug reports and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) covers building, testing, and trying a change without touching your own logins. Report security problems privately, as [SECURITY.md](SECURITY.md) says.
 
 ## Privacy

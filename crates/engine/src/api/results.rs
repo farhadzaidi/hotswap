@@ -268,6 +268,7 @@ fn api_warnings(app: App, restores: &[Restore]) -> Vec<api::Warning> {
 
 fn done_reason(reason: DoneReason) -> api_session::DoneReason {
     match reason {
+        DoneReason::RecoveryClosed => api_session::DoneReason::RecoveryClosed,
         DoneReason::NothingToDo => api_session::DoneReason::NothingToDo,
         DoneReason::AutoSwapOff => api_session::DoneReason::AutoSwapOff,
         DoneReason::TooFewAccounts => api_session::DoneReason::TooFewAccounts,
@@ -285,7 +286,7 @@ fn done_reason(reason: DoneReason) -> api_session::DoneReason {
 fn sign_in_step(step: SignInStep) -> api_sign_in::SignInStep {
     match step {
         SignInStep::Run { program, args, add_env } => api_sign_in::SignInStep::Run(api_sign_in::RunCommand {
-            program: program.display().to_string(),
+            program: program.to_owned(),
             args,
             add_env: add_env
                 .into_iter()

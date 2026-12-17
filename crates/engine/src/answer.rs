@@ -59,6 +59,8 @@ pub(crate) enum Answer {
 /// Why a session has nothing to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DoneReason {
+    /// The recovery was superseded, cancelled or granted already. Never send again.
+    RecoveryClosed,
     /// The turn ended normally, a Codex thread isn't due a continuation, or the session ran a turn since it
     /// reported this one.
     NothingToDo,
@@ -197,7 +199,7 @@ pub(crate) struct SignInStarted {
 pub(crate) enum SignInStep {
     /// Run a program where the person can follow it, with these variables added.
     Run {
-        program: PathBuf,
+        program: &'static str,
         args: Vec<String>,
         add_env: BTreeMap<String, PathBuf>,
     },

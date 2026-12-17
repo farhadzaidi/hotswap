@@ -1,5 +1,4 @@
-//! The Codex app's control: which `codex` command to run, restarting Codex's daemon, continuing a
-//! thread, and the command a person signs in with.
+//! Choosing a `codex` command to restart the daemon or continue a thread.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,7 +10,7 @@ use sysinfo::{ProcessRefreshKind, UpdateKind};
 
 use crate::apps::AppProgram;
 use crate::apps::bundle::Bundle;
-use crate::command::{ProgramSearch, find_program, program_to_run};
+use crate::command::{ProgramSearch, program_to_run};
 use crate::io_error;
 use crate::system::processes;
 
@@ -61,10 +60,6 @@ impl AppProgram for CodexApp {
         self.cli
             .run(&["queue", "--thread", thread, "--message", message, "--resume"])
     }
-
-    fn sign_in_command(&self) -> Result<PathBuf, PortError> {
-        Ok(self.cli.program())
-    }
 }
 
 /// The `codex` commands to try, in order: the configured one, the one on `PATH`, and the one inside the
@@ -98,12 +93,6 @@ impl Cli {
             codex_home: codex_home.to_owned(),
             search,
         }
-    }
-
-    /// The first candidate that is there, with a bare name found on `PATH`. When none is, the bare name,
-    /// for whoever runs it to find on a `PATH` of its own.
-    fn program(&self) -> PathBuf {
-        find_program(&self.candidates, &self.search).unwrap_or_else(|| PathBuf::from(CODEX_PROGRAM))
     }
 
     /// Runs `codex <args>` with the first candidate that starts, for the same `CODEX_HOME` hotswap
@@ -212,57 +201,6 @@ mod tests {
                 PathBuf::from("/Apps/C.app").join(BUNDLED_CLI)
             ]
         );
-    }
-
-    /// A program named `name` in `folder`, which may be run.
-    fn program_in(folder: &Path, name: &str) -> PathBuf {
-        let path = folder.join(name).with_extension(std::env::consts::EXE_EXTENSION);
-        std::fs::write(&path, "#!/bin/sh\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        path
-    }
-
-    #[test]
-    fn the_sign_in_program_is_the_first_codex_that_is_there() {
-        let dir = tempfile::tempdir().unwrap();
-        let on_path = dir.path().join("bin");
-        std::fs::create_dir(&on_path).unwrap();
-        let found = program_in(&on_path, "codex");
-        let path = ProgramSearch {
-            path: Some(std::env::join_paths([dir.path().join("empty"), on_path]).unwrap()),
-            pathext: None,
-        };
-        let configured = program_in(dir.path(), "configured");
-        let missing = dir.path().join("missing");
-
-        let cli = |configured: &Path, search: ProgramSearch| Cli::new(Some(configured), None, Path::new("/h"), search);
-        assert_eq!(cli(&configured, path.clone()).program(), configured);
-        // Windows names a file with the extension as `PATHEXT` spells it, `codex.EXE`, and file names
-        // there ignore case.
-        let program = cli(&missing, path).program();
-        if cfg!(windows) {
-            assert!(program.as_os_str().eq_ignore_ascii_case(&found), "{program:?}");
-        } else {
-            assert_eq!(program, found);
-        }
-        assert_eq!(
-            cli(&missing, ProgramSearch::default()).program(),
-            PathBuf::from("codex")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_file_that_may_not_be_run_is_not_the_sign_in_program() {
-        let dir = tempfile::tempdir().unwrap();
-        let plain = dir.path().join("codex");
-        std::fs::write(&plain, "").unwrap();
-        let cli = Cli::new(Some(&plain), None, Path::new("/h"), ProgramSearch::default());
-        assert_eq!(cli.program(), PathBuf::from("codex"));
     }
 
     #[cfg(unix)]

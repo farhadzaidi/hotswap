@@ -26,9 +26,6 @@ pub const REFRESH_LIFETIME: SignedDuration = SignedDuration::from_hours(30 * 24)
 /// The claim OpenAI tokens carry their ChatGPT IDs in.
 pub(crate) const OPENAI_AUTH_CLAIM: &str = "https://api.openai.com/auth";
 
-/// The `codex` a person runs to sign in, as the fake Codex app finds it.
-pub const CODEX_PROGRAM: &str = "/fake/bin/codex";
-
 /// Where fake Codex writes its rollouts.
 pub(crate) const CODEX_ROLLOUTS: &str = "/fake/codex/sessions";
 

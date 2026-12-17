@@ -84,6 +84,17 @@ impl<P: Ports> Engine<P> {
             Request::SettingsSetDebug { log, early_switch } => {
                 self.change_settings(|engine| engine.settings_set_debug(log, early_switch))
             }
+            Request::SessionRecovery {
+                app,
+                session,
+                turn_id,
+                claim,
+                action,
+                environment,
+            } => {
+                self.recovery_request(app, session, turn_id, claim, action, environment)
+                    .await
+            }
             Request::SessionTurnEnded(turn) => match turn_end(turn).and_then(|turn| self.waits_if_held(turn)) {
                 // The verdict may wait for hours, so the handler sends it itself.
                 Ok(turn) => return self.turn_ended(turn, responder).await,
@@ -109,6 +120,49 @@ impl<P: Ports> Engine<P> {
             }
         };
         self.answer(responder, result);
+    }
+
+    async fn recovery_request(
+        &mut self,
+        app: api::App,
+        session: hotswap_protocol::session::Session,
+        turn_id: String,
+        claim: String,
+        action: hotswap_protocol::session::RecoveryAction,
+        environment: Option<Environment>,
+    ) -> Result<Answer, Rejection> {
+        use crate::autoswap::codex::recovery::Action;
+        use hotswap_protocol::session::RecoveryAction as Wire;
+
+        let action = match action {
+            Wire::Track => Action::Track,
+            Wire::Limit => Action::Limit,
+            Wire::Retry => Action::Retry,
+            Wire::Confirm => Action::Confirm,
+            Wire::Cancel => Action::Cancel,
+        };
+        let end = TurnEnded {
+            app,
+            session,
+            environment,
+            outcome: TurnOutcome::UsageLimit,
+            waits: true,
+            app_pid: None,
+        };
+        match turn_end(end) {
+            Err(error) => Err(error),
+            Ok(turn) if turn.app != App::Codex => Err(Rejection::bad_request("app", "only Codex has turn recovery")),
+            Ok(_) if turn_id.trim().is_empty() || turn_id.len() > 128 => {
+                Err(Rejection::bad_request("turn_id", "expected a turn identifier"))
+            }
+            Ok(_) if claim.trim().is_empty() || claim.len() > 128 => {
+                Err(Rejection::bad_request("claim", "expected a claim identifier"))
+            }
+            Ok(turn) => self
+                .recover(turn, turn_id, claim, action)
+                .await
+                .map_err(Rejection::from),
+        }
     }
 
     /// Sends a handler's answer as the API's result, or its refusal or failure as the API's error.

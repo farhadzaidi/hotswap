@@ -304,6 +304,24 @@ fn codex_login_installs_the_new_login_and_removes_its_sign_in_folder() {
 }
 
 #[test]
+fn codex_login_runs_the_configured_command_even_when_codex_is_missing_from_path() {
+    let machine = Machine::new();
+    let configured = machine.root().join("configured codex");
+    fs::rename(machine.bin().join("codex"), &configured).unwrap();
+    let file = machine.hotswap_home().join("settings.json");
+    let mut settings = support::read_json(&file);
+    settings["paths"]["codex"] = serde_json::json!(configured);
+    support::write_json(&file, &settings);
+    machine.codex_login_waits_for(WORK);
+
+    let run = machine.run("codex login");
+
+    assert!(run.succeeded(), "{run:?}");
+    assert_eq!(machine.codex_active().as_deref(), Some("work"));
+    assert!(!machine.hotswap_home().join("sign-in").exists());
+}
+
+#[test]
 fn codex_accounts_switch_like_claude_code_ones() {
     let machine = Machine::new();
     machine.codex_login_waits_for(WORK);

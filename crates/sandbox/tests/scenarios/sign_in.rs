@@ -12,7 +12,7 @@ use hotswap_protocol::error::ErrorCode;
 use hotswap_protocol::reply::Outcome;
 use hotswap_protocol::request::Request;
 use hotswap_protocol::sign_in::{RunCommand, SignInStep};
-use hotswap_sandbox::{Action, CODEX_PROGRAM, Reply, Scenario, World};
+use hotswap_sandbox::{Action, Reply, Scenario, World};
 use jiff::SignedDuration;
 
 use crate::{idle, refusal};
@@ -52,7 +52,7 @@ async fn start_codex_sign_in(s: &mut Scenario) -> (String, PathBuf) {
             }),
             _,
         ) => {
-            assert_eq!(program, CODEX_PROGRAM);
+            assert_eq!(program, "codex");
             assert_eq!(args, ["login"]);
             let Some(home) = add_env.remove("CODEX_HOME") else {
                 panic!("the command runs in no sign-in folder");

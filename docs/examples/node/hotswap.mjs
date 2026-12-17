@@ -264,7 +264,14 @@ export function createClient({ hotswap, client = { name: "hotswap.mjs", version:
     };
   }
 
-  return { request, listAccounts, subscribe, hold };
+  // Keep one claim (crypto.randomUUID()) per accepted private turn. Use the
+  // same fields for track, limit, retry, confirm and cancel. Only a continue
+  // reply authorizes sending, and confirm follows acceptance by the server.
+  function recovery({ session, turnId, claim, action, environment }, options) {
+    return request("session.recovery", { app: "codex", session, turn_id: turnId, claim, action, environment }, options);
+  }
+
+  return { request, listAccounts, subscribe, hold, recovery };
 }
 
 /**

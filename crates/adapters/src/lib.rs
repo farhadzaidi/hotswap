@@ -181,8 +181,7 @@ pub fn codex_commands(paths: &Paths) -> Vec<PathBuf> {
 }
 
 /// Where the app's command is, for the paths in the settings and this search: the first of its commands
-/// that is there to run, found as the daemon finds the command it signs in with. `None` for an app with no
-/// command, or when none is there.
+/// that is there to run. `None` for an app with no command, or when none is there.
 pub fn find_command(app: App, paths: &Paths, search: &ProgramSearch) -> Option<PathBuf> {
     let candidates = match app {
         App::Codex => codex_commands(paths),

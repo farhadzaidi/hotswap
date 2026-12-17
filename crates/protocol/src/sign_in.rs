@@ -27,7 +27,7 @@ pub enum SignInStep {
 /// saved login, and with `add_env` added.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunCommand {
-    /// An absolute path, or a bare name to find on the client's own `PATH`.
+    /// The program name, `claude` or `codex`. The client chooses its executable.
     pub program: String,
     pub args: Vec<String>,
     pub add_env: BTreeMap<String, String>,

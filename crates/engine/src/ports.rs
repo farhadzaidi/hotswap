@@ -287,14 +287,6 @@ pub trait AppControl {
     ///
     /// Returns an error when the thread couldn't be continued.
     async fn continue_thread(&self, thread: &ThreadId, message: &str) -> Result<(), PortError>;
-
-    /// The program a person runs to sign in to the app: the first of the app's commands that is there, or
-    /// a bare name for the client to find on its own `PATH`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the app signs in some other way.
-    async fn sign_in_command(&self) -> Result<PathBuf, PortError>;
 }
 
 /// Private folders for Codex sign-ins. Each is a `CODEX_HOME` of its own, set to keep the login in a file,

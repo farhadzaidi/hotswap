@@ -510,7 +510,9 @@ fn a_host_signs_in_by_running_the_step_the_daemon_names_itself() {
     else {
         panic!("expected a command to run, got {started:?}");
     };
-    // The step is complete: the host runs it as it is, with no terminal of the daemon's.
+    assert_eq!(command.program, "codex");
+    assert_eq!(command.args, ["login"]);
+    // The host can run its own copy even when the daemon has a configured executable.
     let ran = machine
         .program(&command.program)
         .args(&command.args)
@@ -527,6 +529,39 @@ fn a_host_signs_in_by_running_the_step_the_daemon_names_itself() {
     );
     assert_eq!(machine.codex_active().as_deref(), Some("work"));
     assert!(!machine.hotswap_home().join("sign-in").exists());
+}
+
+#[test]
+fn a_host_can_begin_and_cancel_a_codex_sign_in_without_an_installed_cli() {
+    let machine = Machine::new();
+    machine.uninstall_codex();
+    assert!(machine.run("list").succeeded());
+    let request = json!({"type": "sign_in.begin", "app": "codex"});
+    let Some(DaemonMessage::Result {
+        result:
+            Outcome::SignInStarted {
+                sign_in,
+                step: SignInStep::Run(command),
+                ..
+            },
+    }) = exchange(&machine, &hello(API_VERSION), &request).1
+    else {
+        panic!("expected a sign-in command");
+    };
+    assert_eq!(command.program, "codex");
+    assert_eq!(command.args, ["login"]);
+    let home = std::path::Path::new(&command.add_env["CODEX_HOME"]);
+    assert!(home.starts_with(machine.hotswap_home().join("sign-in")));
+    assert!(home.join("config.toml").is_file());
+
+    let cancel = json!({"type": "sign_in.cancel", "sign_in": sign_in});
+    assert!(matches!(
+        exchange(&machine, &hello(API_VERSION), &cancel).1,
+        Some(DaemonMessage::Result {
+            result: Outcome::SignInCancelled
+        })
+    ));
+    assert!(!home.exists());
 }
 
 #[test]

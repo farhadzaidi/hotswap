@@ -98,6 +98,17 @@ pub enum Request {
     },
     #[serde(rename = "session.turn_ended")]
     SessionTurnEnded(TurnEnded),
+    /// Registers a client-run turn, asks for its continuation or confirms its delivery.
+    #[serde(rename = "session.recovery")]
+    SessionRecovery {
+        app: App,
+        session: crate::session::Session,
+        turn_id: String,
+        claim: String,
+        action: crate::session::RecoveryAction,
+        #[serde(default)]
+        environment: Option<Environment>,
+    },
     /// Holds a session the client runs itself, until the client closes the connection. The daemon never
     /// continues a held session on its own; the client's own turn ends still get their verdicts.
     #[serde(rename = "session.hold")]
@@ -134,7 +145,7 @@ pub enum Request {
 
 impl Request {
     /// Every request kind, in the order the API reference lists them.
-    pub const KINDS: [&'static str; 17] = [
+    pub const KINDS: [&'static str; 18] = [
         "accounts.list",
         "accounts.use",
         "accounts.next",
@@ -147,6 +158,7 @@ impl Request {
         "settings.set_debug",
         "session.turn_ended",
         "session.hold",
+        "session.recovery",
         "sign_in.begin",
         "sign_in.finish",
         "sign_in.cancel",
@@ -184,6 +196,7 @@ impl Request {
             Request::SettingsSetAutoSwap { .. } => "settings.set_auto_swap",
             Request::SettingsSetDebug { .. } => "settings.set_debug",
             Request::SessionTurnEnded(_) => "session.turn_ended",
+            Request::SessionRecovery { .. } => "session.recovery",
             Request::SessionHold { .. } => "session.hold",
             Request::SignInBegin { .. } => "sign_in.begin",
             Request::SignInFinish { .. } => "sign_in.finish",

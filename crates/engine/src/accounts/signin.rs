@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use hotswap_core::login::{CLAUDE_SIGN_IN_ARGS, SIGN_IN_LIFETIME, SaveReason};
 use hotswap_core::model::{AccountKey, App};
-use hotswap_core::paths::{CLAUDE_PROGRAM, CODEX_HOME_VAR};
+use hotswap_core::paths::{CLAUDE_PROGRAM, CODEX_HOME_VAR, CODEX_PROGRAM};
 use hotswap_core::refusal::Refusal;
 use hotswap_core::switching::new_login::Arrival;
 use hotswap_core::switching::{Reopen, Restore};
@@ -27,7 +27,7 @@ use crate::api::Responder;
 use crate::engine::{Engine, EngineError};
 use crate::login::{Login, LoginError};
 use crate::notice::{Notice, Trigger};
-use crate::ports::{AppControl, LoginParts, LoginSlot, Ports, SignInHomes};
+use crate::ports::{LoginParts, LoginSlot, Ports, SignInHomes};
 use crate::timers::Timer;
 
 /// How many times the daemon tries to confirm a new sign-in's account.
@@ -119,7 +119,7 @@ impl<P: Ports> Engine<P> {
             App::ClaudeCode => {
                 self.save_active(app, SaveReason::Outgoing).await?;
                 let step = SignInStep::Run {
-                    program: PathBuf::from(CLAUDE_PROGRAM),
+                    program: CLAUDE_PROGRAM,
                     args: CLAUDE_SIGN_IN_ARGS.map(String::from).to_vec(),
                     add_env: BTreeMap::new(),
                 };
@@ -254,21 +254,13 @@ impl<P: Ports> Engine<P> {
     async fn codex_sign_in_begin(&mut self) -> Result<(SignInStep, PathBuf), EngineError> {
         let app = App::Codex;
         self.save_active(app, SaveReason::Outgoing).await?;
-        let control = self
-            .ports
-            .app_control(app)
-            .ok_or_else(|| EngineError::missing("find the Codex app"))?;
-        let program = control
-            .sign_in_command()
-            .await
-            .map_err(EngineError::port("find the codex command"))?;
         let home = self
             .ports
             .sign_in_homes()
             .create()
             .map_err(EngineError::port("create the sign-in folder"))?;
         let step = SignInStep::Run {
-            program,
+            program: CODEX_PROGRAM,
             args: vec![String::from("login")],
             add_env: BTreeMap::from([(String::from(CODEX_HOME_VAR), home.clone())]),
         };

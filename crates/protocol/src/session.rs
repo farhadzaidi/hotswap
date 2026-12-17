@@ -7,6 +7,17 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::App;
 use crate::request::Environment;
 
+/// Recovery of one turn submitted through a client's own server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryAction {
+    Track,
+    Limit,
+    Retry,
+    Confirm,
+    Cancel,
+}
+
 /// A turn of a Claude Code or Codex session ended. The daemon may hold the request for hours, sending
 /// progress, before its verdict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -63,6 +74,8 @@ pub enum TurnOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DoneReason {
+    /// The recovery was superseded, cancelled or granted already. Never send again.
+    RecoveryClosed,
     /// The turn ended normally, a Codex thread isn't due a continuation, or the session ran a turn since it
     /// reported this one, so its wake was dropped.
     NothingToDo,

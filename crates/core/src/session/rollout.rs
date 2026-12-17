@@ -51,6 +51,26 @@ pub fn latest_marker(tail: &[u8]) -> Option<Marker> {
     }
 }
 
+/// The latest turn identified by the writer. Never infer ownership from a thread's original creator.
+pub fn latest_turn(tail: &[u8]) -> Option<String> {
+    for line in tail.rsplit(|&b| b == b'\n') {
+        if !std::str::from_utf8(line).ok()?.contains(TURN_STARTED) {
+            continue;
+        }
+        // A partial or unrecognised start must not expose an older turn.
+        let entry = serde_json::from_slice::<Entry>(line).ok()?;
+        if entry.starts_turn() {
+            return entry
+                .payload?
+                .turn_id
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
+        }
+    }
+    None
+}
+
 /// An entry that bears on whether the latest turn reached a limit.
 enum Record {
     Limit(Marker),
@@ -234,6 +254,8 @@ struct SessionMeta {
 struct Payload {
     #[serde(rename = "type", default)]
     kind: Value,
+    #[serde(default)]
+    turn_id: Value,
     rate_limits: Option<RateLimits>,
 }
 

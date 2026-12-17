@@ -193,7 +193,7 @@ real, and the sandbox implements each one with a fake.
 | `Store` | Loads and saves `settings.json` and `state.json`, and appends to the log. | files in the data folder |
 | `Vault` | Gets, puts, and deletes saved logins by app and account key. | encrypted files, with the key in the password store |
 | `LoginSlot` (one per app) | Reads the app's active login as named parts, writes a login, lists the files to watch, and reports what the app's files say about its setup. Naming the account from a token's claims or cache key is a rule in `core`. | `claude_code`, `claude_desktop`, `codex` |
-| `AppControl` (one per app) | Reports whether the app runs and whether it shows a window on screen, quits it, opens it with its window or hidden (`switching::Reopen` decides which), restarts Codex's daemon, continues a Codex thread, and finds the program a person signs in with (`CODEX-06`). | per-OS app control, and `codex` commands |
+| `AppControl` (one per app) | Reports whether the app runs and whether it shows a window on screen, quits it, opens it with its window or hidden (`switching::Reopen` decides which), restarts Codex's daemon and continues a Codex thread. | per-OS app control, and `codex` commands |
 | `SignInHomes` | Creates, reads, and removes the private folders `codex login` signs in to. | folders in `<data>/sign-in/` |
 | `Anthropic` | Profile, usage with the banked resets, spending a reset, and token renewal. | HTTPS |
 | `OpenAi` | Usage with the reset credits (two calls when the account holds any), spending a credit, and token renewal. | HTTPS |
@@ -217,6 +217,8 @@ lane ([Stopping](#stopping)).
 - `settings.json` and `state.json` are written atomically after each change (`SEC-07`).
 - `state.json` carries a `version`. Loading an older version migrates it, and a newer version than
   the binary knows is refused with a message.
+  A retained client claim requires version 3. A version 2 daemon would discard the claim on its
+  next write and might repeat the continuation. Without claims the daemon writes version 2.
 - Short-lived records (failures, wake bursts, the identity cache, handled notes, continued threads)
   expire by the rules in the spec when the state is saved.
 
@@ -499,7 +501,7 @@ new one.
 
 | On | What happens |
 | --- | --- |
-| `sign_in.begin` | Saves the outgoing login, then for Codex makes the folder through `SignInHomes::create` (a private folder under `<data>/sign-in/`, with `config.toml`). The program comes from `AppControl::sign_in_command` (`CODEX-06`). Once that worked, the app's earlier sign-in ends, and the new one opens with its timer 30 minutes out. A begin that is refused changes nothing. |
+| `sign_in.begin` | Saves the outgoing login, then for Codex makes the folder through `SignInHomes::create` (a private folder under `<data>/sign-in/`, with `config.toml`). Once that worked, the app's earlier sign-in ends, and the new one opens with its timer 30 minutes out. A begin that is refused changes nothing. |
 | `sign_in.finish` | Takes the sign-in out with its timer. Claude Code and the desktop app: `confirm_sign_in`, which may retry from `Timer::ConfirmSignIn`. Codex: `SignInHomes::read_login`, remove the folder, then install and save the login as one switch. |
 | `sign_in.cancel` | Takes it out with its timer and removes the folder. |
 | The timer fires | The same, as an expiry. |
@@ -510,9 +512,9 @@ Every ending goes through one path that takes the sign-in out of `SignIns` with 
 `finish` or `cancel` gets `no_such_sign_in`, no stale timer is left to wake the loop, and the folder is
 removed once. Each ending but `finish` logs why.
 
-Nothing in a step needs the client's terminal or the daemon's: a `run` step carries the program, its
-arguments, and the variables to add, and the program is a full path or a bare name for the client's own
-`PATH`. The daemon never waits on the client between requests; the client may take up to the expiry.
+A `run` step carries the program name, its arguments and the variables to add. The client chooses
+its executable. The command line uses `find_command` with its own settings and `PATH` (`CODEX-06`).
+The daemon never waits on the client between requests. The client may take up to the expiry.
 
 **The CLI's `login`** is a client like any other: it sends `begin`, runs a `run` step in its terminal and
 waits for it, then sends `finish`; it sends `cancel` when the step fails, can't start, or is a kind it
@@ -974,6 +976,23 @@ Codex runs no `Stop` hook for a turn that fails at a usage limit, so the daemon 
   limit the thread has run past is never a limit, for the `Stop` hook and the watch alike, and neither
   path needs a rule of its own. Reading forward would need a list of markers cleared at each turn start;
   reading backward stops at the first entry that decides.
+
+### Who resumes a Codex turn
+
+A terminal and a host can open the same thread at different times. The thread's creator stays
+the same, so it cannot tell the daemon who should send the next message. A connection hold covers
+the live session. For a host that supports `session.recovery`, the daemon also keeps one claim
+per thread across disconnects (API-82). The host registers the turn that Codex accepted.
+
+The existing rollout watch still detects a limit. For a claimed thread the daemon checks the
+latest turn before handing off recovery. This starts with the usual 200 KiB tail and widens to
+1 MiB and then 8 MiB only when needed. If the start is still missing, the daemon leaves the
+decision to the user. A verified later turn in the same rollout can supersede the claim.
+There is no new polling loop or provider program to install.
+
+The daemon saves the grant before replying. Once Codex accepts the continuation, the host
+confirms it and the daemon announces the resume (API-83). If the reply is lost the grant
+remains spent. Retrying automatically could send a second message or repeat work.
 
 ## Claude Code's usage-limit tags
 

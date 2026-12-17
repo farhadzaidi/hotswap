@@ -25,7 +25,9 @@ are inside your user profile, which only you, administrators, and the system can
   (or workspace) IDs, plan, recent usage readings, banked resets, when its login expires, and whether it
   was signed out. It also keeps SHA-256 hashes of access tokens (never the tokens), the IDs of the
   Claude Code sessions and Codex threads it is tracking, the paths of Codex rollout files, and the
-  working folder of a headless Claude Code session waiting to be woken. It holds no tokens and no
+  working folder of a headless Claude Code session waiting to be woken. For a host that handles
+  Codex recovery it records the turn ID, random claim, time and recovery status, including the
+  destination account of a pending offer. It holds no login tokens and no
   conversation text.
 - **`settings.json`**: your choices, such as whether auto-swap is on.
 - **`hotswap.log`**: one line per decision, such as a switch and why, with account names and session
@@ -85,8 +87,9 @@ account's organization and which reset to spend. Nothing goes anywhere else: no 
 reports, no update checks. The only way to change these hosts is the `debug.endpoints` setting, which
 exists for testing.
 
-When you sign in through hotswap, it runs `claude` or `codex` to do it, and to continue a Codex thread
-after a switch it runs `codex`. Those programs connect to their own services, just as when you run them.
+The hotswap command runs `claude` or `codex` to sign in. hotswap can also run `codex` to continue a
+thread after a switch. A host using the local API runs its own sign-in step and handles its claimed
+turns. Those programs connect to their own services, just as when you run them.
 
 ## The local API
 

@@ -1769,8 +1769,20 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
   follow it up. So when hotswap's hooks run in a held session after all (`API-57`), the Codex hook and a
   headless session's failure hook change nothing, and their hook client exits 0 (`API-58`); the host's
   own report carries the turn.
-- **API-81** When a hold ends, the daemon treats the session as any other again. Ending a hold continues
+- **API-81** When a hold ends, any turn claim remains in effect. Ending a hold continues
   nothing by itself.
+
+- **API-82** `session.recovery` registers the latest client-run Codex turn by session ID, turn ID
+  and an opaque claim. The claim survives a disconnect or restart for the continued-thread retention
+  period and while a handled marker for that thread remains. State with claims requires version 3
+  so an older daemon cannot forget them. State without claims remains at version 2.
+  The daemon still checks limits and switches. It never continues that turn through its own
+  command. A verified later start supersedes the claim. A missing start is ambiguous.
+- **API-83** A matching `limit` checks once and a later `retry` rechecks eligibility. Require a
+  matching rollout and latest turn before granting. Persist the grant before answering `continue`.
+  Only a matching `confirm` records the continuation and announces it. `cancel` closes it without
+  announcing. A competing claim, superseded turn or spent grant receives `done` with `recovery_closed`.
+  Only the first matching confirmation or cancellation can settle a grant.
 
 ### Signing in
 
@@ -1780,8 +1792,9 @@ Code or Codex sessions and wants auto-swap for them. [api.md](api.md) is the ref
 - **API-60** The steps:
   - `claude-code`: `run` `claude auth login`.
   - `codex`: `run` `codex login`, adding `CODEX_HOME` set to a new, private folder in hotswap's data
-    folder, whose `config.toml` keeps the login in a file (`SIGNIN-02`). The program is the first
-    `codex` that works (`CODEX-06`), or `codex` for the client to find on its `PATH`.
+    folder, whose `config.toml` keeps the login in a file (`SIGNIN-02`). The daemon returns the name
+    `codex`. The client chooses its executable. For `hotswap codex login`, the command looks up
+    `codex` locally in the order in `CODEX-06`, even when an older daemon returns an absolute path.
   - `claude-desktop`: `in_app`. The daemon has quit the app, cleared its login, and reopened it at its
     sign-in screen (`SIGNIN-03`).
 - **API-61** The client runs a `run` step itself: the program, its arguments, and the added variables,

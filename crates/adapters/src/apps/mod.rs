@@ -104,7 +104,6 @@ trait AppProgram: Send + Sync {
     fn bundle(&self) -> &Bundle;
     fn restart_daemon(&self) -> Result<(), PortError>;
     fn continue_thread(&self, thread: &str, message: &str) -> Result<(), PortError>;
-    fn sign_in_command(&self) -> Result<PathBuf, PortError>;
 }
 
 pub struct AppProcess(Arc<dyn AppProgram>);
@@ -164,10 +163,6 @@ impl AppControl for AppProcess {
     async fn continue_thread(&self, thread: &ThreadId, message: &str) -> Result<(), PortError> {
         let (thread, message) = (thread.to_string(), message.to_owned());
         self.run(move |app| app.continue_thread(&thread, &message)).await
-    }
-
-    async fn sign_in_command(&self) -> Result<PathBuf, PortError> {
-        self.run(|app| app.sign_in_command()).await
     }
 }
 

@@ -21,7 +21,7 @@ use hotswap_protocol::hello::{API_VERSION, ClientHello, ClientInfo, DaemonHello,
 use hotswap_protocol::reply::{DaemonMessage, Outcome, Progress};
 use hotswap_protocol::request::{AccountRef, Environment, Request};
 use hotswap_protocol::schema::api_schema;
-use hotswap_protocol::session::{DoneReason, Session, SessionRef, TurnEnded, TurnOutcome};
+use hotswap_protocol::session::{DoneReason, RecoveryAction, Session, SessionRef, TurnEnded, TurnOutcome};
 use hotswap_protocol::settings::{
     AppAutoSwap, AutoSwapSetting, AutoSwapSettings, DebugSettings, EarlySwitch, SettingsView,
 };
@@ -314,6 +314,18 @@ fn requests() -> Vec<Request> {
             session: SessionRef {
                 id: "0199a213-81c0-7800-8aa1-bbab2a035a53".into(),
             },
+        },
+        Request::SessionRecovery {
+            app: App::Codex,
+            session: Session {
+                id: "0199a213-81c0-7800-8aa1-bbab2a035a53".into(),
+                transcript_path: Some("/src/app/rollout.jsonl".into()),
+                cwd: None,
+            },
+            turn_id: "turn-1".into(),
+            claim: "claim-1".into(),
+            action: RecoveryAction::Limit,
+            environment: Some(environment()),
         },
         Request::SignInBegin {
             app: App::Codex,

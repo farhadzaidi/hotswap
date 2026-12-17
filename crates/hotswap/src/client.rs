@@ -33,7 +33,7 @@ const LONGEST_RETRY: Duration = Duration::from_millis(100);
 /// The capabilities hotswap's own commands and hook client can need: every request kind but the ones only
 /// hosts send, and every request field added later. A daemon that lacks one can't serve this build.
 pub fn needed() -> impl Iterator<Item = &'static str> {
-    const HOSTS_ONLY: [&str; 2] = ["events.subscribe", "session.hold"];
+    const HOSTS_ONLY: [&str; 3] = ["events.subscribe", "session.hold", "session.recovery"];
     Request::KINDS
         .into_iter()
         .filter(|kind| !HOSTS_ONLY.contains(kind))

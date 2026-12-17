@@ -22,8 +22,10 @@ use thiserror::Error;
 
 use crate::ports::{PortError, Store, StoreFile};
 
-/// The `state.json` format this build writes. Version 2 keeps signed-out reasons as codes.
-const STATE_VERSION: u32 = 2;
+/// Version 2 keeps signed-out reasons as codes. Require version 3 only while a
+/// host owns turns. An older daemon would silently drop them and send again.
+const BASE_STATE_VERSION: u32 = 2;
+const CLAIM_STATE_VERSION: u32 = 3;
 
 /// Everything the daemon remembers apart from settings and saved logins. Its public fields are the
 /// outcomes a caller of `Engine::state` can read; the bookkeeping behind them stays inside the engine.
@@ -47,6 +49,9 @@ pub struct State {
     pub continued_threads: BTreeMap<ThreadId, Timestamp>,
     /// The limit marker each Codex thread last handled, by thread ID.
     pub(crate) handled_markers: BTreeMap<ThreadId, HandledMarker>,
+    /// The latest turn each host runs itself, including unfinished recovery across a disconnect.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) client_turns: BTreeMap<ThreadId, ClientTurn>,
     /// Removed `claude-code` accounts whose approved session moves Claude Code's config may still hold.
     /// Each stays until a sync drops them, so a later sync finishes a removal whose own sync failed.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -93,6 +98,27 @@ pub(crate) struct AppState {
 pub(crate) struct Switch {
     pub(crate) at: Timestamp,
     pub(crate) to: AccountKey,
+}
+
+/// A turn's claim survives the client's connection until another turn supersedes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ClientTurn {
+    pub(crate) turn: String,
+    /// Two rollout files can share a thread id. Evidence from one cannot replace the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rollout: Option<PathBuf>,
+    pub(crate) claim: String,
+    pub(crate) at: Timestamp,
+    pub(crate) stage: ClientStage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ClientStage {
+    Running,
+    Waiting,
+    Offered(AccountKey),
+    Closed,
 }
 
 /// A Codex limit marker that was handled, and when.
@@ -182,6 +208,11 @@ impl State {
             .retain(|_, &mut at| is_kept(at, retention::HANDLED_NOTE, now));
         self.handled_markers
             .retain(|_, marker| is_kept(marker.at, retention::HANDLED_NOTE, now));
+        // A limit can arrive hours after registration. A matching marker must
+        // never outlive its owner and become eligible for a standalone send.
+        self.client_turns.retain(|thread, turn| {
+            self.handled_markers.contains_key(thread) || is_kept(turn.at, retention::CONTINUED_THREAD, now)
+        });
         self.last_wakes
             .retain(|_, &mut at| is_kept(at, retention::LAST_WAKE, now));
         self.left_wakes
@@ -236,7 +267,11 @@ struct Version {
 /// Returns an error only if the state can't be represented as JSON, which its types rule out.
 pub(crate) fn encode_state(state: &State) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec_pretty(&Versioned {
-        version: STATE_VERSION,
+        version: if state.client_turns.is_empty() {
+            BASE_STATE_VERSION
+        } else {
+            CLAIM_STATE_VERSION
+        },
         state,
     })
 }
@@ -248,10 +283,10 @@ pub(crate) fn encode_state(state: &State) -> serde_json::Result<Vec<u8>> {
 /// Returns an error when the file is malformed or from a newer hotswap.
 pub(crate) fn decode_state(bytes: &[u8]) -> Result<State, LoadError> {
     let Version { version } = from_json(STATE_FILE, bytes)?;
-    if version > STATE_VERSION {
+    if version > CLAIM_STATE_VERSION {
         return Err(LoadError::TooNew(version));
     }
-    if version == STATE_VERSION {
+    if version >= BASE_STATE_VERSION {
         return from_json(STATE_FILE, bytes);
     }
     let mut state: Value = from_json(STATE_FILE, bytes)?;
@@ -264,7 +299,7 @@ pub(crate) fn decode_state(bytes: &[u8]) -> Result<State, LoadError> {
 
 /// Updates an older `state.json`, one version's change at a time.
 fn migrate(state: &mut Value, from: u32) {
-    if from < 2 {
+    if from < BASE_STATE_VERSION {
         signed_out_reasons_to_codes(state);
     }
 }
@@ -418,12 +453,34 @@ mod tests {
     #[test]
     fn state_json_carries_its_version() {
         let json: serde_json::Value = serde_json::from_slice(&encode_state(&State::default()).unwrap()).unwrap();
-        assert_eq!(json["version"], STATE_VERSION);
+        assert_eq!(json["version"], BASE_STATE_VERSION);
+    }
+
+    #[test]
+    fn older_daemons_cannot_silently_drop_an_outstanding_grant() {
+        let mut state = sample();
+        state.client_turns.insert(
+            "thread".into(),
+            ClientTurn {
+                turn: "turn".into(),
+                rollout: None,
+                claim: "client".into(),
+                at: now(),
+                stage: ClientStage::Offered(key("work")),
+            },
+        );
+        let bytes = encode_state(&state).unwrap();
+        let Version { version } = serde_json::from_slice(&bytes).unwrap();
+        assert!(version > BASE_STATE_VERSION);
+        assert_eq!(decode_state(&bytes).unwrap(), state);
+        state.client_turns.clear();
+        let plain: Version = serde_json::from_slice(&encode_state(&state).unwrap()).unwrap();
+        assert_eq!(plain.version, BASE_STATE_VERSION);
     }
 
     #[test]
     fn state_from_a_newer_hotswap_is_refused() {
-        let newer = STATE_VERSION + 1;
+        let newer = CLAIM_STATE_VERSION + 1;
         let error = decode_state(format!(r#"{{"version": {newer}}}"#).as_bytes()).unwrap_err();
         assert!(matches!(error, LoadError::TooNew(version) if version == newer));
         assert!(error.to_string().contains("newer hotswap"));
@@ -478,7 +535,7 @@ mod tests {
     fn migrated_state_is_written_back_in_this_builds_format() {
         let state = decode_state(&version_1(&[("claude-code", "login expired")])).unwrap();
         let json: Value = serde_json::from_slice(&encode_state(&state).unwrap()).unwrap();
-        assert_eq!(json["version"], STATE_VERSION);
+        assert_eq!(json["version"], BASE_STATE_VERSION);
         assert_eq!(
             json["accounts"][0]["logins"]["claude-code"]["signed_out"]["reason"],
             "expired"
@@ -501,7 +558,7 @@ mod tests {
     #[test]
     fn session_and_thread_ids_load_and_save_in_the_same_shape() {
         let json = serde_json::json!({
-            "version": STATE_VERSION,
+            "version": BASE_STATE_VERSION,
             "failures": {"s1": [{"account": "work/org", "at": "2026-11-07T11:00:00Z"}]},
             "last_wakes": {"s1": "2026-11-07T11:30:00Z"},
             "left_wakes": {"s2": {
